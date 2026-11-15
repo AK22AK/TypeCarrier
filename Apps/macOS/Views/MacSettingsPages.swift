@@ -73,7 +73,7 @@ struct SettingsReceivingPage: View {
                     set: { store.setRestoresClipboardAfterAutomaticPaste($0) }
                 ))
             } header: { Text("自动粘贴") } footer: {
-                Text("开启后，自动粘贴会尝试恢复原剪贴板内容。")
+                Text("开启后，自动粘贴完成会把剪贴板恢复成原来的内容。收到的文字可以在接收历史里再复制。")
             }
         }
         .onDisappear { nameEditor.cancel() }

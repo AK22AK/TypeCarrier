@@ -49,9 +49,10 @@ final class MacCarrierStore: ObservableObject {
             fallbackName: "TypeCarrier Mac"
         )
         receiverDisplayName = initialReceiverDisplayName
-        restoresClipboardAfterAutomaticPaste = userDefaults.bool(
+        // On by default; an explicit choice the user made earlier is kept.
+        restoresClipboardAfterAutomaticPaste = userDefaults.object(
             forKey: MacReceiverPreferenceKeys.restoresClipboardAfterAutomaticPaste
-        )
+        ) as? Bool ?? true
         connectionDiagnosticLogFileURL = try? CarrierDiagnosticLogStore.defaultFileURL(fileName: "mac-connection-events.jsonl")
         v2Receiver = CarrierV2Receiver(
             displayName: initialReceiverDisplayName,
