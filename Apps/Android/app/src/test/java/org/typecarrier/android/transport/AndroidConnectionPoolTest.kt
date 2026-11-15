@@ -24,7 +24,7 @@ class AndroidConnectionPoolTest {
         assertEquals(listOf(a), pool.connectedServices.value)
         assertTrue(second.closed)
         assertFalse(first.closed)
-        try { pool.send(b, "offline", "sender", null); fail("must not fall back to A") } catch (_: IllegalStateException) {}
+        try { pool.send(b, "offline", "sender", null); fail("must not fall back to A") } catch (_: CarrierUserFacingException) {}
         assertTrue(first.texts.isEmpty())
     }
 

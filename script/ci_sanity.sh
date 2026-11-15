@@ -176,6 +176,7 @@ check_clipboard_restore_is_opt_in() {
 
 run_check "Whitespace check" git diff --check
 run_check "Generated Xcode project is in sync" check_project_generation
+run_check "Generated copy matches Copy/messages.toml" python3 script/generate_copy.py --check
 run_check "Property lists are valid" check_plists
 run_check "Forbidden local/private files are not tracked" check_forbidden_files
 run_check "Signing placeholders stay generic" check_signing_placeholders

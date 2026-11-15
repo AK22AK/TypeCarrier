@@ -32,7 +32,7 @@ public final class CarrierV2Client: ObservableObject {
     static let cachedEndpointTimeout: Duration = .milliseconds(1_200)
     static let retryDelays: [Duration] = [.milliseconds(300), .seconds(1), .seconds(2), .seconds(4)]
     public nonisolated static let defaultSearchTimeout: Duration = .seconds(15)
-    public nonisolated static let searchTimedOutMessage = "未找到设备"
+    public nonisolated static let searchTimedOutMessage = CarrierCopy.Sender.searchTimedOutTitle
     private static let endpointCacheKey = "CarrierV2LastEndpoints"
 
     @Published public private(set) var connectionState: ConnectionState = .idle
@@ -219,7 +219,7 @@ public final class CarrierV2Client: ObservableObject {
 
     public func pair(with receiver: CarrierV2DiscoveredReceiver) {
         guard let endpoint = browsedEndpoints[receiver.id]?.endpoint else {
-            pairing = .failed("找不到 \(receiver.name)，请确认它上面的 TypeCarrier 已打开。")
+            pairing = .failed(CarrierCopy.Sender.pairingNotFound(device: receiver.name))
             return
         }
         cancelPairing()
@@ -283,14 +283,21 @@ public final class CarrierV2Client: ObservableObject {
             pairingLink = nil
             let message: String
             switch reason {
-            case .pairingRejected: message = "设备拒绝了配对，可以重新发起。"
-            case .pairingNotOpen: message = "设备正在处理另一个配对请求，请稍后重试。"
-            case .unsupportedVersion: message = "设备上的 TypeCarrier 版本不兼容，请把两边都更新到最新版。"
-            case .handshakeFailed: message = "设备未响应或配对失败，请重试。"
-            default: message = networkError == nil ? "配对已取消。" : "连接失败。确认对方的 TypeCarrier 已打开，然后重试。"
+            case .pairingRejected: message = CarrierCopy.Sender.pairingRejected(device: receiverName)
+            case .pairingNotOpen: message = CarrierCopy.Sender.pairingBusy(device: receiverName)
+            case .unsupportedVersion: message = CarrierCopy.Sender.pairingVersionIncompatible
+            case .handshakeFailed: message = CarrierCopy.Sender.pairingUnfinished
+            default:
+                message = networkError == nil
+                    ? CarrierCopy.Sender.pairingUnfinished
+                    : CarrierCopy.Sender.connectUnreachable(device: receiverName)
             }
             pairing = .failed(message)
-            recordDiagnosticMarker("v2.pairing.failed", message: message, peerName: receiverName)
+            recordDiagnosticMarker(
+                "v2.pairing.failed",
+                message: "reason=\(reason.map(\.rawValue) ?? "none") network=\(networkError ?? "none")",
+                peerName: receiverName
+            )
             refreshState()
         }
     }
@@ -430,7 +437,7 @@ public final class CarrierV2Client: ObservableObject {
         onEvent: @escaping (CarrierV2Link, CarrierV2Link.Event) -> Void
     ) -> CarrierV2Link? {
         guard let staticKey = try? trustStore.identityKey() else {
-            connectionState = .failed("无法读取钥匙串中的设备密钥")
+            connectionState = .failed(CarrierCopy.Sender.connectIdentityUnavailable)
             return nil
         }
         let parameters = NWParameters.tcp

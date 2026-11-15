@@ -263,7 +263,7 @@ final class ComposerStore: ObservableObject {
 
     var connectionRecoverySuggestion: String? {
         if carrierService.searchTimedOut {
-            return "已停止搜索。确认对方的 TypeCarrier 已打开，然后点右侧重试。"
+            return CarrierCopy.Sender.searchTimedOut
         }
         return diagnostics.connectionRecoverySuggestion
     }
@@ -615,19 +615,19 @@ final class ComposerStore: ObservableObject {
         postPasteAction: CarrierPostPasteAction? = nil
     ) {
         guard CarrierPayload.hasContent(text) else {
-            sendState = .failed("文本为空")
+            sendState = .failed(CarrierCopy.Sender.sendEmpty)
             return
         }
 
         guard CarrierPayload.isWithinLengthLimit(text) else {
-            sendState = .failed("超过 \(CarrierPayload.maximumCharacterCount) 字，请删减后再发送")
+            sendState = .failed(CarrierCopy.Sender.sendTooLong)
             return
         }
 
         guard sendState != .sending else { return }
         reconcileTargets()
         guard let target = selectedTarget else {
-            sendState = .failed("目标设备未连接")
+            sendState = .failed(CarrierCopy.Sender.sendNoConnection)
             return
         }
         let textToSend = text
@@ -640,7 +640,7 @@ final class ComposerStore: ObservableObject {
             text: textToSend,
             createdAt: now,
             updatedAt: now,
-            detail: "等待发送"
+            detail: CarrierCopy.Sender.deliveryQueued
         )
 
         guard let recordStore else {
@@ -671,18 +671,21 @@ final class ComposerStore: ObservableObject {
             updateRecord(
                 id: record.id,
                 status: .sent,
-                detail: "已发送到设备"
+                detail: CarrierCopy.Sender.deliverySent
             )
         } catch {
             deliveryConfirmationWait.cancel()
             pendingRecordID = nil
             pendingSendPreservesActiveInputSession = false
+            // Known send errors carry copy; anything else is raw and only goes to diagnostics.
+            let message = (error as? CarrierServiceError)?.errorDescription ?? CarrierCopy.Sender.sendFailed
+            carrierService.recordDiagnosticMarker("send.failed", message: String(describing: error))
             updateRecord(
                 id: record.id,
                 status: .failed,
-                detail: error.localizedDescription
+                detail: message
             )
-            sendState = .failed(error.localizedDescription)
+            sendState = .failed(message)
             reconcileTargets()
         }
     }
@@ -694,7 +697,7 @@ final class ComposerStore: ObservableObject {
 
     func saveDraft(preservesActiveInputSession: Bool = false) {
         guard CarrierPayload.hasContent(text) else {
-            sendState = .failed("文本为空")
+            sendState = .failed(CarrierCopy.Sender.sendEmpty)
             return
         }
 
@@ -876,21 +879,24 @@ final class ComposerStore: ObservableObject {
            deliveryConfirmationWait.confirm(payloadID: ackID, sourceID: sourceID) {
             finishPendingSend(
                 status: .received,
-                detail: "设备已确认收到",
+                detail: CarrierCopy.Sender.deliveryReceived,
                 pasteStatus: .received
             )
         } else if envelope.kind == .receipt, let receipt = envelope.receipt,
                   deliveryConfirmationWait.confirm(payloadID: receipt.payloadID, sourceID: sourceID) {
+            if let detail = receipt.detail {
+                carrierService.recordDiagnosticMarker("send.receiptDetail", message: detail)
+            }
             finishPendingSend(
                 status: .received,
-                detail: receipt.detail ?? "设备已接收文本",
+                detail: CarrierCopy.Sender.deliveryReceived,
                 pasteStatus: receipt.pasteStatus
             )
         }
     }
 
     private func handleDeliveryConfirmationTimeout() {
-        let detail = "发送超时，请检查设备上的接收结果"
+        let detail = CarrierCopy.Sender.sendNoReceipt
         if let pendingRecordID {
             updateRecord(id: pendingRecordID, status: .failed, detail: detail)
         }

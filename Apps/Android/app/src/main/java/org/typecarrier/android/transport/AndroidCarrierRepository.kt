@@ -7,19 +7,33 @@ import java.util.Locale
 import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import org.typecarrier.android.copy.CarrierCopy
 import org.typecarrier.android.protocol.CarrierDeliveryReceipt
 import org.typecarrier.android.protocol.CarrierPostPasteAction
 import uniffi.carrier_core.CoreCloseReason
 import uniffi.carrier_core.CoreIdentity
 import uniffi.carrier_core.CorePlatform
 
+/** A failure whose message is written for the person; any other error's message is raw and stays in diagnostics. */
+class CarrierUserFacingException(message: String) : Exception(message)
+
 /** Shown while pairing: the same code appears on the Mac, which confirms it. */
 data class AndroidPairingPrompt(val macName: String, val code: String)
 
 sealed interface AndroidConnectResult {
     data object Connected : AndroidConnectResult
-    /** `pairingRemoved` is true when the Mac no longer knows this phone and the stored pairing was dropped. */
-    data class Rejected(val message: String, val pairingRemoved: Boolean = false) : AndroidConnectResult
+    /**
+     * The receiver closed the session for [reason]. `pairingRemoved` is true when it no longer
+     * knows this phone and the stored pairing was dropped.
+     */
+    data class Rejected(val reason: CoreCloseReason, val pairingRemoved: Boolean = false) : AndroidConnectResult
+    /**
+     * The network failed before the receiver answered (refused, unreachable, timed out, dropped).
+     * [detail] is the raw socket error, for diagnostics only.
+     */
+    data class Unreachable(val detail: String) : AndroidConnectResult
+    /** A pairing code was shown but the pairing did not complete (timed out or the link dropped). */
+    data class PairingUnfinished(val detail: String) : AndroidConnectResult
 }
 
 interface AndroidCarrierRepository : Closeable {
@@ -151,9 +165,16 @@ class AndroidCarrierRepositoryImpl(
 
     override suspend fun connect(service: MacService): AndroidConnectResult {
         val paired = pairedMac(service)
-        val client = AndroidV2CarrierClient(service.host, service.port, identity(), onClosed = connections::remove)
+        val identity = try {
+            identity()
+        } catch (error: Exception) {
+            throw CarrierUserFacingException(CarrierCopy.Sender.connectIdentityUnavailable)
+        }
+        val client = AndroidV2CarrierClient(service.host, service.port, identity, onClosed = connections::remove)
+        var codeShown = false
         val outcome = try {
             client.connect(paired?.publicKeyBytes) { code ->
+                codeShown = true
                 _pairingPrompt.value = AndroidPairingPrompt(macName = service.name, code = code)
             }
         } finally {
@@ -179,11 +200,18 @@ class AndroidCarrierRepositoryImpl(
                 AndroidConnectResult.Connected
             }
             is AndroidV2CarrierClient.Outcome.Closed -> {
+                if (outcome.reason == null) {
+                    return if (codeShown) {
+                        AndroidConnectResult.PairingUnfinished(outcome.detail)
+                    } else {
+                        AndroidConnectResult.Unreachable(outcome.detail)
+                    }
+                }
                 // The Mac removed this phone, or it was reset and now has a different key.
                 val pairingRemoved = paired != null &&
                     (outcome.reason == CoreCloseReason.NOT_PAIRED || outcome.reason == CoreCloseReason.HANDSHAKE_FAILED)
                 if (pairingRemoved) trustStore.unpair(paired!!.macID)
-                AndroidConnectResult.Rejected(outcome.message, pairingRemoved)
+                AndroidConnectResult.Rejected(outcome.reason, pairingRemoved)
             }
         }
     }

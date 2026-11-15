@@ -1,0 +1,112 @@
+# TypeCarrier 用户可见提示文案的唯一来源。
+#
+# 每条文案是一个表：[分组.区域.名称]
+#   note  何时显示、由哪些原因映射而来（写给开发者，不会显示）
+#   text  显示给用户的文字；{device} 这类占位符在调用时填入
+#   only  可选。只有某个平台会出现这种情况时填写，并在 note 里说明原因
+#
+# 文案只区分发送端（sender）和接收端（receiver），不区分平台。
+# 修改后运行 script/generate_copy.py，重新生成：
+#   Sources/TypeCarrierCore/Generated/CarrierCopy.swift（iOS、Mac 共用）
+#   Apps/Android/app/src/main/java/org/typecarrier/android/copy/CarrierCopy.kt
+# 原始错误（socket 错误、系统错误描述）不进文案，只写诊断日志。
+
+# ---------------------------------------------------------------- 发送端：查找设备
+
+[sender.search.timedOutTitle]
+note = "搜索超时、没有找到任何设备时的状态标题。"
+text = "未找到设备"
+
+[sender.search.timedOut]
+note = "搜索超时、没有找到任何设备时的说明。"
+text = "已停止搜索。确认对方的 TypeCarrier 已打开，然后点重试。"
+
+[sender.search.timedOutSameNetwork]
+note = "Android 版的搜索超时说明。Android 只能通过局域网发现和连接接收端（iOS 还能走苹果的点对点 Wi-Fi），所以要提醒连同一个 Wi-Fi。"
+only = "android"
+text = "已停止搜索。确认对方的 TypeCarrier 已打开、两台设备连着同一个 Wi-Fi，然后点重试。"
+
+# ---------------------------------------------------------------- 发送端：连接
+
+[sender.connect.unreachable]
+note = "连不上已发现或已配对的接收端：连接被拒绝、不可达、超时，或握手前断开。自动重试后仍失败才显示。"
+text = "暂时连不上 {device}。确认它上面的 TypeCarrier 已打开，然后点重试。"
+
+[sender.connect.manualUnreachable]
+note = "连不上手动输入的地址。手动地址只在 Android 上提供，是自动发现失败时的兜底入口。"
+only = "android"
+text = "连不上手动输入的地址。确认它和对方“高级信息”里显示的地址、端口一致。"
+
+[sender.connect.identityUnavailable]
+note = "读不到本机的配对密钥（iOS 钥匙串、Android Keystore 不可用），无法发起任何连接。"
+text = "无法读取本机的配对密钥。请重新打开 TypeCarrier 后重试。"
+
+# ---------------------------------------------------------------- 发送端：配对
+
+[sender.pairing.invalid]
+note = "已配对的接收端不再认这台手机：对方移除了配对，或对方的身份密钥已重置（握手失败）。本机的配对记录随之删除。"
+text = "{device} 已不再识别这台手机，请重新配对。"
+
+[sender.pairing.rejected]
+note = "配对时对方点了拒绝。"
+text = "{device} 拒绝了配对，可以重新发起。"
+
+[sender.pairing.busy]
+note = "配对时对方正在处理另一台设备的配对请求。"
+text = "{device} 正在处理另一个配对请求，请稍后重试。"
+
+[sender.pairing.notFound]
+note = "要配对的接收端已经从搜索结果里消失。"
+text = "找不到 {device}。确认它上面的 TypeCarrier 已打开。"
+
+[sender.pairing.unfinished]
+note = "配对超时、对方没有响应，或配对被取消。"
+text = "配对没有完成，请重试。"
+
+[sender.pairing.versionIncompatible]
+note = "两边的协议版本不兼容。"
+text = "两边的 TypeCarrier 版本不兼容，请都更新到最新版。"
+
+# ---------------------------------------------------------------- 发送端：发送
+
+[sender.send.empty]
+note = "输入框为空（只有空白也算）时点了发送或保存草稿。"
+text = "文本为空"
+
+[sender.send.tooLong]
+note = "文本超过协议允许的长度。"
+text = "文本太长，请删减后再发送。"
+
+[sender.send.noConnection]
+note = "点发送时没有任何已连接的接收端。"
+text = "没有已连接的设备，请先连接。"
+
+[sender.send.targetRequired]
+note = "连着多台接收端，但没有选定发送目标。"
+text = "请先选择发送目标。"
+
+[sender.send.targetOffline]
+note = "选定的发送目标在发送前已经断开。"
+text = "{device} 已离线，请重新连接或换一个发送目标。"
+
+[sender.send.noReceipt]
+note = "文本已发出，但在等待时间内没有收到对方的确认回执。文本可能已送达，也可能没有。"
+text = "没有收到对方的确认，文本可能没有送达。请在对方设备上确认后再决定是否重发。"
+
+[sender.send.failed]
+note = "其他发送失败（连接在发送中途断开、写入失败等）。"
+text = "发送失败，请检查连接后重试。"
+
+# ---------------------------------------------------------------- 发送端：发送记录状态
+
+[sender.delivery.queued]
+note = "发送记录：已保存，正在发出。"
+text = "等待发送"
+
+[sender.delivery.sent]
+note = "发送记录：已发出，还没收到对方的确认回执。"
+text = "已发出，等待确认"
+
+[sender.delivery.received]
+note = "发送记录：对方回执确认已收到并保存，粘贴由对方处理。只看回执里的状态码，不显示对方附带的说明文字。"
+text = "已送达"

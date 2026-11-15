@@ -101,13 +101,13 @@ public enum CarrierServiceError: LocalizedError, Equatable, Sendable {
     public var errorDescription: String? {
         switch self {
         case .blankText:
-            "文本为空。"
+            CarrierCopy.Sender.sendEmpty
         case .noConnectedPeer:
-            "没有已连接设备。"
+            CarrierCopy.Sender.sendNoConnection
         case .targetRequired:
-            "请选择发送目标。"
+            CarrierCopy.Sender.sendTargetRequired
         case .textTooLong:
-            "文本太长，请删减后再发送。"
+            CarrierCopy.Sender.sendTooLong
         }
     }
 }

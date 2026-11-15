@@ -8,6 +8,7 @@
 - Android：原生输入界面，通过 NSD / mDNS 发现 Mac，走 v2 协议；自动发现失败时支持手动输入地址连接。
 - macOS：SwiftUI + AppKit 菜单栏接收端，用一个 v2 监听器同时接收 iPhone 和 Android。
 - Rust 协议核心（`Core/carrier-core`）：分帧、版本协商、Noise 握手、配对码、心跳和加密消息，三端共用同一份实现。Apple 端通过 UniFFI 生成的 Swift 绑定调用（`Sources/TypeCarrierCore/Generated`，静态库打包为 `Core/build/CarrierCoreFFI.xcframework`）；Android 通过 UniFFI 生成的 Kotlin 绑定经 JNA 调用 `libcarrier_core.so`。原生代码负责界面、设备发现和 socket，核心不做网络 I/O。
+- 用户可见的提示文案统一写在 `Copy/messages.toml`，只区分发送端和接收端，平台独有的情况单独标注。`script/generate_copy.py` 由它生成 `CarrierCopy`（Swift 放在 `Sources/TypeCarrierCore/Generated`，Kotlin 放在 Android 的 `copy` 包），各平台只负责把错误原因映射到对应文案，原始错误只写诊断日志；CI 检查生成文件与文案表一致。
 - TypeCarrierCore（Swift）：共享 payload、回执、连接状态、记录存储，以及基于 Rust 核心的 Apple 端 v2 连接（`CarrierV2Link`、`CarrierV2Client`）。
 
 ### v2 协议
@@ -26,7 +27,7 @@
 ### 搜索与多设备
 
 - 手机搜索有时限：15 秒内没有连上任何设备就停止，显示“未找到设备”和重试；从后台回到前台时放宽到 25 秒。已发现但未配对的设备会在首页提示，而不是报“未找到”。设备列表打开期间保持搜索；Android 进入后台时停止发现并释放组播锁。
-- 手机为每个已配对的 Mac 维持独立连接，可同时连接多台，但每次发送只路由到唯一选定目标。iPhone 在当前目标断开时，自动改选仍在线且本轮最早连接成功的 Mac，只影响后续发送；Android 保持离线目标不自动替换的规则。Mac 允许多手机接入，来源按稳定设备 ID 区分，同名设备不合并。
+- 手机为每个已配对的 Mac 维持独立连接，可同时连接多台，但每次发送只路由到唯一选定目标。iPhone 在当前目标断开时，自动改选仍在线且本轮最早连接成功的 Mac，只影响后续发送；Android 保持离线目标不自动替换的规则。Android 连接因网络失败（拒绝、不可达、超时）时，会等待发现结果给出新地址后自动重试一次，仍失败才提示；界面只显示整理后的提示，原始 socket 错误只写入诊断。Mac 允许多手机接入，来源按稳定设备 ID 区分，同名设备不合并。
 - 连接失败时界面显示可读的提示，原始网络错误只写入诊断日志。手机端把接收端统一称为“设备”。
 
 ## Mac 入口与生命周期
