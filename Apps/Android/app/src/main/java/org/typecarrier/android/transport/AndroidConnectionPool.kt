@@ -3,6 +3,7 @@ package org.typecarrier.android.transport
 import java.io.Closeable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import org.typecarrier.android.copy.CarrierCopy
 import org.typecarrier.android.protocol.CarrierDeliveryReceipt
 import org.typecarrier.android.protocol.CarrierPostPasteAction
 
@@ -40,7 +41,7 @@ class AndroidConnectionPool : Closeable {
     }
 
     suspend fun send(service: MacService, text: String, deviceName: String, action: CarrierPostPasteAction?): CarrierDeliveryReceipt? {
-        val entry = synchronized(this) { entry(service) } ?: error("所选设备已离线，请重新连接或选择发送目标")
+        val entry = synchronized(this) { entry(service) } ?: throw CarrierUserFacingException(CarrierCopy.Sender.sendTargetOffline(service.name))
         return try {
             entry.connection.sendText(text, deviceName, action)
         } catch (error: Exception) {

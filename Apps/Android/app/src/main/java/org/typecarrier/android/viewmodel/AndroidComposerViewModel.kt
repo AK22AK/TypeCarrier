@@ -3,13 +3,18 @@ package org.typecarrier.android.viewmodel
 import java.io.File
 import java.time.Instant
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import org.typecarrier.android.copy.CarrierCopy
 import org.typecarrier.android.diagnostics.AndroidDiagnosticEvent
 import org.typecarrier.android.diagnostics.AndroidDiagnosticLogStore
 import org.typecarrier.android.domain.AndroidCarrierRecord
@@ -23,10 +28,12 @@ import org.typecarrier.android.protocol.CarrierPostPasteAction
 import org.typecarrier.android.storage.AndroidRecordStore
 import org.typecarrier.android.transport.AndroidCarrierRepository
 import org.typecarrier.android.transport.AndroidConnectResult
+import org.typecarrier.android.transport.CarrierUserFacingException
 import org.typecarrier.android.transport.AndroidPairingPrompt
 import org.typecarrier.android.transport.AndroidDiscoveryPrecondition
 import org.typecarrier.android.transport.MacService
 import org.typecarrier.android.transport.manualService
+import uniffi.carrier_core.CoreCloseReason
 
 data class AndroidComposerUiState(
     val text: String = "",
@@ -84,13 +91,16 @@ class AndroidComposerViewModel(
     private val scope: CoroutineScope,
     private val searchTimeoutMillis: Long = SEARCH_TIMEOUT_MILLIS,
     private val resumeSearchTimeoutMillis: Long = RESUME_SEARCH_TIMEOUT_MILLIS,
+    private val reconnectRetryWaitMillis: Long = RECONNECT_RETRY_WAIT_MILLIS,
 ) {
     companion object {
         private const val maximumDraftCount = 99
         const val SEARCH_TIMEOUT_MILLIS = 15_000L
         const val RESUME_SEARCH_TIMEOUT_MILLIS = 25_000L
-        const val SEARCH_TIMED_OUT_TITLE = "未找到设备"
-        const val SEARCH_TIMED_OUT_MESSAGE = "已停止搜索。确认设备上的 TypeCarrier 已打开、两台设备在同一网络，然后点刷新重试。"
+        /** How long a failed connection waits for discovery to report a new address before its one retry. */
+        const val RECONNECT_RETRY_WAIT_MILLIS = 3_000L
+        const val SEARCH_TIMED_OUT_TITLE = CarrierCopy.Sender.searchTimedOutTitle
+        const val SEARCH_TIMED_OUT_MESSAGE = CarrierCopy.Sender.searchTimedOutSameNetwork
     }
 
     private var searchTimeoutJob: Job? = null
@@ -476,15 +486,9 @@ class AndroidComposerViewModel(
             "target=${service.name} host=${service.host} port=${service.port} macID=${service.macID ?: "unknown"} auth=${if (paired) "pairedKey" else "pairing"} discovered=${_uiState.value.services.size}",
         )
 
-        runCatching {
-            repository.connect(service = service)
-        }.onSuccess { result ->
-            if (result is AndroidConnectResult.Connected) {
-                val trustedMacs = repository.trustedMacs
-                val connectedService = repository.connectedServices.value.firstOrNull {
-                    it.host == service.host && it.port == service.port &&
-                        it.appBundleID == service.appBundleID && it.appVariant == service.appVariant
-                } ?: service
+        when (val outcome = establish(service)) {
+            is EstablishOutcome.Connected -> {
+                val connectedService = outcome.service
                 connectedMac = connectedService
                 autoSelectedServiceID = null
                 _uiState.update {
@@ -494,51 +498,104 @@ class AndroidComposerViewModel(
                         headerStatusText = connectedService.name,
                         connectionFailureMessage = null,
                         selectedMac = connectedService,
-                        trustedMacs = trustedMacs,
+                        trustedMacs = repository.trustedMacs,
                     ).withDerivedValues(repository)
                 }
-                recordDiagnostic("connection.accepted", "Connected to ${connectedService.name}.")
-            } else {
-                val rejected = result as AndroidConnectResult.Rejected
-                val trustedMacs = repository.trustedMacs
-                val message = if (rejected.pairingRemoved) {
-                    "配对已失效，请重新配对。"
-                } else {
-                    rejected.message
-                }
-                repository.closeConnection(service)
+            }
+            is EstablishOutcome.Failed -> {
                 connectedMac = null
                 _uiState.update {
                     it.copy(
                         isBusy = false,
                         connectionStatus = AndroidConnectionStatus.Idle,
                         headerStatusText = "连接失败",
-                        connectionFailureMessage = message,
-                        trustedMacs = trustedMacs,
+                        connectionFailureMessage = outcome.message,
+                        trustedMacs = repository.trustedMacs,
                     ).withDerivedValues(repository)
                 }
-                recordDiagnostic("connection.rejected", message)
             }
-        }.onFailure { error ->
-            repository.closeConnection(service)
-            connectedMac = null
-            val rawMessage = error.localizedMessage ?: "连接失败"
-            _uiState.update {
-                it.copy(
-                    isBusy = false,
-                    connectionStatus = AndroidConnectionStatus.Idle,
-                    headerStatusText = "连接失败",
-                    connectionFailureMessage = connectionFailureMessage(service, rawMessage),
-                ).withDerivedValues(repository)
-            }
-            recordDiagnostic("connection.failed", rawMessage)
         }
+    }
+
+    private sealed interface EstablishOutcome {
+        data class Connected(val service: MacService) : EstablishOutcome
+        /** [message] is written for the person; the raw cause is already in diagnostics. */
+        data class Failed(val message: String) : EstablishOutcome
+    }
+
+    /**
+     * Connects to [service], retrying once when the network fails before the computer answers.
+     * The usual cause is a stale address: after the computer wakes, its receiver may listen on a
+     * new port, while this phone still holds the one it saw before going to the background.
+     * Discovery restarts when the app becomes active and reports the new address within moments,
+     * so the retry waits briefly for it instead of failing with the old one.
+     */
+    private suspend fun establish(service: MacService): EstablishOutcome {
+        var target = service
+        var attempt = 1
+        while (true) {
+            val result = try {
+                repository.connect(service = target)
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (error: CarrierUserFacingException) {
+                recordDiagnostic("connection.failed", error.message.orEmpty())
+                return EstablishOutcome.Failed(error.message ?: CarrierCopy.Sender.connectUnreachable(target.name))
+            } catch (error: Exception) {
+                AndroidConnectResult.Unreachable(error.localizedMessage ?: error.javaClass.simpleName)
+            }
+            when (result) {
+                AndroidConnectResult.Connected -> {
+                    val connectedService = repository.connectedServices.value.firstOrNull {
+                        it.host == target.host && it.port == target.port &&
+                            it.appBundleID == target.appBundleID && it.appVariant == target.appVariant
+                    } ?: target
+                    recordDiagnostic("connection.accepted", "Connected to ${connectedService.name}.")
+                    return EstablishOutcome.Connected(connectedService)
+                }
+                is AndroidConnectResult.Rejected -> {
+                    repository.closeConnection(target)
+                    recordDiagnostic("connection.rejected", "reason=${result.reason} pairingRemoved=${result.pairingRemoved}")
+                    return EstablishOutcome.Failed(rejectionMessage(result, target))
+                }
+                is AndroidConnectResult.PairingUnfinished -> {
+                    repository.closeConnection(target)
+                    recordDiagnostic("pairing.unfinished", result.detail)
+                    return EstablishOutcome.Failed(CarrierCopy.Sender.pairingUnfinished)
+                }
+                is AndroidConnectResult.Unreachable -> {
+                    repository.closeConnection(target)
+                    recordDiagnostic(
+                        "connection.failed",
+                        "attempt=$attempt host=${target.host} port=${target.port} ${result.detail}",
+                    )
+                    if (attempt >= 2 || target.isManualMac()) {
+                        return EstablishOutcome.Failed(connectionFailureMessage(target))
+                    }
+                    attempt += 1
+                    target = latestEndpoint(target)
+                    _uiState.update { it.copy(selectedMac = target).withDerivedValues(repository) }
+                    recordDiagnostic("connection.retry", "target=${target.name} host=${target.host} port=${target.port}")
+                }
+            }
+        }
+    }
+
+    /** The address discovery reports for [service] now, waiting briefly for one that differs from the failed one. */
+    private suspend fun latestEndpoint(service: MacService): MacService {
+        fun current(services: List<MacService>) = services.firstOrNull { it.id == service.id }
+        fun moved(services: List<MacService>) =
+            current(services)?.let { it.host != service.host || it.port != service.port } == true
+        if (!moved(repository.services.value)) {
+            withTimeoutOrNull(reconnectRetryWaitMillis) { repository.services.first(::moved) }
+        }
+        return current(repository.services.value) ?: service
     }
 
     fun send(): Job = scope.launch {
         val state = _uiState.value
         if (!state.canSend) {
-            failSend("文本为空")
+            failSend(CarrierCopy.Sender.sendEmpty)
             return@launch
         }
 
@@ -553,7 +610,7 @@ class AndroidComposerViewModel(
             text = textToSend,
             createdAt = now,
             updatedAt = now,
-            detail = "等待发送",
+            detail = CarrierCopy.Sender.deliveryQueued,
         )
 
         recordStore.upsert(record)
@@ -563,7 +620,7 @@ class AndroidComposerViewModel(
         runCatching {
             refreshTrustedConnectionBeforeSend(state)
             repository.sendText(
-                service = state.selectedMac ?: connectedMac ?: error("请选择发送目标"),
+                service = state.selectedMac ?: connectedMac ?: throw CarrierUserFacingException(CarrierCopy.Sender.sendTargetRequired),
                 text = textToSend,
                 senderDisplayName = state.senderDisplayName.ifBlank { state.deviceName },
                 postPasteAction = if (state.enablesSendReturnGesture && state.sendsReturnAfterPaste) {
@@ -573,7 +630,8 @@ class AndroidComposerViewModel(
                 },
             )
         }.onSuccess { receipt ->
-            val detail = receipt?.detail ?: "已发送"
+            receipt?.detail?.let { recordDiagnostic("send.receiptDetail", it) }
+            val detail = if (receipt == null) CarrierCopy.Sender.deliverySent else CarrierCopy.Sender.deliveryReceived
             updateRecord(
                 record.copy(
                     status = statusForReceipt(receipt),
@@ -592,7 +650,12 @@ class AndroidComposerViewModel(
             textHistory.reset()
             recordDiagnostic("send.succeeded", detail)
         }.onFailure { error ->
-            val message = error.localizedMessage ?: "发送失败"
+            val message = when (error) {
+                is CarrierUserFacingException -> error.message ?: CarrierCopy.Sender.sendFailed
+                is TimeoutCancellationException -> CarrierCopy.Sender.sendNoReceipt
+                else -> CarrierCopy.Sender.sendFailed
+            }
+            recordDiagnostic("send.error", "${error.javaClass.simpleName}: ${error.localizedMessage}")
             state.selectedMac?.let(repository::closeConnection)
             connectedMac = null
             updateRecord(
@@ -634,46 +697,40 @@ class AndroidComposerViewModel(
             "target=${service.name} host=${service.host} port=${service.port} macID=${service.macID ?: "unknown"} auth=pairedKey",
         )
 
-        val result = repository.connect(service = service)
-        if (result is AndroidConnectResult.Rejected) {
-            val message = result.message
-            repository.closeConnection(service)
-            connectedMac = null
-            _uiState.update {
-                it.copy(
-                    connectionStatus = AndroidConnectionStatus.Idle,
-                    headerStatusText = "连接失败",
-                    connectionFailureMessage = message,
-                    trustedMacs = repository.trustedMacs,
-                ).withDerivedValues(repository)
+        when (val outcome = establish(service)) {
+            is EstablishOutcome.Connected -> {
+                val connectedService = outcome.service
+                connectedMac = connectedService
+                autoSelectedServiceID = null
+                _uiState.update {
+                    it.copy(
+                        connectionStatus = AndroidConnectionStatus.Connected,
+                        headerStatusText = connectedService.name,
+                        connectionFailureMessage = null,
+                        selectedMac = connectedService,
+                        trustedMacs = repository.trustedMacs,
+                    ).withDerivedValues(repository)
+                }
             }
-            recordDiagnostic("connection.rejected", message)
-            throw IllegalStateException(message)
+            is EstablishOutcome.Failed -> {
+                connectedMac = null
+                _uiState.update {
+                    it.copy(
+                        connectionStatus = AndroidConnectionStatus.Idle,
+                        headerStatusText = "连接失败",
+                        connectionFailureMessage = outcome.message,
+                        trustedMacs = repository.trustedMacs,
+                    ).withDerivedValues(repository)
+                }
+                throw CarrierUserFacingException(outcome.message)
+            }
         }
-
-        val trustedMacs = repository.trustedMacs
-        val connectedService = repository.connectedServices.value.firstOrNull {
-            it.host == service.host && it.port == service.port &&
-                it.appBundleID == service.appBundleID && it.appVariant == service.appVariant
-        } ?: service
-        connectedMac = connectedService
-        autoSelectedServiceID = null
-        _uiState.update {
-            it.copy(
-                connectionStatus = AndroidConnectionStatus.Connected,
-                headerStatusText = connectedService.name,
-                connectionFailureMessage = null,
-                selectedMac = connectedService,
-                trustedMacs = trustedMacs,
-            ).withDerivedValues(repository)
-        }
-        recordDiagnostic("connection.accepted", "Connected to ${connectedService.name}.")
     }
 
     fun saveDraft(): Job = scope.launch {
         val state = _uiState.value
         if (!CarrierPayloadPolicy.canSend(state.text)) {
-            failSend("文本为空")
+            failSend(CarrierCopy.Sender.sendEmpty)
             return@launch
         }
 
@@ -853,11 +910,27 @@ class AndroidComposerViewModel(
     }
 
     /** What the person sees when a connection fails; the raw network error goes to diagnostics only. */
-    private fun connectionFailureMessage(service: MacService, rawMessage: String): String {
-        if (!service.isManualMac()) {
-            return "连接 ${service.name} 失败。确认它上面的 TypeCarrier 已打开、两台设备在同一网络，然后点刷新重试。"
+    private fun connectionFailureMessage(service: MacService): String =
+        if (service.isManualMac()) {
+            CarrierCopy.Sender.connectManualUnreachable
+        } else {
+            CarrierCopy.Sender.connectUnreachable(service.name)
         }
-        return "无法连接到手动输入的设备。请确认连接管理里的设备地址是当前这台设备的局域网地址。"
+
+    /** What the person sees when the receiver closes the session; the reason goes to diagnostics. */
+    private fun rejectionMessage(result: AndroidConnectResult.Rejected, service: MacService): String {
+        if (result.pairingRemoved) return CarrierCopy.Sender.pairingInvalid(service.name)
+        return when (result.reason) {
+            CoreCloseReason.PAIRING_REJECTED -> CarrierCopy.Sender.pairingRejected(service.name)
+            CoreCloseReason.PAIRING_NOT_OPEN -> CarrierCopy.Sender.pairingBusy(service.name)
+            CoreCloseReason.UNSUPPORTED_VERSION -> CarrierCopy.Sender.pairingVersionIncompatible
+            // Not yet paired: the receiver declined or the key exchange failed, so pairing did not finish.
+            CoreCloseReason.NOT_PAIRED, CoreCloseReason.HANDSHAKE_FAILED -> CarrierCopy.Sender.pairingUnfinished
+            CoreCloseReason.REPLACED,
+            CoreCloseReason.HEARTBEAT_TIMEOUT,
+            CoreCloseReason.PROTOCOL_VIOLATION,
+            CoreCloseReason.SHUTDOWN -> connectionFailureMessage(service)
+        }
     }
 
     private val AndroidDiscoveryPrecondition.diagnosticMessage: String

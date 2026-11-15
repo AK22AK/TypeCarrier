@@ -21,6 +21,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import org.typecarrier.android.copy.CarrierCopy
 import org.typecarrier.android.protocol.CarrierDeliveryReceipt
 import org.typecarrier.android.protocol.CarrierDeviceIdentity
 import org.typecarrier.android.protocol.CarrierEnvelope
@@ -49,8 +50,11 @@ class AndroidV2CarrierClient(
 ) : CarrierConnection {
     sealed interface Outcome {
         data class Established(val peer: CorePeer) : Outcome
-        /** `reason` is null when the network failed rather than the protocol closing. */
-        data class Closed(val reason: CoreCloseReason?, val message: String) : Outcome
+        /**
+         * `reason` is null when the network failed or the handshake timed out rather than the
+         * protocol closing. [detail] is for diagnostics; callers map the reason to copy.
+         */
+        data class Closed(val reason: CoreCloseReason?, val detail: String) : Outcome
     }
 
     @Volatile private var socket: Socket? = null
@@ -82,7 +86,7 @@ class AndroidV2CarrierClient(
                 nextSocket.connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
             } catch (error: IOException) {
                 close()
-                return@withContext Outcome.Closed(null, error.localizedMessage ?: "无法连接设备")
+                return@withContext Outcome.Closed(null, error.localizedMessage ?: error.javaClass.simpleName)
             }
             val mode = if (remoteStaticKey == null) CoreHelloMode.PAIR else CoreHelloMode.CONNECT
             val nextSession = CoreSession(CoreRole.Initiator(mode, remoteStaticKey), identity, nowMs(), null)
@@ -92,7 +96,8 @@ class AndroidV2CarrierClient(
 
             val deadline = if (remoteStaticKey == null) PAIRING_TIMEOUT_MS else HANDSHAKE_TIMEOUT_MS
             val result = withTimeoutOrNull(deadline) { outcome.await() }
-                ?: Outcome.Closed(CoreCloseReason.HANDSHAKE_FAILED, "连接超时")
+                // A timeout says nothing about the pairing being gone, so it is not HANDSHAKE_FAILED.
+                ?: Outcome.Closed(null, "Handshake timed out after $deadline ms")
             if (result is Outcome.Established) {
                 scope.launch { tickLoop(nextSession) }
             } else {
@@ -107,7 +112,7 @@ class AndroidV2CarrierClient(
         postPasteAction: CarrierPostPasteAction?,
     ): CarrierDeliveryReceipt? = sendMutex.withLock {
         withContext(Dispatchers.IO) {
-            val activeSession = session?.takeIf { isOpen } ?: error("连接已关闭")
+            val activeSession = session?.takeIf { isOpen } ?: throw CarrierUserFacingException(CarrierCopy.Sender.sendFailed)
             val payload = CarrierPayload(
                 id = UUID.randomUUID().toString().uppercase(),
                 // Whole seconds: the Mac decodes ISO 8601 without fractions.
@@ -122,7 +127,7 @@ class AndroidV2CarrierClient(
             val events = try {
                 activeSession.sendEnvelope(CarrierJson.encode(envelope))
             } catch (error: CoreSessionException.MessageTooLarge) {
-                error("文本过长")
+                throw CarrierUserFacingException(CarrierCopy.Sender.sendTooLong)
             }
             apply(events)
             withTimeout(RECEIPT_TIMEOUT_MS) {
@@ -139,7 +144,7 @@ class AndroidV2CarrierClient(
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
         session?.let { runCatching { write(it.shutdown()) } }
-        if (!outcome.isCompleted) outcome.complete(Outcome.Closed(CoreCloseReason.SHUTDOWN, "连接已关闭"))
+        if (!outcome.isCompleted) outcome.complete(Outcome.Closed(CoreCloseReason.SHUTDOWN, "Closed locally"))
         runCatching { socket?.close() }
         envelopes.close()
         scope.cancel()
@@ -157,9 +162,9 @@ class AndroidV2CarrierClient(
                 if (count < 0) break
                 apply(session.receive(buffer.copyOf(count), nowMs()))
             }
-            "设备已断开连接"
+            "Peer closed the connection"
         } catch (error: IOException) {
-            error.localizedMessage ?: "连接已断开"
+            error.localizedMessage ?: error.javaClass.simpleName
         }
         if (!outcome.isCompleted) outcome.complete(Outcome.Closed(null, message))
         close()
@@ -187,7 +192,7 @@ class AndroidV2CarrierClient(
                 is CoreSessionEvent.Received ->
                     runCatching { CarrierJson.decodeEnvelope(event.envelopeJson) }.getOrNull()?.let { envelopes.trySend(it) }
                 is CoreSessionEvent.Closed -> {
-                    outcome.complete(Outcome.Closed(event.reason, closeMessage(event.reason)))
+                    outcome.complete(Outcome.Closed(event.reason, "Closed by protocol: ${event.reason}"))
                     close()
                 }
             }
@@ -214,17 +219,5 @@ class AndroidV2CarrierClient(
         private const val READ_BUFFER_SIZE = 64 * 1024
 
         private fun nowMs(): ULong = System.currentTimeMillis().toULong()
-
-        fun closeMessage(reason: CoreCloseReason): String = when (reason) {
-            CoreCloseReason.PAIRING_REJECTED -> "设备拒绝了配对，可以重新发起。"
-            CoreCloseReason.PAIRING_NOT_OPEN -> "设备正在处理另一个配对请求，请稍后重试。"
-            CoreCloseReason.NOT_PAIRED -> "这台设备已移除与本机的配对，请重新配对。"
-            CoreCloseReason.UNSUPPORTED_VERSION -> "设备上的 TypeCarrier 版本不兼容，请把两边都更新到最新版。"
-            CoreCloseReason.HANDSHAKE_FAILED -> "加密握手失败，设备可能已重置，请重新配对。"
-            CoreCloseReason.REPLACED -> "已在别处重新连接。"
-            CoreCloseReason.HEARTBEAT_TIMEOUT -> "设备长时间无响应。"
-            CoreCloseReason.PROTOCOL_VIOLATION -> "通信异常，请重试。"
-            CoreCloseReason.SHUTDOWN -> "连接已关闭。"
-        }
     }
 }
