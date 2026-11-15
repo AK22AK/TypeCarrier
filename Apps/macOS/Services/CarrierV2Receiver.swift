@@ -48,6 +48,9 @@ final class CarrierV2Receiver: ObservableObject {
     private var envelopeHandler: EnvelopeHandler?
     private var restartTask: Task<Void, Never>?
     private var usesFallbackPort = false
+    /// The system-assigned port last used, reused on restart (such as after wake) so phones that
+    /// remember this receiver's address can still reach it.
+    private var fallbackPort: NWEndpoint.Port?
     /// Held while listening so App Nap does not delay accepting a phone's connection.
     private var appNapActivity: NSObjectProtocol?
 
@@ -218,7 +221,7 @@ final class CarrierV2Receiver: ObservableObject {
         let parameters = NWParameters.tcp
         parameters.includePeerToPeer = true
         parameters.allowLocalEndpointReuse = true
-        let port = usesFallbackPort ? NWEndpoint.Port.any : Self.defaultPort
+        let port = usesFallbackPort ? (fallbackPort ?? .any) : Self.defaultPort
         let listener: NWListener
         do {
             listener = try NWListener(using: parameters, on: port)
@@ -246,6 +249,7 @@ final class CarrierV2Receiver: ObservableObject {
         case .ready:
             lastErrorMessage = nil
             state = .listening(port: listener.port?.rawValue)
+            if usesFallbackPort { fallbackPort = listener.port }
             record("v2.listener.ready", message: "Listening on port \(listener.port.map { String($0.rawValue) } ?? "?").")
         case .failed(let error):
             self.listener = nil
@@ -254,6 +258,13 @@ final class CarrierV2Receiver: ObservableObject {
                 // Another process holds the usual port; any port works because Bonjour advertises it.
                 usesFallbackPort = true
                 record("v2.listener.portInUse", message: "Port \(Self.defaultPort) in use; falling back to a system-assigned port.")
+                startListener()
+                return
+            }
+            if case .posix(let code) = error, code == .EADDRINUSE, usesFallbackPort, fallbackPort != nil {
+                // The port used before restarting was taken meanwhile; take a new one.
+                fallbackPort = nil
+                record("v2.listener.portInUse", message: "Previous port in use; taking a new system-assigned port.")
                 startListener()
                 return
             }
