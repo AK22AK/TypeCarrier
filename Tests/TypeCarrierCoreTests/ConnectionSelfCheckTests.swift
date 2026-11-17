@@ -15,7 +15,7 @@ struct ConnectionSelfCheckTests {
         )
 
         #expect(findings.first?.severity == .warning)
-        #expect(findings.first?.title == "没有发现 Mac")
+        #expect(findings.first?.title == "未发现设备")
         #expect(findings.first?.actionTitle == "检查局域网和 Mac 接收器")
         #expect(findings.first?.relatedEventName == "search.timeout")
     }

@@ -3,31 +3,34 @@
 /// User-facing copy shared by the iOS sender and the Mac receiver.
 public enum CarrierCopy {
     public enum Sender {
-        /// 搜索超时、没有找到任何设备时的状态标题。
+        /// 正在局域网里查找接收端时的状态（包括重连时对方暂时找不到的阶段：此时不说“正在重新连接 某设备”，因为还看不到它）。
+        /// Key: sender.search.searching
+        public static let searchSearching = "正在查找设备"
+
+        /// 搜索超时、没有找到任何接收端时的状态标题。
         /// Key: sender.search.timedOutTitle
         public static let searchTimedOutTitle = "未找到设备"
 
-        /// 搜索超时、没有找到任何设备时的说明。
+        /// 搜索超时、没有找到任何接收端时的说明。iPhone 离得近时不在同一局域网也能连，但统一按局域网提示，简单直接。
         /// Key: sender.search.timedOut
-        public static let searchTimedOut = "已停止搜索。确认对方的 TypeCarrier 已打开，然后点重试。"
+        public static let searchTimedOut = "未找到可连接的设备，请确认与接收端处于同一局域网。"
 
-        /// Android 版的搜索超时说明。Android 只能通过局域网发现和连接接收端（iOS 还能走苹果的点对点 Wi-Fi），所以要提醒连同一个 Wi-Fi。
-        /// Only on android.
-        /// Key: sender.search.timedOutSameNetwork
-        public static let searchTimedOutSameNetwork = "已停止搜索。确认对方的 TypeCarrier 已打开、两台设备连着同一个 Wi-Fi，然后点重试。"
-
-        /// 连不上已发现或已配对的接收端：连接被拒绝、不可达、超时，或握手前断开。自动重试后仍失败才显示。
+        /// 在局域网里找到了接收端，但连接被拒绝、超时或握手前断开。自动重试后仍失败才显示。
         /// Key: sender.connect.unreachable
-        public static func connectUnreachable(device: String) -> String { "暂时连不上 \(device)。确认它上面的 TypeCarrier 已打开，然后点重试。" }
+        public static func connectUnreachable(device: String) -> String { "无法连接 \(device)，请稍后重试。" }
+
+        /// 连接失败后重新搜索，局域网内仍找不到这台接收端：手机或接收端不在同一局域网，或接收端没在运行。和 connect.unreachable（找到了但连不上）区分。
+        /// Key: sender.connect.notFound
+        public static func connectNotFound(device: String) -> String { "局域网内找不到 \(device)，请确认与它处于同一局域网。" }
 
         /// 连不上手动输入的地址。手动地址只在 Android 上提供，是自动发现失败时的兜底入口。
         /// Only on android.
         /// Key: sender.connect.manualUnreachable
-        public static let connectManualUnreachable = "连不上手动输入的地址。确认它和对方“高级信息”里显示的地址、端口一致。"
+        public static let connectManualUnreachable = "无法连接该地址，请核对地址和端口。"
 
         /// 读不到本机的配对密钥（iOS 钥匙串、Android Keystore 不可用），无法发起任何连接。
         /// Key: sender.connect.identityUnavailable
-        public static let connectIdentityUnavailable = "无法读取本机的配对密钥。请重新打开 TypeCarrier 后重试。"
+        public static let connectIdentityUnavailable = "无法读取本机配对密钥，请重启 TypeCarrier。"
 
         /// 已连接的接收端断开后正在自动重连，并且超过了静默重连的宽限时间（重连很快完成时不显示，保持已连接的样子）。
         /// Key: sender.connect.reconnecting
@@ -35,27 +38,27 @@ public enum CarrierCopy {
 
         /// 已配对的接收端不再认这台手机：对方移除了配对，或对方的身份密钥已重置（握手失败）。本机的配对记录随之删除。
         /// Key: sender.pairing.invalid
-        public static func pairingInvalid(device: String) -> String { "\(device) 已不再识别这台手机，请重新配对。" }
+        public static func pairingInvalid(device: String) -> String { "\(device) 已解除配对，请重新配对。" }
 
         /// 配对时对方点了拒绝。
         /// Key: sender.pairing.rejected
-        public static func pairingRejected(device: String) -> String { "\(device) 拒绝了配对，可以重新发起。" }
+        public static func pairingRejected(device: String) -> String { "\(device) 拒绝了配对。" }
 
         /// 配对时对方正在处理另一台设备的配对请求。
         /// Key: sender.pairing.busy
-        public static func pairingBusy(device: String) -> String { "\(device) 正在处理另一个配对请求，请稍后重试。" }
+        public static func pairingBusy(device: String) -> String { "\(device) 正在处理其他配对，请稍后重试。" }
 
         /// 要配对的接收端已经从搜索结果里消失。
         /// Key: sender.pairing.notFound
-        public static func pairingNotFound(device: String) -> String { "找不到 \(device)。确认它上面的 TypeCarrier 已打开。" }
+        public static func pairingNotFound(device: String) -> String { "找不到 \(device)，请确认与它处于同一局域网。" }
 
         /// 配对超时、对方没有响应，或配对被取消。
         /// Key: sender.pairing.unfinished
-        public static let pairingUnfinished = "配对没有完成，请重试。"
+        public static let pairingUnfinished = "配对未完成，请重试。"
 
         /// 两边的协议版本不兼容。
         /// Key: sender.pairing.versionIncompatible
-        public static let pairingVersionIncompatible = "两边的 TypeCarrier 版本不兼容，请都更新到最新版。"
+        public static let pairingVersionIncompatible = "版本不兼容，请将两端更新到最新版。"
 
         /// 输入框为空（只有空白也算）时点了发送或保存草稿。
         /// Key: sender.send.empty
@@ -63,27 +66,23 @@ public enum CarrierCopy {
 
         /// 文本超过协议允许的长度。
         /// Key: sender.send.tooLong
-        public static let sendTooLong = "文本太长，请删减后再发送。"
+        public static let sendTooLong = "文本过长，请删减后发送。"
 
         /// 点发送时没有任何已连接的接收端。
         /// Key: sender.send.noConnection
-        public static let sendNoConnection = "没有已连接的设备，请先连接。"
+        public static let sendNoConnection = "未连接接收端。"
 
         /// 连着多台接收端，但没有选定发送目标。
         /// Key: sender.send.targetRequired
-        public static let sendTargetRequired = "请先选择发送目标。"
+        public static let sendTargetRequired = "请选择发送目标。"
 
-        /// 选定的发送目标在发送前已经断开。
-        /// Key: sender.send.targetOffline
-        public static func sendTargetOffline(device: String) -> String { "\(device) 已离线，请重新连接或换一个发送目标。" }
-
-        /// 文本已发出，但在等待时间内没有收到对方的确认回执。文本可能已送达，也可能没有。
+        /// 文本已发出，但在等待时间内没有收到对方的确认回执。文本可能已送达，也可能没有，所以不自动重发。
         /// Key: sender.send.noReceipt
-        public static let sendNoReceipt = "没有收到对方的确认，文本可能没有送达。请在对方设备上确认后再决定是否重发。"
+        public static let sendNoReceipt = "未收到接收端确认，文本可能未送达。"
 
         /// 其他发送失败（连接在发送中途断开、写入失败等）。
         /// Key: sender.send.failed
-        public static let sendFailed = "发送失败，请检查连接后重试。"
+        public static let sendFailed = "发送失败，请重试。"
 
         /// 发送记录：已保存，正在发出。
         /// Key: sender.delivery.queued

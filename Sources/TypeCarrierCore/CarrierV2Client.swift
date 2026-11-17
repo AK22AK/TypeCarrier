@@ -65,7 +65,6 @@ public final class CarrierV2Client: ObservableObject {
     private var pairingLink: CarrierV2Link?
     private var events: [CarrierDiagnosticEvent] = []
     private let searchTimeout: Duration
-    private var nextSearchTimeout: Duration?
     private var searchTimeoutTask: Task<Void, Never>?
     private var searchHolds = 0
 
@@ -103,7 +102,6 @@ public final class CarrierV2Client: ObservableObject {
         guard isRunning else { return }
         isRunning = false
         cancelSearchTimeout()
-        nextSearchTimeout = nil
         searchTimedOut = false
         browser?.cancel()
         browser = nil
@@ -117,16 +115,6 @@ public final class CarrierV2Client: ObservableObject {
         availableReceivers = []
         refreshState()
         recordDiagnosticMarker("service.stop", message: "Stopped v2 sender.")
-    }
-
-    /// Gives the search that is running now (or the next one) a longer deadline, used when the app
-    /// comes back from the background and the network may still be waking up.
-    public func extendCurrentSearchTimeoutForResumeRecovery(to timeout: Duration) {
-        guard connectedPeers.isEmpty, !searchTimedOut else { return }
-        nextSearchTimeout = timeout
-        if searchTimeoutTask != nil {
-            scheduleSearchTimeout()
-        }
     }
 
     // MARK: - Search lifetime
@@ -172,7 +160,7 @@ public final class CarrierV2Client: ObservableObject {
 
     private func scheduleSearchTimeout() {
         searchTimeoutTask?.cancel()
-        let timeout = nextSearchTimeout ?? searchTimeout
+        let timeout = searchTimeout
         searchTimeoutTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: timeout)
             guard !Task.isCancelled else { return }
@@ -190,7 +178,6 @@ public final class CarrierV2Client: ObservableObject {
         // Something is dialing, pairing, or holding the search open: refreshState() arms a new
         // deadline once the client is back to plain searching.
         guard isRunning, links.isEmpty, pairingLink == nil, searchHolds == 0 else { return }
-        nextSearchTimeout = nil
         searchTimedOut = true
         browser?.cancel()
         browser = nil
@@ -577,7 +564,6 @@ public final class CarrierV2Client: ObservableObject {
 
         if !established.isEmpty {
             cancelSearchTimeout()
-            nextSearchTimeout = nil
             if searchTimedOut, isRunning {
                 // Paired from the last results after a timeout: keep browsing so a later drop
                 // can find the receiver again.

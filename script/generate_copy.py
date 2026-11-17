@@ -149,9 +149,23 @@ def render_kotlin(groups: dict[str, list[Entry]]) -> str:
     return "\n".join(out) + "\n"
 
 
+# Guideline: copy fits in about two lines on a phone. Placeholders count as this many characters.
+LENGTH_GUIDE = 40
+PLACEHOLDER_LENGTH = 10
+
+
+def warn_long_entries(groups: dict[str, list[Entry]]) -> None:
+    for entries in groups.values():
+        for entry in entries:
+            length = len(PLACEHOLDER.sub("x" * PLACEHOLDER_LENGTH, entry.text))
+            if length > LENGTH_GUIDE:
+                print(f"note: {entry.key} is about {length} characters; aim for {LENGTH_GUIDE} (two lines)", file=sys.stderr)
+
+
 def main() -> int:
     check = "--check" in sys.argv[1:]
     groups = load()
+    warn_long_entries(groups)
     outputs = {SWIFT_OUT: render_swift(groups), KOTLIN_OUT: render_kotlin(groups)}
     stale = []
     for path, content in outputs.items():

@@ -80,7 +80,6 @@ final class ComposerStore: ObservableObject {
     private var pendingSendPreservesActiveInputSession = false
     private var hasStarted = false
     private let backgroundDisconnectGraceSeconds: TimeInterval
-    private let resumeRecoverySearchTimeout: Duration = .seconds(25)
     private var backgroundStopTask: Task<Void, Never>?
     private var foregroundRecovery: ForegroundConnectionRecovery
     private var textHistory = TextEditHistory()
@@ -572,7 +571,6 @@ final class ComposerStore: ObservableObject {
 
         sendState = .idle
         start()
-        carrierService.extendCurrentSearchTimeoutForResumeRecovery(to: resumeRecoverySearchTimeout)
     }
 
     private func handleAppWillTerminate() {
