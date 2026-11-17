@@ -15,7 +15,13 @@ import uniffi.carrier_core.CoreIdentity
 import uniffi.carrier_core.CorePlatform
 
 /** A failure whose message is written for the person; any other error's message is raw and stays in diagnostics. */
-class CarrierUserFacingException(message: String) : Exception(message)
+open class CarrierUserFacingException(message: String) : Exception(message)
+
+/**
+ * The connection was already closed when a text was about to be written, so nothing reached the
+ * receiver and sending again on a new connection cannot paste it twice.
+ */
+class CarrierConnectionClosedException : CarrierUserFacingException(CarrierCopy.Sender.sendFailed)
 
 /** Shown while pairing: the same code appears on the Mac, which confirms it. */
 data class AndroidPairingPrompt(val macName: String, val code: String)
@@ -75,6 +81,9 @@ interface AndroidCarrierRepository : Closeable {
         postPasteAction: CarrierPostPasteAction? = null,
     ): CarrierDeliveryReceipt?
     fun closeConnection(service: MacService? = null)
+
+    /** When the live connection to [service] last received anything, or null when there is none. */
+    fun lastHeardFrom(service: MacService): Long? = null
 }
 
 class AndroidCarrierRepositoryImpl(
@@ -236,6 +245,8 @@ class AndroidCarrierRepositoryImpl(
         postPasteAction: CarrierPostPasteAction?,
     ): CarrierDeliveryReceipt? =
         connections.send(service, text, senderDisplayName.ifBlank { displayName }, postPasteAction)
+
+    override fun lastHeardFrom(service: MacService): Long? = connections.lastReceivedAt(service)
 
     override fun closeConnection(service: MacService?) {
         if (service == null) connections.close() else connections.disconnect(service)
