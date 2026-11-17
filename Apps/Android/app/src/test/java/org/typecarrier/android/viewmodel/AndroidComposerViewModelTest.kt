@@ -316,6 +316,7 @@ class AndroidComposerViewModelTest {
         val repository = FakeAndroidCarrierRepository(emptyList()).apply {
             hasTrustToken = true
             connectFailure = IllegalStateException(rawFailure)
+            servicesAfterRefresh = listOf(mac)
         }
         val viewModel = makeViewModel(repository = repository)
         viewModel.selectMac(repository.mac)
@@ -335,6 +336,8 @@ class AndroidComposerViewModelTest {
             hasTrustToken = true
             unreachableAttempts = Int.MAX_VALUE
             unreachableDetail = rawFailure
+            // Discovery still finds it: on the network, but not accepting connections.
+            servicesAfterRefresh = listOf(mac)
         }
         val viewModel = makeViewModel(repository = repository)
         viewModel.selectMac(repository.mac)
@@ -401,6 +404,79 @@ class AndroidComposerViewModelTest {
 
         assertEquals(CarrierCopy.Sender.deliveryReceived, viewModel.uiState.value.outgoingHistory.first().detail)
         assertTrue(viewModel.exportDiagnosticsText().contains("设备已插入"))
+    }
+
+    @Test
+    fun receiverMissingFromTheNetworkShowsNotFoundRatherThanUnreachable() = runBlocking {
+        val repository = FakeAndroidCarrierRepository(emptyList()).apply {
+            hasTrustToken = true
+            unreachableAttempts = Int.MAX_VALUE
+            servicesAfterRefresh = emptyList()
+        }
+        val viewModel = makeViewModel(repository = repository)
+        viewModel.selectMac(repository.mac)
+
+        viewModel.connect().join()
+
+        val state = viewModel.uiState.value
+        assertEquals(AndroidConnectionFailureKind.NotFound, state.connectionFailureKind)
+        assertEquals(CarrierCopy.Sender.connectNotFound("Test Mac"), state.connectionFailureMessage)
+        assertEquals(CarrierCopy.Sender.searchTimedOutTitle, connectionDisplayText(state))
+    }
+
+    @Test
+    fun repairOffTheLanSaysSearchingNotReconnectingAndStopsEarly() = runBlocking {
+        val repository = FakeAndroidCarrierRepository().apply { hasTrustToken = true }
+        val viewModel = makeViewModel(
+            repository = repository,
+            reconnectRetryWaitMillis = 300,
+            silentReconnectGraceMillis = 20,
+        )
+        viewModel.selectMac(repository.mac)
+        viewModel.connect().join()
+
+        repository.unreachableAttempts = Int.MAX_VALUE
+        repository.servicesAfterRefresh = emptyList()
+        repository.publishDiscoveryPrecondition(AndroidDiscoveryPrecondition.NotLocalNetwork)
+        repository.publishConnectedServices(emptyList())
+        delay(100)
+
+        // Past the grace period, but the Mac cannot be seen: the phone is looking for it.
+        assertEquals(AndroidConnectionStatus.Connecting, viewModel.uiState.value.connectionStatus)
+        assertEquals(CarrierCopy.Sender.searchSearching, viewModel.uiState.value.headerStatusText)
+
+        delay(400)
+        // One failed attempt, a re-search, then no more dialing the old address off the LAN.
+        assertEquals(2, repository.connectAttempts)
+        assertEquals(AndroidConnectionFailureKind.NotFound, viewModel.uiState.value.connectionFailureKind)
+    }
+
+    @Test
+    fun losingTheLanShowsNotFoundAndReconnectsWhenTheNetworkReturns() = runBlocking {
+        val repository = FakeAndroidCarrierRepository().apply { hasTrustToken = true }
+        val viewModel = makeViewModel(repository = repository)
+        viewModel.selectMac(repository.mac)
+        viewModel.connect().join()
+
+        repository.unreachableAttempts = Int.MAX_VALUE
+        repository.servicesAfterRefresh = emptyList()
+        repository.publishDiscoveryPrecondition(AndroidDiscoveryPrecondition.NotLocalNetwork)
+        repository.publishConnectedServices(emptyList())
+        delay(200)
+
+        val offline = viewModel.uiState.value
+        assertEquals(AndroidConnectionStatus.Idle, offline.connectionStatus)
+        assertEquals(AndroidConnectionFailureKind.NotFound, offline.connectionFailureKind)
+        assertEquals(CarrierCopy.Sender.connectNotFound("Test Mac"), offline.connectionFailureMessage)
+        assertEquals(CarrierCopy.Sender.searchTimedOutTitle, connectionDisplayText(offline))
+
+        repository.unreachableAttempts = repository.connectAttempts
+        repository.servicesAfterRefresh = listOf(repository.mac)
+        repository.publishDiscoveryPrecondition(AndroidDiscoveryPrecondition.Available)
+        delay(200)
+
+        assertEquals(AndroidConnectionStatus.Connected, viewModel.uiState.value.connectionStatus)
+        assertEquals(null, viewModel.uiState.value.connectionFailureKind)
     }
 
     @Test
@@ -700,7 +776,7 @@ class AndroidComposerViewModelTest {
 
         assertEquals(AndroidDiscoveryPrecondition.NotLocalNetwork, viewModel.uiState.value.discoveryPrecondition)
         assertEquals(
-            "当前网络无法发现局域网设备",
+            "未检测到局域网",
             AndroidConnectionSelfCheck.findings(viewModel.uiState.value).first().title,
         )
     }
@@ -912,7 +988,6 @@ class AndroidComposerViewModelTest {
             diagnosticLogStore = AndroidDiagnosticLogStore(file = diagnosticsFile),
             scope = CoroutineScope(Dispatchers.Unconfined),
             searchTimeoutMillis = searchTimeoutMillis,
-            resumeSearchTimeoutMillis = searchTimeoutMillis,
             reconnectRetryWaitMillis = reconnectRetryWaitMillis,
             reconnectBackoffMillis = reconnectBackoffMillis,
             silentReconnectGraceMillis = silentReconnectGraceMillis,

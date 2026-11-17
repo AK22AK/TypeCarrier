@@ -725,7 +725,7 @@ internal fun connectionDisplayText(state: AndroidComposerUiState): String =
         AndroidConnectionStatus.Searching -> state.headerStatusText
         AndroidConnectionStatus.Idle -> when {
             state.searchTimedOut -> AndroidComposerViewModel.SEARCH_TIMED_OUT_TITLE
-            state.connectionFailureMessage != null -> "连接失败"
+            state.connectionFailureMessage != null -> AndroidComposerViewModel.connectionFailureTitle(state.connectionFailureKind)
             // A computer that is only selected, not paired, is not a target yet.
             state.selectedMac?.let { selected -> state.trustedMacs.none { it.matchesReceiver(selected) } } != false -> "未连接"
             else -> state.selectedMac?.name ?: "未连接"
@@ -938,7 +938,7 @@ private fun ConnectionPanel(
                 }
             } else {
                 Text(
-                    "未发现当前网络中的设备。正常情况下这里会直接显示设备名称；只有自动发现失败时，才需要展开高级连接使用地址兜底。",
+                    "局域网内未发现设备。自动发现失败时，可在高级连接中手动输入地址。",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -1012,7 +1012,7 @@ private fun ConnectionPanel(
                     )
                 }
                 Text(
-                    "这是自动发现失败时的本次兜底入口。正常连接不需要手动查看或输入 IP/端口；换网络或换设备后不要沿用旧地址。",
+                    "仅在自动发现失败时使用。换网络或换设备后需重新填写地址。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

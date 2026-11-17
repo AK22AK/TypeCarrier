@@ -113,6 +113,13 @@ class AndroidCarrierRepositoryImpl(
         },
     )
     private var errorMessage: String? = null
+    /**
+     * Keeps [discoveryPrecondition] current as Wi-Fi comes and goes. While this runs it is the only
+     * source: re-reading the network list right after a loss can still report the lost Wi-Fi.
+     */
+    private val stopObservingNetworks = AndroidNetworkDiscoveryPreconditions.observe(appContext) {
+        _discoveryPrecondition.value = it
+    }
 
     override val services: StateFlow<List<MacService>> = _services
     override val discoveryError: StateFlow<String?> = _discoveryError
@@ -253,6 +260,7 @@ class AndroidCarrierRepositoryImpl(
     }
 
     override fun close() {
+        stopObservingNetworks?.invoke()
         discovery.stop()
         closeConnection()
     }
@@ -261,6 +269,7 @@ class AndroidCarrierRepositoryImpl(
         get() = senderDisplayName.ifBlank { deviceName }
 
     private fun refreshDiscoveryPrecondition() {
+        if (stopObservingNetworks != null) return
         _discoveryPrecondition.value = AndroidNetworkDiscoveryPreconditions.current(appContext)
     }
 

@@ -73,16 +73,6 @@ final class CarrierV2ClientSearchTimeoutTests: XCTestCase {
         client.stop()
     }
 
-    func testResumeRecoveryExtendsTheCurrentDeadline() async {
-        let client = makeClient()
-        client.start()
-        client.extendCurrentSearchTimeoutForResumeRecovery(to: .seconds(5))
-
-        await wait(.milliseconds(500))
-        XCTAssertFalse(client.searchTimedOut)
-        client.stop()
-    }
-
     func testStopClearsTimedOutStateAndStartSearchesAgain() async {
         let client = makeClient()
         client.start()
