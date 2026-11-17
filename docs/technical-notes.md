@@ -13,7 +13,7 @@
 
 ### v2 协议
 
-- 发现：Mac 通过 Bonjour 广播 `_typecarrier-v2._tcp`，TXT 记录携带稳定设备 ID（`id`）和协议版本（`proto`）。默认监听端口 `17642`，被占用时改用系统分配端口，由 Bonjour 公布；接收端重启（如唤醒后）时沿用上次分配的端口，被占用才换新端口。Mac 的“高级信息”列出本机地址与端口，供 Android 手动连接使用。
+- 发现：Mac 通过 Bonjour 广播 `_typecarrier-v2._tcp`，TXT 记录携带稳定设备 ID（`id`）和协议版本（`proto`）。默认监听端口 `17642`。接收端每次启动（包括唤醒后的重启）都先绑 `17642`：刚关闭的旧监听器可能还占着端口片刻，所以被占用时会短暂重试；仍被其他程序占用才改用系统分配端口（优先沿用上次分配的那个），由 Bonjour 公布。Mac 的“高级信息”列出本机地址与端口，供 Android 手动连接使用。
 - 分帧：每一帧为 4 字节大端长度前缀加负载，单帧最多 1 MiB。
 - 连接过程：双方先各发一个明文 `Hello`（`proto` / `minProto` / 模式 / 平台 / 能力，取双方都支持的最高版本，当前只有 2）；再做 Noise 握手，配对用 `Noise_XX_25519_ChaChaPoly_SHA256`，已配对设备重连用 `Noise_IK_25519_ChaChaPoly_SHA256`。两个 `Hello` 都绑定进 Noise prologue，被篡改时握手失败。设备 ID 与名称在握手负载内加密传输。
 - 握手后为加密的 JSON 消息，按 `type` 区分：`envelope`（应用层 payload 与回执，结构由应用定义）、`ping` / `pong`、`pairingConfirmed` / `pairingRejected`、`close`（附关闭原因，如 `notPaired`、`pairingRejected`、`replaced`、`heartbeatTimeout`）。
