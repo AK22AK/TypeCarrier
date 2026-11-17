@@ -120,6 +120,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -138,6 +140,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import java.io.File
+import org.typecarrier.android.BuildConfig
 import org.typecarrier.android.R
 import org.typecarrier.android.domain.AndroidCarrierRecord
 import org.typecarrier.android.domain.AndroidRecordKind
@@ -525,13 +528,17 @@ private fun Header(
             ) {
                 LogoMark(size = 58.dp, iconSize = 42.dp)
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.weight(1f)) {
-                    Text(
-                        "TypeCarrier",
-                        style = MaterialTheme.typography.headlineLarge,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            "TypeCarrier",
+                            style = MaterialTheme.typography.headlineLarge,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        DebugBuildTag()
+                    }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         ConnectionStatusMark(state.connectionStatus)
                         Text(
@@ -560,13 +567,17 @@ private fun Header(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                Text(
-                    "TypeCarrier",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        "TypeCarrier",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    DebugBuildTag()
+                }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                     ConnectionStatusMark(state.connectionStatus)
                     Text(
@@ -1913,3 +1924,29 @@ fun TypeCarrierTheme(content: @Composable () -> Unit) {
         content = content,
     )
 }
+
+/**
+ * Marks the debug build next to the app title, so it is not mistaken for the installed release
+ * app. Same orange "D" as the debug launcher badge; small enough not to crowd the title.
+ */
+@Composable
+private fun DebugBuildTag() {
+    if (!BuildConfig.DEBUG) return
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(20.dp)
+            .background(DebugBuildTagColor, CircleShape)
+            .semantics { contentDescription = "调试版" },
+    ) {
+        Text(
+            "D",
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.Bold,
+            color = Color.White,
+        )
+    }
+}
+
+/** The same orange as the debug launcher badge. */
+private val DebugBuildTagColor = Color(0xFFF57C00)
