@@ -75,7 +75,11 @@ class AndroidV2CarrierClient(
      * Pairs when [remoteStaticKey] is null (the phone shows a code and waits for the Mac's
      * confirmation), otherwise reconnects to the Mac that owns that key.
      */
-    suspend fun connect(remoteStaticKey: ByteArray?, onPairingCode: (String) -> Unit = {}): Outcome =
+    suspend fun connect(
+        remoteStaticKey: ByteArray?,
+        connectTimeoutMillis: Int = CONNECT_TIMEOUT_MS,
+        onPairingCode: (String) -> Unit = {},
+    ): Outcome =
         withContext(Dispatchers.IO) {
             this@AndroidV2CarrierClient.onPairingCode = onPairingCode
             val nextSocket = Socket()
@@ -83,7 +87,7 @@ class AndroidV2CarrierClient(
             try {
                 nextSocket.tcpNoDelay = true
                 nextSocket.keepAlive = true
-                nextSocket.connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
+                nextSocket.connect(InetSocketAddress(host, port), connectTimeoutMillis)
             } catch (error: IOException) {
                 close()
                 return@withContext Outcome.Closed(null, error.localizedMessage ?: error.javaClass.simpleName)
