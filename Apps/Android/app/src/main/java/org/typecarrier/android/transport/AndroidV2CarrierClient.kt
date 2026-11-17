@@ -61,6 +61,8 @@ class AndroidV2CarrierClient(
     @Volatile private var session: CoreSession? = null
     @Volatile var peer: CorePeer? = null
         private set
+    @Volatile override var lastReceivedAtMillis: Long = System.currentTimeMillis()
+        private set
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val outcome = CompletableDeferred<Outcome>()
     private val envelopes = Channel<CarrierEnvelope>(Channel.BUFFERED)
@@ -116,7 +118,7 @@ class AndroidV2CarrierClient(
         postPasteAction: CarrierPostPasteAction?,
     ): CarrierDeliveryReceipt? = sendMutex.withLock {
         withContext(Dispatchers.IO) {
-            val activeSession = session?.takeIf { isOpen } ?: throw CarrierUserFacingException(CarrierCopy.Sender.sendFailed)
+            val activeSession = session?.takeIf { isOpen } ?: throw CarrierConnectionClosedException()
             val payload = CarrierPayload(
                 id = UUID.randomUUID().toString().uppercase(),
                 // Whole seconds: the Mac decodes ISO 8601 without fractions.
@@ -164,6 +166,7 @@ class AndroidV2CarrierClient(
             while (!closed.get()) {
                 val count = input.read(buffer)
                 if (count < 0) break
+                lastReceivedAtMillis = System.currentTimeMillis()
                 apply(session.receive(buffer.copyOf(count), nowMs()))
             }
             "Peer closed the connection"

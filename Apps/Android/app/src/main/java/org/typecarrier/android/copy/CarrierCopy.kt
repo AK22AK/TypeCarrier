@@ -44,6 +44,12 @@ object CarrierCopy {
         const val connectIdentityUnavailable: String = "无法读取本机的配对密钥。请重新打开 TypeCarrier 后重试。"
 
         /**
+         * 已连接的接收端断开后正在自动重连，并且超过了静默重连的宽限时间（重连很快完成时不显示，保持已连接的样子）。
+         * Key: sender.connect.reconnecting
+         */
+        fun connectReconnecting(device: String): String = "正在重新连接 ${device}"
+
+        /**
          * 已配对的接收端不再认这台手机：对方移除了配对，或对方的身份密钥已重置（握手失败）。本机的配对记录随之删除。
          * Key: sender.pairing.invalid
          */

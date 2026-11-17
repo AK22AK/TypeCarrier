@@ -3,12 +3,13 @@ package org.typecarrier.android.transport
 import java.io.Closeable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import org.typecarrier.android.copy.CarrierCopy
 import org.typecarrier.android.protocol.CarrierDeliveryReceipt
 import org.typecarrier.android.protocol.CarrierPostPasteAction
 
 interface CarrierConnection : Closeable {
     val isOpen: Boolean get() = true
+    /** Wall-clock time anything (data or a heartbeat) last arrived on this connection. */
+    val lastReceivedAtMillis: Long get() = System.currentTimeMillis()
     suspend fun sendText(text: String, deviceName: String, postPasteAction: CarrierPostPasteAction? = null): CarrierDeliveryReceipt?
 }
 
@@ -41,7 +42,7 @@ class AndroidConnectionPool : Closeable {
     }
 
     suspend fun send(service: MacService, text: String, deviceName: String, action: CarrierPostPasteAction?): CarrierDeliveryReceipt? {
-        val entry = synchronized(this) { entry(service) } ?: throw CarrierUserFacingException(CarrierCopy.Sender.sendTargetOffline(service.name))
+        val entry = synchronized(this) { entry(service) } ?: throw CarrierConnectionClosedException()
         return try {
             entry.connection.sendText(text, deviceName, action)
         } catch (error: Exception) {
@@ -72,6 +73,9 @@ class AndroidConnectionPool : Closeable {
         publish()
         previous.forEach { it.connection.close() }
     }
+
+    @Synchronized
+    fun lastReceivedAt(service: MacService): Long? = entry(service)?.connection?.lastReceivedAtMillis
 
     private fun entry(service: MacService): Entry? = entries[service.id]
         ?: entries.values.firstOrNull { service.macID == null && it.service.host == service.host && it.service.port == service.port }
