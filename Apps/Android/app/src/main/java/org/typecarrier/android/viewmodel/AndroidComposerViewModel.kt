@@ -30,6 +30,7 @@ import org.typecarrier.android.transport.AndroidCarrierRepository
 import org.typecarrier.android.transport.AndroidConnectResult
 import org.typecarrier.android.transport.CarrierUserFacingException
 import org.typecarrier.android.transport.AndroidPairingPrompt
+import org.typecarrier.android.transport.AndroidV2CarrierClient
 import org.typecarrier.android.transport.AndroidDiscoveryPrecondition
 import org.typecarrier.android.transport.MacService
 import org.typecarrier.android.transport.manualService
@@ -92,13 +93,23 @@ class AndroidComposerViewModel(
     private val searchTimeoutMillis: Long = SEARCH_TIMEOUT_MILLIS,
     private val resumeSearchTimeoutMillis: Long = RESUME_SEARCH_TIMEOUT_MILLIS,
     private val reconnectRetryWaitMillis: Long = RECONNECT_RETRY_WAIT_MILLIS,
+    private val reconnectBackoffMillis: Long = RECONNECT_BACKOFF_MILLIS,
 ) {
     companion object {
         private const val maximumDraftCount = 99
         const val SEARCH_TIMEOUT_MILLIS = 15_000L
         const val RESUME_SEARCH_TIMEOUT_MILLIS = 25_000L
-        /** How long a failed connection waits for discovery to report a new address before its one retry. */
-        const val RECONNECT_RETRY_WAIT_MILLIS = 3_000L
+        /** How long a failed connection waits for discovery to resolve the receiver again. */
+        const val RECONNECT_RETRY_WAIT_MILLIS = 5_000L
+        /** The pause before the last attempt at the freshly resolved address. */
+        const val RECONNECT_BACKOFF_MILLIS = 2_000L
+        /**
+         * TCP connect timeout for the first attempt at a paired receiver's last known address.
+         * A stale port is refused at once; a short timeout keeps a gone host from stalling the
+         * re-resolve that follows (the iPhone does the same with its cached address).
+         */
+        const val CACHED_ADDRESS_CONNECT_TIMEOUT_MILLIS = 1_500
+        private const val CONNECT_ATTEMPTS = 3
         const val SEARCH_TIMED_OUT_TITLE = CarrierCopy.Sender.searchTimedOutTitle
         const val SEARCH_TIMED_OUT_MESSAGE = CarrierCopy.Sender.searchTimedOutSameNetwork
     }
@@ -153,9 +164,10 @@ class AndroidComposerViewModel(
                     services = services,
                     trustedMacs = trustedMacs,
                     selectedMac = selected,
-                    connectionStatus = if (connectedMac != null || current.searchTimedOut) current.connectionStatus else if (selected == null) AndroidConnectionStatus.Searching else AndroidConnectionStatus.Idle,
+                    // While connecting (which may restart discovery), keep showing the connection progress.
+                    connectionStatus = if (connectedMac != null || current.searchTimedOut || current.isBusy) current.connectionStatus else if (selected == null) AndroidConnectionStatus.Searching else AndroidConnectionStatus.Idle,
                     headerStatusText = when {
-                        connectedMac != null || current.searchTimedOut -> current.headerStatusText
+                        connectedMac != null || current.searchTimedOut || current.isBusy -> current.headerStatusText
                         selected != null -> selected.name
                         services.isEmpty() -> "未发现设备"
                         else -> "发现 ${services.size} 台设备"
@@ -524,18 +536,25 @@ class AndroidComposerViewModel(
     }
 
     /**
-     * Connects to [service], retrying once when the network fails before the computer answers.
-     * The usual cause is a stale address: after the computer wakes, its receiver may listen on a
-     * new port, while this phone still holds the one it saw before going to the background.
-     * Discovery restarts when the app becomes active and reports the new address within moments,
-     * so the retry waits briefly for it instead of failing with the old one.
+     * Connects to [service] the way the iPhone does:
+     * 1. try the last known address, briefly when the receiver is paired;
+     * 2. if the network fails, restart discovery and wait for the receiver to be resolved again,
+     *    since after waking the receiver may listen on a new port that Android discovery does
+     *    not report on its own, then try that address;
+     * 3. after a short pause, try once more before showing an error.
+     * A receiver that answers and closes the session (rejected, not paired, …) is not retried.
      */
     private suspend fun establish(service: MacService): EstablishOutcome {
         var target = service
         var attempt = 1
         while (true) {
+            val connectTimeout = if (attempt == 1 && repository.isPaired(target)) {
+                CACHED_ADDRESS_CONNECT_TIMEOUT_MILLIS
+            } else {
+                AndroidV2CarrierClient.CONNECT_TIMEOUT_MS
+            }
             val result = try {
-                repository.connect(service = target)
+                repository.connect(service = target, connectTimeoutMillis = connectTimeout)
             } catch (cancellation: CancellationException) {
                 throw cancellation
             } catch (error: CarrierUserFacingException) {
@@ -550,7 +569,7 @@ class AndroidComposerViewModel(
                         it.host == target.host && it.port == target.port &&
                             it.appBundleID == target.appBundleID && it.appVariant == target.appVariant
                     } ?: target
-                    recordDiagnostic("connection.accepted", "Connected to ${connectedService.name}.")
+                    recordDiagnostic("connection.accepted", "Connected to ${connectedService.name} on attempt $attempt.")
                     return EstablishOutcome.Connected(connectedService)
                 }
                 is AndroidConnectResult.Rejected -> {
@@ -567,29 +586,37 @@ class AndroidComposerViewModel(
                     repository.closeConnection(target)
                     recordDiagnostic(
                         "connection.failed",
-                        "attempt=$attempt host=${target.host} port=${target.port} ${result.detail}",
+                        "attempt=$attempt host=${target.host} port=${target.port} timeoutMs=$connectTimeout ${result.detail}",
                     )
-                    if (attempt >= 2 || target.isManualMac()) {
+                    if (attempt >= CONNECT_ATTEMPTS || target.isManualMac()) {
                         return EstablishOutcome.Failed(connectionFailureMessage(target))
                     }
+                    target = if (attempt == 1) {
+                        resolveAgain(target)
+                    } else {
+                        delay(reconnectBackoffMillis)
+                        repository.services.value.firstOrNull { it.id == target.id } ?: target
+                    }
                     attempt += 1
-                    target = latestEndpoint(target)
                     _uiState.update { it.copy(selectedMac = target).withDerivedValues(repository) }
-                    recordDiagnostic("connection.retry", "target=${target.name} host=${target.host} port=${target.port}")
+                    recordDiagnostic("connection.retry", "attempt=$attempt host=${target.host} port=${target.port}")
                 }
             }
         }
     }
 
-    /** The address discovery reports for [service] now, waiting briefly for one that differs from the failed one. */
-    private suspend fun latestEndpoint(service: MacService): MacService {
-        fun current(services: List<MacService>) = services.firstOrNull { it.id == service.id }
-        fun moved(services: List<MacService>) =
-            current(services)?.let { it.host != service.host || it.port != service.port } == true
-        if (!moved(repository.services.value)) {
-            withTimeoutOrNull(reconnectRetryWaitMillis) { repository.services.first(::moved) }
+    /** Restarts discovery and returns [service] as resolved again, or unchanged if it does not reappear in time. */
+    private suspend fun resolveAgain(service: MacService): MacService {
+        repository.refreshDiscovery()
+        recordDiagnostic("connection.rediscover", "Re-resolving ${service.name} after a network failure.")
+        val resolved = withTimeoutOrNull(reconnectRetryWaitMillis) {
+            repository.services.first { services -> services.any { it.id == service.id } }
+                .first { it.id == service.id }
         }
-        return current(repository.services.value) ?: service
+        if (resolved == null) {
+            recordDiagnostic("connection.rediscoverTimedOut", "${service.name} did not reappear within $reconnectRetryWaitMillis ms.")
+        }
+        return resolved ?: service
     }
 
     fun send(): Job = scope.launch {

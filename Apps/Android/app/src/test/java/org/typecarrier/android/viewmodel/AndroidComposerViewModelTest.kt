@@ -22,6 +22,7 @@ import org.typecarrier.android.storage.AndroidRecordStore
 import org.typecarrier.android.transport.AndroidCarrierRepository
 import org.typecarrier.android.transport.AndroidConnectResult
 import org.typecarrier.android.transport.AndroidPairingPrompt
+import org.typecarrier.android.transport.AndroidV2CarrierClient
 import org.typecarrier.android.transport.AndroidDiscoveryPrecondition
 import org.typecarrier.android.transport.MacService
 import org.typecarrier.android.ui.connectionDisplayText
@@ -210,7 +211,7 @@ class AndroidComposerViewModelTest {
     }
 
     @Test
-    fun unreachableComputerShowsAReadableMessageAfterOneRetry() = runBlocking {
+    fun unreachableComputerShowsAReadableMessageAfterRetries() = runBlocking {
         val rawFailure = "failed to connect to /192.168.31.183 (port 64795) from /192.168.31.55 (port 60064) after 5000ms: isConnected failed: ECONNREFUSED (Connection refused)"
         val repository = FakeAndroidCarrierRepository(emptyList()).apply {
             hasTrustToken = true
@@ -223,7 +224,8 @@ class AndroidComposerViewModelTest {
         viewModel.connect().join()
 
         val state = viewModel.uiState.value
-        assertEquals(2, repository.connectAttempts)
+        assertEquals(3, repository.connectAttempts)
+        assertEquals(1, repository.refreshDiscoveryAttempts)
         assertEquals("连接失败", state.headerStatusText)
         assertEquals(CarrierCopy.Sender.connectUnreachable("Test Mac"), state.connectionFailureMessage)
         assertFalse(state.connectionFailureMessage.orEmpty().contains("port"))
@@ -284,14 +286,15 @@ class AndroidComposerViewModelTest {
     }
 
     @Test
-    fun reconnectAfterTheComputerMovedPortsRetriesAtTheNewAddress() = runBlocking {
-        val stale = MacService(name = "Test Mac", host = "192.0.2.10", port = 64795, macID = "mac-1")
-        val moved = stale.copy(port = 64798)
+    fun reconnectAfterTheComputerMovedPortsReResolvesAndRetriesAtTheNewAddress() = runBlocking {
+        // Discovery still lists the old port: Android does not re-resolve a receiver that
+        // re-advertised on a new port until discovery restarts.
+        val stale = MacService(name = "Test Mac", host = "192.0.2.10", port = 64861, macID = "mac-1")
+        val moved = stale.copy(port = 64862)
         val repository = FakeAndroidCarrierRepository(emptyList()).apply {
             hasTrustToken = true
             unreachableAttempts = 1
-            // Discovery reports the new port while the failed attempt waits to retry.
-            onUnreachable = { publishServices(listOf(moved)) }
+            servicesAfterRefresh = listOf(moved)
         }
         val viewModel = makeViewModel(repository = repository, reconnectRetryWaitMillis = 5_000)
         viewModel.selectMac(stale)
@@ -299,9 +302,43 @@ class AndroidComposerViewModelTest {
         viewModel.connect().join()
 
         assertEquals(2, repository.connectAttempts)
-        assertEquals(64798, repository.lastConnectedService?.port)
+        assertEquals(1, repository.refreshDiscoveryAttempts)
+        assertEquals(64862, repository.lastConnectedService?.port)
         assertEquals(AndroidConnectionStatus.Connected, viewModel.uiState.value.connectionStatus)
         assertEquals(null, viewModel.uiState.value.connectionFailureMessage)
+    }
+
+    @Test
+    fun firstAttemptAtAPairedReceiverUsesTheShortTimeout() = runBlocking {
+        val repository = FakeAndroidCarrierRepository(emptyList()).apply {
+            hasTrustToken = true
+            unreachableAttempts = 1
+        }
+        val viewModel = makeViewModel(repository = repository)
+        viewModel.selectMac(repository.mac)
+
+        viewModel.connect().join()
+
+        assertEquals(
+            listOf(AndroidComposerViewModel.CACHED_ADDRESS_CONNECT_TIMEOUT_MILLIS, AndroidV2CarrierClient.CONNECT_TIMEOUT_MS),
+            repository.connectTimeouts,
+        )
+        assertEquals(AndroidConnectionStatus.Connected, viewModel.uiState.value.connectionStatus)
+    }
+
+    @Test
+    fun rejectedConnectionIsNotRetried() = runBlocking {
+        val repository = FakeAndroidCarrierRepository(emptyList()).apply {
+            hasTrustToken = true
+            nextConnectResult = AndroidConnectResult.Rejected(CoreCloseReason.PAIRING_REJECTED)
+        }
+        val viewModel = makeViewModel(repository = repository)
+        viewModel.selectMac(repository.mac)
+
+        viewModel.connect().join()
+
+        assertEquals(1, repository.connectAttempts)
+        assertEquals(0, repository.refreshDiscoveryAttempts)
     }
 
     @Test
@@ -746,6 +783,7 @@ class AndroidComposerViewModelTest {
         repository: FakeAndroidCarrierRepository = FakeAndroidCarrierRepository(),
         searchTimeoutMillis: Long = AndroidComposerViewModel.SEARCH_TIMEOUT_MILLIS,
         reconnectRetryWaitMillis: Long = 10,
+        reconnectBackoffMillis: Long = 10,
     ): AndroidComposerViewModel {
         val recordsFile = temporaryFolder.newFile("records.json").also(File::delete)
         val diagnosticsFile = temporaryFolder.newFile("diagnostics.jsonl").also(File::delete)
@@ -757,6 +795,7 @@ class AndroidComposerViewModelTest {
             searchTimeoutMillis = searchTimeoutMillis,
             resumeSearchTimeoutMillis = searchTimeoutMillis,
             reconnectRetryWaitMillis = reconnectRetryWaitMillis,
+            reconnectBackoffMillis = reconnectBackoffMillis,
         )
     }
 }
@@ -801,6 +840,9 @@ private class FakeAndroidCarrierRepository(
     var unreachableAttempts = 0
     var unreachableDetail = "failed to connect"
     var onUnreachable: () -> Unit = {}
+    /** What discovery lists once it is restarted, as if every receiver was resolved again. */
+    var servicesAfterRefresh: List<MacService>? = null
+    val connectTimeouts = mutableListOf<Int>()
 
     fun publishServices(services: List<MacService>) {
         mutableServices.value = services
@@ -826,6 +868,7 @@ private class FakeAndroidCarrierRepository(
     }
     override fun refreshDiscovery() {
         refreshDiscoveryAttempts += 1
+        servicesAfterRefresh?.let { mutableServices.value = it }
     }
     override fun isPaired(service: MacService): Boolean =
         trustedServices?.any { it.id == service.id } ?: hasTrustToken
@@ -833,9 +876,10 @@ private class FakeAndroidCarrierRepository(
         hasTrustToken = false
     }
 
-    override suspend fun connect(service: MacService): AndroidConnectResult {
+    override suspend fun connect(service: MacService, connectTimeoutMillis: Int): AndroidConnectResult {
         connectFailure?.let { throw it }
         connectAttempts += 1
+        connectTimeouts += connectTimeoutMillis
         lastConnectedService = service
         lastConnectWasPairing = !isPaired(service)
         connectGateBeforeResponse?.await()

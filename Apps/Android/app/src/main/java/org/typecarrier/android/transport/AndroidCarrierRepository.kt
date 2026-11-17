@@ -52,11 +52,22 @@ interface AndroidCarrierRepository : Closeable {
 
     fun startDiscovery()
     fun stopDiscovery()
+    /**
+     * Restarts discovery and clears the listed services at once: Android resolves a service only
+     * when it is first found, so a receiver that re-advertises on a new port stays listed at the
+     * old one until discovery restarts. Every service listed afterwards was resolved again.
+     */
     fun refreshDiscovery()
     fun isPaired(service: MacService): Boolean
     fun forgetTrustedMac(service: MacService)
-    /** Reconnects to a paired Mac, or pairs first (publishing [pairingPrompt]) when it is new. */
-    suspend fun connect(service: MacService): AndroidConnectResult
+    /**
+     * Reconnects to a paired Mac, or pairs first (publishing [pairingPrompt]) when it is new.
+     * [connectTimeoutMillis] bounds only the TCP connect, not the handshake or pairing.
+     */
+    suspend fun connect(
+        service: MacService,
+        connectTimeoutMillis: Int = AndroidV2CarrierClient.CONNECT_TIMEOUT_MS,
+    ): AndroidConnectResult
     suspend fun sendText(
         service: MacService,
         text: String,
@@ -154,6 +165,8 @@ class AndroidCarrierRepositoryImpl(
     override fun refreshDiscovery() {
         refreshDiscoveryPrecondition()
         discovery.stop()
+        // Drop the old results now, so anything listed after this was resolved again.
+        _services.value = emptyList()
         discovery.start()
     }
 
@@ -163,7 +176,7 @@ class AndroidCarrierRepositoryImpl(
         pairedMac(service)?.let { trustStore.unpair(it.macID) }
     }
 
-    override suspend fun connect(service: MacService): AndroidConnectResult {
+    override suspend fun connect(service: MacService, connectTimeoutMillis: Int): AndroidConnectResult {
         val paired = pairedMac(service)
         val identity = try {
             identity()
@@ -173,7 +186,7 @@ class AndroidCarrierRepositoryImpl(
         val client = AndroidV2CarrierClient(service.host, service.port, identity, onClosed = connections::remove)
         var codeShown = false
         val outcome = try {
-            client.connect(paired?.publicKeyBytes) { code ->
+            client.connect(paired?.publicKeyBytes, connectTimeoutMillis) { code ->
                 codeShown = true
                 _pairingPrompt.value = AndroidPairingPrompt(macName = service.name, code = code)
             }
