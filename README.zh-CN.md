@@ -81,6 +81,8 @@ rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-and
 cd Apps/Android && ./gradlew testDebugUnitTest assembleDebug
 ```
 
+Debug 构建是一个独立的 App“TypeCarrier Debug”（`org.typecarrier.android.debug`），可以和正式版同时安装，数据和配对互不影响，需要单独和 Mac 配对。
+
 ## 开源与官方版本
 
 TypeCarrier 源码使用 Apache License 2.0 开源，用户可以自行从源码构建。

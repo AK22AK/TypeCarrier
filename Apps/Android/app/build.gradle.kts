@@ -71,6 +71,12 @@ android {
     }
 
     buildTypes {
+        // A separate app id lets the debug build sit beside the installed release build:
+        // its own data, identity and pairings, named "TypeCarrier Debug" (src/debug/res).
+        debug {
+            applicationIdSuffix = ".debug"
+            versionNameSuffix = "-debug"
+        }
         release {
             if (hasReleaseSigningConfig) {
                 signingConfig = signingConfigs.getByName("release")
@@ -90,6 +96,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 }
 

@@ -81,6 +81,8 @@ rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-and
 cd Apps/Android && ./gradlew testDebugUnitTest assembleDebug
 ```
 
+The Debug build installs as a separate app, "TypeCarrier Debug" (`org.typecarrier.android.debug`), beside the release app, with its own data and pairings, so it is paired with the Mac on its own.
+
 ## Open Source and Official Builds
 
 TypeCarrier source code is licensed under Apache License 2.0. Users may build the app from source.
