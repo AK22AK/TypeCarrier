@@ -6,22 +6,21 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.remember
-import androidx.compose.ui.platform.LocalContext
+import androidx.activity.viewModels
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
-import java.io.File
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import org.typecarrier.android.diagnostics.AndroidDiagnosticLogStore
-import org.typecarrier.android.storage.AndroidRecordStore
-import org.typecarrier.android.transport.AndroidCarrierRepositoryImpl
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import org.typecarrier.android.ui.TypeCarrierApp
 import org.typecarrier.android.ui.TypeCarrierTheme
-import org.typecarrier.android.viewmodel.AndroidComposerViewModel
+import org.typecarrier.android.viewmodel.AndroidComposerHolder
 
 class MainActivity : ComponentActivity() {
+    private val holder: AndroidComposerHolder by viewModels {
+        viewModelFactory {
+            initializer { AndroidComposerHolder(applicationContext) }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         super.onCreate(savedInstanceState)
@@ -36,24 +35,8 @@ class MainActivity : ComponentActivity() {
                 darkScrim = android.graphics.Color.TRANSPARENT,
             ),
         )
+        val viewModel = holder.composer
         setContent {
-            val context = LocalContext.current.applicationContext
-            val viewModel = remember {
-                AndroidComposerViewModel(
-                    repository = AndroidCarrierRepositoryImpl(context),
-                    recordStore = AndroidRecordStore(file = File(context.filesDir, "android-records.json")),
-                    diagnosticLogStore = AndroidDiagnosticLogStore(file = File(context.filesDir, "android-debug-events.jsonl")),
-                    scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
-                )
-            }
-
-            DisposableEffect(viewModel) {
-                viewModel.start()
-                onDispose {
-                    viewModel.close()
-                }
-            }
-
             TypeCarrierTheme {
                 TypeCarrierApp(viewModel = viewModel)
             }
