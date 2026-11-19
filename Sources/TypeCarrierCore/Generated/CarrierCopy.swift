@@ -11,9 +11,9 @@ public enum CarrierCopy {
         /// Key: sender.search.timedOutTitle
         public static let searchTimedOutTitle = "未找到设备"
 
-        /// 搜索超时、没有找到任何接收端时的说明。iPhone 离得近时不在同一局域网也能连，但统一按局域网提示，简单直接。
+        /// 搜索超时、没有找到任何接收端时，状态行下方的说明。状态行已显示 search.timedOutTitle（未找到设备），这里只说该检查什么，不重复现象；重试用状态行旁的按钮。iPhone 离得近时不在同一局域网也能连，但统一按局域网提示，简单直接。
         /// Key: sender.search.timedOut
-        public static let searchTimedOut = "未找到可连接的设备，请确认与接收端处于同一局域网。"
+        public static let searchTimedOut = "请确认与接收端处于同一局域网，然后重试。"
 
         /// 在局域网里找到了接收端，但连接被拒绝、超时或握手前断开。自动重试后仍失败才显示。
         /// Key: sender.connect.unreachable

@@ -333,60 +333,35 @@ struct ComposerView: View {
         }
     }
 
+    /// One short explanation under the header. The header already shows the status with its
+    /// warning mark (such as "未找到设备") and the retry button, so the notice repeats none of them.
     @ViewBuilder
     private var connectionFailureNotice: some View {
-        if let message = store.connectionFailureMessage {
-            HStack(alignment: .top, spacing: 10) {
-                Image(systemName: "exclamationmark.circle.fill")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(.red)
-                    .frame(width: 16, height: 16)
-                    .padding(.top, 2)
-
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(message.localizedDiagnosticMessageText)
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(2)
-                        .minimumScaleFactor(0.82)
-
-                    if let suggestion = store.connectionRecoverySuggestion {
-                        Text(suggestion.localizedDiagnosticMessageText)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-
-                Spacer(minLength: 0)
-
-                if store.canRestartConnection {
-                    Button {
-                        store.restartConnection()
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.footnote.weight(.semibold))
-                            .frame(width: 30, height: 30)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("重试连接")
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .glassEffect(.regular, in: .rect(cornerRadius: 18))
-            .accessibilityElement(children: .combine)
-            .accessibilityLabel(connectionFailureAccessibilityLabel(message: message))
+        if let text = connectionFailureNoticeText {
+            // Warning tone without a second icon: the header's orange mark, carried by the text
+            // and a light tint of the glass, so it reads as an alert but stays quiet.
+            Text(text)
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(.orange)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .glassEffect(.regular.tint(.orange.opacity(0.14)), in: .rect(cornerRadius: 18))
         }
     }
 
-    private func connectionFailureAccessibilityLabel(message: String) -> String {
-        if let suggestion = store.connectionRecoverySuggestion {
-            return "连接异常：\(message.localizedDiagnosticMessageText) \(suggestion.localizedDiagnosticMessageText)"
+    /// The failure message, unless it only repeats the header's status, followed by the suggestion.
+    private var connectionFailureNoticeText: String? {
+        guard let message = store.connectionFailureMessage?.localizedDiagnosticMessageText else { return nil }
+        let suggestion = store.connectionRecoverySuggestion?.localizedDiagnosticMessageText
+        let repeatsHeader = message == store.headerStatusText
+        switch (repeatsHeader, suggestion) {
+        case (true, let suggestion?): return suggestion
+        case (false, let suggestion?): return "\(message) \(suggestion)"
+        case (_, nil): return message
         }
-
-        return "连接异常：\(message.localizedDiagnosticMessageText)"
     }
 
     private var editor: some View {
