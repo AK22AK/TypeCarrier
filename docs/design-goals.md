@@ -40,3 +40,4 @@
 - Minimal interface：避免把工具做成泛生产力面板。
 - Predictable behavior：用户要知道文本去了哪里、是否送达。
 - Respect clipboard：如果自动粘贴需要临时替换剪贴板，尽量保存并恢复原有剪贴板内容。
+- Consistent everywhere：同样的语义、同样的逻辑，在各个流程和 iOS、Android、macOS 各端用同一套规则，包括视觉（颜色、图标、提示样式）、操作（按钮位置与行为、重试与重连方式）、时机（超时、搜索时长）和文案。实现上共用同一处定义（如 `Copy/messages.toml`、同一个常量），不各写各的；平台确有差异时才例外，并写明原因。
