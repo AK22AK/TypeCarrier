@@ -21,13 +21,20 @@ public enum StatusLevel: Sendable {
 
     public var color: Color {
         switch self {
-        case .ok: .green
-        case .inProgress: .blue
+        case .ok: Self.softGreen
+        case .inProgress: Self.softBlue
         case .info: .secondary
-        case .warning: .orange
+        case .warning: Self.warningOrange
         case .error: .red
         }
     }
+
+    // Soft by default: status colors are a little less saturated than the system ones so they
+    // read without shouting. Only errors, which must stand out, keep the system red. Android
+    // uses the same values (ui/StatusStyle.kt).
+    public static let softGreen = Color(red: 0x52 / 255, green: 0xB8 / 255, blue: 0x6E / 255)
+    public static let softBlue = Color(red: 0x5B / 255, green: 0x9B / 255, blue: 0xE6 / 255)
+    public static let warningOrange = Color(red: 0xED / 255, green: 0x99 / 255, blue: 0x3D / 255)
 
     /// The filled circle mark shown next to a status, or nil where the level has no mark
     /// (in-progress uses a breathing dot or a spinner instead).
@@ -72,9 +79,9 @@ public struct StatusNote: View {
 
     // The secondary text size of each platform: footnote on iOS, callout (12 pt) on macOS.
     #if os(macOS)
-    private static let font = Font.callout.weight(.medium)
+    private static let font = Font.callout
     #else
-    private static let font = Font.footnote.weight(.medium)
+    private static let font = Font.footnote
     #endif
 
     public var body: some View {
@@ -86,7 +93,22 @@ public struct StatusNote: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .glassEffect(.regular.tint(level.color.opacity(0.14)), in: .rect(cornerRadius: cornerRadius))
+            .modifier(Surface(color: level.color, cornerRadius: cornerRadius))
+    }
+}
+
+/// The note's background follows each platform's cards: tinted glass on iOS, where cards are
+/// glass; a flat tint on macOS, where management cards are flat fills.
+private struct Surface: ViewModifier {
+    let color: Color
+    let cornerRadius: CGFloat
+
+    func body(content: Content) -> some View {
+        #if os(macOS)
+        content.background(color.opacity(0.12), in: RoundedRectangle(cornerRadius: cornerRadius))
+        #else
+        content.glassEffect(.regular.tint(color.opacity(0.12)), in: .rect(cornerRadius: cornerRadius))
+        #endif
     }
 }
 

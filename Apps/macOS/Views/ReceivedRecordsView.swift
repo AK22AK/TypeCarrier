@@ -150,17 +150,13 @@ private struct ReceivedRecordRow: View {
                 .font(.system(size: 13))
                 .lineLimit(2)
 
-            HStack(spacing: 7) {
-                // Same rule as the phones' history: a delivered record shows only its time; one
-                // that arrived but could not be pasted says so in the warning color.
-                if record.status == .pasteFailed {
-                    Text("粘贴失败").foregroundStyle(StatusLevel.warning.color)
-                }
-                Text(recordMetadataText)
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
-            }
-            .font(.caption)
+            // Same rule as the phones' history: a delivered record shows only its time; one that
+            // arrived but could not be pasted says so first, in the warning color, on the same line.
+            (record.status == .pasteFailed
+                ? Text("粘贴失败  ").foregroundStyle(StatusLevel.warning.color) + Text(recordMetadataText).foregroundStyle(.secondary)
+                : Text(recordMetadataText).foregroundStyle(.secondary))
+                .font(.caption)
+                .monospacedDigit()
         }
         .padding(.vertical, 6)
         .padding(.horizontal, 4)

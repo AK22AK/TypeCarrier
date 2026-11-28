@@ -45,7 +45,7 @@
 
 ## 状态呈现
 
-三端的状态、提示、告警、错误只分五级，颜色和图标定义在一处：iOS 和 macOS 用 `Sources/TypeCarrierCore/StatusStyle.swift`，Android 用 `ui/StatusStyle.kt`，颜色都是 iOS 系统色。
+三端的状态、提示、告警、错误只分五级，颜色和图标定义在一处：iOS 和 macOS 用 `Sources/TypeCarrierCore/StatusStyle.swift`，Android 用 `ui/StatusStyle.kt`。整体以柔和为原则：绿、蓝、橙都比系统色柔和（#52B86E、#5B9BE6、#ED993D），说明文字不加粗、底色只轻微着色；只有必须醒目的错误保留系统红。三端同值。
 
 | 级别 | 用在什么时候 | 颜色 | 标记 |
 |---|---|---|---|
