@@ -450,6 +450,50 @@ class AndroidComposerViewModel(
         }
     }
 
+    /** Starts pairing with a computer found nearby; the comparison code shows on the devices page. */
+    fun pair(service: MacService) {
+        if (_uiState.value.isBusy) return
+        selectMac(service)
+        connect()
+    }
+
+    /** Connects to the address typed under advanced connection, even while another computer is selected. */
+    fun connectManualAddress() {
+        val state = _uiState.value
+        if (state.isBusy) return
+        val service = manualService(state.manualHost, state.manualPort) ?: return
+        scope.launch { connectToService(service) }
+    }
+
+    /** Removes a paired computer: closes its connection and deletes its pairing record. */
+    fun forgetMac(service: MacService) {
+        if (_uiState.value.isBusy) return
+        repository.closeConnection(service)
+        repository.forgetTrustedMac(service)
+        val stillConnected = repository.connectedServices.value.filter { it.id != service.id }
+        val wasSelected = _uiState.value.selectedMac?.id == service.id
+        if (wasSelected) {
+            // Fall back to another computer that is still connected, so sending keeps working.
+            connectedMac = stillConnected.firstOrNull()
+            autoSelectedServiceID = null
+        }
+        _uiState.update {
+            if (!wasSelected) {
+                it.copy(trustedMacs = repository.trustedMacs, connectedMacs = stillConnected)
+            } else {
+                val next = stillConnected.firstOrNull()
+                it.copy(
+                    trustedMacs = repository.trustedMacs,
+                    connectedMacs = stillConnected,
+                    selectedMac = next,
+                    connectionStatus = if (next != null) AndroidConnectionStatus.Connected else AndroidConnectionStatus.Idle,
+                    headerStatusText = next?.name ?: it.headerStatusText,
+                )
+            }.withDerivedValues(repository)
+        }
+        recordDiagnostic("pairing.forget", "target=${service.name} macID=${service.macID ?: "unknown"}")
+    }
+
     fun updateManualHost(value: String) {
         if (_uiState.value.isBusy) return
         repository.manualHost = value

@@ -16,6 +16,12 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material.icons.filled.Computer
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -59,7 +65,6 @@ import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Redo
@@ -67,7 +72,6 @@ import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Undo
-import androidx.compose.material.icons.filled.WifiTethering
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -165,6 +169,7 @@ private object AppRoutes {
     const val Settings = "settings"
     const val About = "about"
     const val Debug = "debug"
+    const val Devices = "devices"
     const val Detail = "detail/{recordId}"
 
     fun detail(recordId: String): String = "detail/$recordId"
@@ -248,17 +253,12 @@ fun TypeCarrierApp(viewModel: AndroidComposerViewModel) {
                     shouldAutoFocusEditor = state.launchesIntoInputMode && shouldApplyLaunchFocus,
                     onEditorAutoFocusConsumed = { shouldApplyLaunchFocus = false },
                 onRefresh = viewModel::retryFromHeader,
-                onConnectionDialogShown = viewModel::beginSearchHold,
-                onConnectionDialogHidden = viewModel::endSearchHold,
+                    onOpenDevices = { navController.navigate(AppRoutes.Devices) },
                     onOpenHistory = { navController.navigate(AppRoutes.History) },
                     onOpenSettings = { navController.navigate(AppRoutes.Settings) },
                     onOpenAbout = { navController.navigate(AppRoutes.About) },
                     onOpenDebug = { navController.navigate(AppRoutes.Debug) },
                 onSelectMac = viewModel::selectMac,
-                onDisconnect = viewModel::disconnectSelectedMac,
-                onManualHostChange = viewModel::updateManualHost,
-                onManualPortChange = viewModel::updateManualPort,
-                onConnect = { viewModel.connect() },
                 onTextChange = viewModel::updateText,
                 onUndo = viewModel::undoTextChange,
                 onRedo = viewModel::redoTextChange,
@@ -295,6 +295,21 @@ fun TypeCarrierApp(viewModel: AndroidComposerViewModel) {
                 onSenderDisplayNameChange = viewModel::updateSenderDisplayName,
                 onLaunchesIntoInputModeChange = viewModel::updateLaunchesIntoInputMode,
                 onEnablesSendReturnGestureChange = viewModel::updateEnablesSendReturnGesture,
+                )
+            }
+
+            composable(AppRoutes.Devices) {
+                DevicesScreen(
+                    state = state,
+                    onBack = { navController.popBackStack() },
+                    onShown = viewModel::beginSearchHold,
+                    onHidden = viewModel::endSearchHold,
+                    onPair = viewModel::pair,
+                    onConnectPaired = viewModel::pair,
+                    onForget = viewModel::forgetMac,
+                    onManualHostChange = viewModel::updateManualHost,
+                    onManualPortChange = viewModel::updateManualPort,
+                    onConnectManual = viewModel::connectManualAddress,
                 )
             }
 
@@ -361,17 +376,12 @@ private fun HomeScreen(
     shouldAutoFocusEditor: Boolean,
     onEditorAutoFocusConsumed: () -> Unit,
     onRefresh: () -> Unit,
-    onConnectionDialogShown: () -> Unit,
-    onConnectionDialogHidden: () -> Unit,
+    onOpenDevices: () -> Unit,
     onOpenHistory: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenAbout: () -> Unit,
     onOpenDebug: () -> Unit,
     onSelectMac: (MacService) -> Unit,
-    onDisconnect: () -> Unit,
-    onManualHostChange: (String) -> Unit,
-    onManualPortChange: (String) -> Unit,
-    onConnect: () -> Unit,
     onTextChange: (String) -> Unit,
     onUndo: () -> Unit,
     onRedo: () -> Unit,
@@ -381,7 +391,6 @@ private fun HomeScreen(
     onSend: () -> Unit,
     onSendReturnModeChange: (Boolean) -> Unit,
 ) {
-    var showsConnectionDialog by remember { mutableStateOf(false) }
     val density = LocalDensity.current
     val focusManager = LocalFocusManager.current
     val isKeyboardVisible = WindowInsets.ime.getBottom(density) > 0
@@ -403,13 +412,14 @@ private fun HomeScreen(
             state = state,
             isCompact = isKeyboardVisible,
             onRetry = onRefresh,
+            onSelectMac = onSelectMac,
             onOpenHistory = {
                 leaveInputMode()
                 onOpenHistory()
             },
             onOpenConnection = {
                 leaveInputMode()
-                showsConnectionDialog = true
+                onOpenDevices()
             },
             onOpenSettings = {
                 leaveInputMode()
@@ -429,7 +439,7 @@ private fun HomeScreen(
             state = state,
             onOpen = {
                 leaveInputMode()
-                showsConnectionDialog = true
+                onOpenDevices()
             },
         )
 
@@ -457,33 +467,6 @@ private fun HomeScreen(
             onSendReturnModeChange = onSendReturnModeChange,
         )
     }
-
-    if (showsConnectionDialog) {
-        LaunchedEffect(state.connectionStatus) {
-            if (state.connectionStatus == AndroidConnectionStatus.Connected) showsConnectionDialog = false
-        }
-        // Keep discovering while the Mac picker is open, and start again if the search timed out.
-        DisposableEffect(Unit) {
-            onConnectionDialogShown()
-            onDispose { onConnectionDialogHidden() }
-        }
-        ConnectionDialog(
-                state = state,
-                onDismiss = { showsConnectionDialog = false },
-                onSelectMac = onSelectMac,
-                onDisconnect = onDisconnect,
-                onManualHostChange = onManualHostChange,
-            onManualPortChange = onManualPortChange,
-            onConnect = {
-                // Pairing shows its code in this dialog, so keep it open until the computer answers.
-                val startsPairing = state.selectedMac?.let { selected ->
-                    state.trustedMacs.none { it.matchesReceiver(selected) }
-                } ?: false
-                onConnect()
-                if (!startsPairing) showsConnectionDialog = false
-            },
-        )
-    }
 }
 
 @Composable
@@ -491,6 +474,7 @@ private fun Header(
     state: AndroidComposerUiState,
     isCompact: Boolean,
     onRetry: () -> Unit,
+    onSelectMac: (MacService) -> Unit,
     onOpenHistory: () -> Unit,
     onOpenConnection: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -544,17 +528,12 @@ private fun Header(
                         )
                         DebugBuildTag()
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ConnectionStatusMark(state.connectionStatus)
-                        Text(
-                            connectionDisplayText(state),
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
+                    TargetRow(
+                        state = state,
+                        textStyle = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        spacing = 8.dp,
+                        onSelectMac = onSelectMac,
+                    )
                 }
             }
         }
@@ -583,16 +562,12 @@ private fun Header(
                     )
                     DebugBuildTag()
                 }
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                    ConnectionStatusMark(state.connectionStatus)
-                    Text(
-                        connectionDisplayText(state),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+                TargetRow(
+                    state = state,
+                    textStyle = MaterialTheme.typography.bodySmall,
+                    spacing = 7.dp,
+                    onSelectMac = onSelectMac,
+                )
             }
         }
 
@@ -608,6 +583,64 @@ private fun Header(
             onOpenAbout = onOpenAbout,
             onOpenDebug = onOpenDebug,
         )
+    }
+}
+
+/**
+ * Status mark and send target. With two or more computers connected, tapping it lists them to
+ * switch the send target, like the iOS header.
+ */
+@Composable
+private fun TargetRow(
+    state: AndroidComposerUiState,
+    textStyle: TextStyle,
+    spacing: Dp,
+    onSelectMac: (MacService) -> Unit,
+) {
+    var pickerOpen by remember { mutableStateOf(false) }
+    val showsPicker = state.connectedMacs.size >= 2
+    Box {
+        Row(
+            modifier = if (showsPicker) {
+                Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(onClickLabel = "切换已连接的设备") { pickerOpen = true }
+            } else {
+                Modifier
+            },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(spacing),
+        ) {
+            ConnectionStatusMark(state.connectionStatus)
+            Text(
+                connectionDisplayText(state),
+                style = textStyle,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            if (showsPicker) {
+                Icon(
+                    Icons.Default.ChevronRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
+        DropdownMenu(expanded = pickerOpen && showsPicker, onDismissRequest = { pickerOpen = false }) {
+            state.connectedMacs.forEach { mac ->
+                CompactMenuItem(
+                    icon = if (mac.id == state.selectedMac?.id) Icons.Default.Check else Icons.Default.Computer,
+                    text = mac.name,
+                    onClick = {
+                        pickerOpen = false
+                        onSelectMac(mac)
+                    },
+                )
+            }
+        }
     }
 }
 
@@ -655,8 +688,8 @@ private fun HeaderActions(
                 properties = PopupProperties(focusable = false),
             ) {
                 CompactMenuItem(
-                    icon = Icons.Default.Link,
-                    text = "连接设备",
+                    icon = Icons.Default.Computer,
+                    text = "设备",
                     onClick = {
                         onDismissMenu()
                         onOpenConnection()
@@ -757,37 +790,6 @@ private fun HeaderBadgeActionButton(onClick: () -> Unit, content: @Composable ()
 }
 
 @Composable
-private fun ConnectionDialog(
-    state: AndroidComposerUiState,
-    onDismiss: () -> Unit,
-    onSelectMac: (MacService) -> Unit,
-    onDisconnect: () -> Unit,
-    onManualHostChange: (String) -> Unit,
-    onManualPortChange: (String) -> Unit,
-    onConnect: () -> Unit,
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text("关闭")
-            }
-        },
-        title = { Text("连接设备") },
-        text = {
-            ConnectionPanel(
-                state = state,
-                onSelectMac = onSelectMac,
-                onDisconnect = onDisconnect,
-                onManualHostChange = onManualHostChange,
-                onManualPortChange = onManualPortChange,
-                onConnect = onConnect,
-            )
-        },
-    )
-}
-
-@Composable
 private fun ConnectionStatusMark(status: AndroidConnectionStatus) {
     if (status == AndroidConnectionStatus.Connected) {
         Surface(
@@ -882,123 +884,183 @@ private fun ConnectionFailureNotice(message: String?) {
     }
 }
 
+/**
+ * Lists computers nearby that can be paired and the computers already paired, and shows the
+ * pairing code comparison. Mirrors the iOS devices page; advanced connection is Android only.
+ */
 @Composable
-private fun ConnectionPanel(
+private fun DevicesScreen(
     state: AndroidComposerUiState,
-    onSelectMac: (MacService) -> Unit,
-    onDisconnect: () -> Unit,
+    onBack: () -> Unit,
+    onShown: () -> Unit,
+    onHidden: () -> Unit,
+    onPair: (MacService) -> Unit,
+    onConnectPaired: (MacService) -> Unit,
+    onForget: (MacService) -> Unit,
     onManualHostChange: (String) -> Unit,
     onManualPortChange: (String) -> Unit,
-    onConnect: () -> Unit,
+    onConnectManual: () -> Unit,
 ) {
-    var showAdvanced by remember { mutableStateOf(false) }
-    val connectedMac = state.selectedMac.takeIf { state.connectionStatus == AndroidConnectionStatus.Connected }
-    val visibleServices = remember(state.services, state.connectedMacs) {
-        (state.connectedMacs + state.services).distinctBy { it.id }
+    // Keep searching while the list is open, and search again if the last search timed out.
+    DisposableEffect(Unit) {
+        onShown()
+        onDispose { onHidden() }
     }
-    val selectedHasTrust = state.selectedMac?.let { selected ->
-        state.trustedMacs.any { it.matchesReceiver(selected) }
-    } == true
+    val nearby = state.services.filter { service -> state.trustedMacs.none { it.matchesReceiver(service) } }
+    val pairingInProgress = state.pairingPrompt != null ||
+        (state.isBusy && state.selectedMac?.let { selected -> state.trustedMacs.none { it.matchesReceiver(selected) } } == true)
 
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(Icons.Default.WifiTethering, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                Text("连接设备", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                Spacer(modifier = Modifier.weight(1f))
-                Text(
-                    when {
-                        connectedMac != null -> "已连接"
-                        visibleServices.isEmpty() -> "未发现设备"
-                        else -> "${visibleServices.size} 台"
-                    },
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+    ScreenScaffold(title = "设备", onBack = onBack) {
+        PairingStatus(state)
 
-            if (visibleServices.isNotEmpty()) {
-                Text("发送目标 · 已连接 ${state.connectedMacs.size} 台设备", style = MaterialTheme.typography.labelLarge)
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 112.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    items(visibleServices, key = { it.id }) { service ->
-                        val isConnectedService = state.connectedMacs.any { it.id == service.id }
-                        MacServiceRow(
-                            service = service,
-                            selected = service.id == state.selectedMac?.id,
-                            subtitle = when {
-                                isConnectedService -> if (service.id == state.selectedMac?.id) "已连接 · 当前发送目标" else "已连接 · 点击选择发送目标"
-                                state.trustedMacs.any { it.matchesReceiver(service) } -> "已配对，自动连接"
-                                else -> "首次连接需要在两边核对数字"
-                            },
-                            onClick = { onSelectMac(service) },
-                        )
+        DeviceSection(
+            header = "附近的设备",
+            footer = "确保设备上的 TypeCarrier 已打开。点“配对”后，设备上会弹出请求，核对数字后点“允许”。",
+        ) {
+            when {
+                nearby.isEmpty() && state.trustedMacs.isNotEmpty() -> {
+                    // Paired computers are listed below, so an empty list here is the expected state.
+                    DeviceRowText("附近没有其他可配对的设备")
+                }
+                nearby.isEmpty() -> {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                        Text("正在查找附近的设备…", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-            } else {
-                Text(
-                    "局域网内未发现设备。自动发现失败时，可在高级连接中手动输入地址。",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-
-            val prompt = state.pairingPrompt
-            if (prompt != null) {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
-                    shape = RoundedCornerShape(16.dp),
-                ) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("在 ${prompt.macName} 上核对这个数字", style = MaterialTheme.typography.titleSmall)
-                        Text(
-                            if (prompt.code.length == 6) "${prompt.code.take(3)} ${prompt.code.drop(3)}" else prompt.code,
-                            style = MaterialTheme.typography.displaySmall,
-                            fontWeight = FontWeight.SemiBold,
-                            fontFamily = FontFamily.Monospace,
-                        )
-                        Text(
-                            "设备上显示的数字一致时，在设备上点“允许”完成配对。",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                        )
-                    }
-                }
-            } else if (!selectedHasTrust) {
-                Text(
-                    "首次连接需要配对：点下方按钮后，设备上会弹出请求，两边显示同一个 4 位数字，在设备上点“允许”即可。",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            } else {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
-                    shape = RoundedCornerShape(16.dp),
-                ) {
-                    Text(
-                        "这台设备已配对，会自动连接。",
-                        modifier = Modifier.padding(12.dp),
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        style = MaterialTheme.typography.bodyMedium,
+                else -> nearby.forEachIndexed { index, service ->
+                    if (index > 0) DeviceRowDivider()
+                    DeviceRow(
+                        name = deviceDisplayName(service, nearby),
+                        trailing = "配对",
+                        trailingIsAction = true,
+                        enabled = !state.isBusy && !pairingInProgress,
+                        onClick = { onPair(service) },
                     )
                 }
             }
+        }
 
-            TextButton(onClick = { showAdvanced = !showAdvanced }) {
-                Icon(
-                    if (showAdvanced) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                    contentDescription = null,
-                )
-                Text("高级连接")
+        if (state.trustedMacs.isNotEmpty()) {
+            DeviceSection(header = "已配对") {
+                state.trustedMacs.forEachIndexed { index, trusted ->
+                    // Prefer the address found nearby just now over the one saved at pairing.
+                    val discovered = state.services.firstOrNull { it.matchesReceiver(trusted) }
+                    val isConnected = state.connectedMacs.any { it.matchesReceiver(trusted) }
+                    val isConnecting = !isConnected && state.isBusy &&
+                        state.selectedMac?.matchesReceiver(trusted) == true
+                    if (index > 0) DeviceRowDivider()
+                    DeviceRow(
+                        name = deviceDisplayName(trusted, state.trustedMacs),
+                        trailing = when {
+                            isConnected -> "已连接"
+                            isConnecting -> "正在连接"
+                            discovered != null -> "连接"
+                            else -> "未连接"
+                        },
+                        trailingIsAction = !isConnected && !isConnecting && discovered != null,
+                        enabled = !state.isBusy,
+                        onClick = discovered?.takeIf { !isConnected }?.let { { onConnectPaired(it) } },
+                        menuActionText = "移除",
+                        onMenuAction = { onForget(trusted) },
+                    )
+                }
             }
+        }
 
-            if (showAdvanced) {
+        ManualConnectionSection(
+            state = state,
+            onManualHostChange = onManualHostChange,
+            onManualPortChange = onManualPortChange,
+            onConnectManual = onConnectManual,
+        )
+    }
+}
+
+@Composable
+private fun PairingStatus(state: AndroidComposerUiState) {
+    val prompt = state.pairingPrompt
+    val connectingName = state.selectedMac?.takeIf { selected ->
+        state.isBusy && state.trustedMacs.none { it.matchesReceiver(selected) }
+    }?.name
+    val failure = state.connectionFailureMessage
+    if (prompt == null && connectingName == null && failure == null) return
+
+    DeviceGroup {
+        when {
+            prompt != null -> Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text("在 ${prompt.macName} 上核对这个数字", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text(
+                    if (prompt.code.length == 6) "${prompt.code.take(3)} ${prompt.code.drop(3)}" else prompt.code,
+                    style = MaterialTheme.typography.displaySmall,
+                    fontWeight = FontWeight.SemiBold,
+                    fontFamily = FontFamily.Monospace,
+                )
+                Text(
+                    "设备上显示的数字一致时，在设备上点“允许”完成配对。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            connectingName != null -> Row(
+                modifier = Modifier.padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                Text("正在连接 $connectingName…")
+            }
+            failure != null -> Row(
+                modifier = Modifier.padding(16.dp),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(Icons.Default.Info, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(20.dp))
+                Text(failure)
+            }
+        }
+    }
+}
+
+/** Manual address entry for when automatic discovery fails. Android only: iOS finds computers without an address. */
+@Composable
+private fun ManualConnectionSection(
+    state: AndroidComposerUiState,
+    onManualHostChange: (String) -> Unit,
+    onManualPortChange: (String) -> Unit,
+    onConnectManual: () -> Unit,
+) {
+    var expanded by remember { mutableStateOf(state.manualHost.isNotBlank()) }
+    DeviceSection(
+        header = "高级连接",
+        footer = if (expanded) "仅在自动发现失败时使用。换网络或换设备后需重新填写地址。" else null,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { expanded = !expanded }
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("手动输入地址", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+            Icon(
+                if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (expanded) {
+            Column(
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                     OutlinedTextField(
                         value = state.manualHost,
@@ -1016,79 +1078,137 @@ private fun ConnectionPanel(
                         modifier = Modifier.weight(0.58f),
                     )
                 }
-                Text(
-                    "仅在自动发现失败时使用。换网络或换设备后需重新填写地址。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                if (state.manualHost.isNotBlank()) {
-                    TextButton(onClick = { onManualHostChange("") }) {
-                        Text("清除手动地址")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Button(
+                        onClick = onConnectManual,
+                        enabled = state.manualHost.isNotBlank() && !state.isBusy,
+                    ) {
+                        Text("用手动地址连接")
+                    }
+                    if (state.manualHost.isNotBlank()) {
+                        TextButton(onClick = { onManualHostChange("") }) {
+                            Text("清除")
+                        }
                     }
                 }
             }
-
-            if (connectedMac != null) {
-                TextButton(onClick = onDisconnect, enabled = !state.isBusy) {
-                    Text("断开当前设备")
-                }
-            }
-
-            Button(
-                onClick = onConnect,
-                enabled = state.connectionStatus != AndroidConnectionStatus.Connected && state.canConnect,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Icon(Icons.Default.Link, contentDescription = null)
-                Text(
-                    when {
-                        state.connectionStatus == AndroidConnectionStatus.Connected -> "已连接"
-                        state.isBusy && state.connectionStatus == AndroidConnectionStatus.Connecting -> "正在连接"
-                        state.selectedMac == null && state.manualHost.isNotBlank() -> "用手动地址连接"
-                        state.pairingPrompt != null -> "等待设备确认"
-                        selectedHasTrust -> "连接"
-                        else -> "配对并连接"
-                    },
-                )
-            }
+        }
     }
 }
 
 @Composable
-private fun MacServiceRow(
-    service: MacService,
-    selected: Boolean,
-    subtitle: String? = null,
-    onClick: () -> Unit,
+private fun DeviceSection(
+    header: String,
+    footer: String? = null,
+    content: @Composable ColumnScope.() -> Unit,
 ) {
-    Card(
-        onClick = onClick,
-        colors = CardDefaults.cardColors(
-            containerColor = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-        ),
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            header,
+            modifier = Modifier.padding(horizontal = 16.dp),
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        DeviceGroup(content = content)
+        if (footer != null) {
+            Text(
+                footer,
+                modifier = Modifier.padding(horizontal = 16.dp),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+private fun DeviceGroup(content: @Composable ColumnScope.() -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surface,
+        modifier = Modifier.fillMaxWidth(),
     ) {
+        Column(content = content)
+    }
+}
+
+@Composable
+private fun DeviceRowText(text: String) {
+    Text(
+        text,
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
+@Composable
+private fun DeviceRowDivider() {
+    HorizontalDivider(modifier = Modifier.padding(start = 56.dp))
+}
+
+/** One computer: icon, name and a status or action on the right. Long press offers [menuActionText]. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun DeviceRow(
+    name: String,
+    trailing: String,
+    trailingIsAction: Boolean,
+    enabled: Boolean,
+    onClick: (() -> Unit)?,
+    menuActionText: String? = null,
+    onMenuAction: (() -> Unit)? = null,
+) {
+    var menuOpen by remember { mutableStateOf(false) }
+    Box {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(12.dp),
+                .combinedClickable(
+                    enabled = enabled && (onClick != null || onMenuAction != null),
+                    onClick = { onClick?.invoke() },
+                    onLongClick = onMenuAction?.let { { menuOpen = true } },
+                )
+                .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Icon(
-                if (selected) Icons.Default.CheckCircle else Icons.Default.WifiTethering,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
+            Icon(Icons.Default.Computer, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(26.dp))
+            Text(
+                name,
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.bodyLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
-            Column(modifier = Modifier.weight(1f)) {
-                Text("${service.name} · ${service.macID?.takeLast(8) ?: service.host}", fontWeight = FontWeight.SemiBold)
-                Text(
-                    subtitle ?: "可连接",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+            Text(
+                trailing,
+                style = if (trailingIsAction) MaterialTheme.typography.bodyLarge else MaterialTheme.typography.bodyMedium,
+                color = when {
+                    trailingIsAction && enabled -> MaterialTheme.colorScheme.primary
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                },
+            )
+        }
+        if (menuActionText != null && onMenuAction != null) {
+            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                DropdownMenuItem(
+                    text = { Text(menuActionText, color = MaterialTheme.colorScheme.error) },
+                    onClick = {
+                        menuOpen = false
+                        onMenuAction()
+                    },
                 )
             }
         }
     }
+}
+
+/** Adds the end of the computer's ID when two computers in the same list share a name. */
+private fun deviceDisplayName(service: MacService, list: List<MacService>): String {
+    val duplicate = list.count { it.name == service.name } > 1
+    val suffix = service.macID?.takeLast(6) ?: service.host
+    return if (duplicate) "${service.name} · $suffix" else service.name
 }
 
 @Composable
