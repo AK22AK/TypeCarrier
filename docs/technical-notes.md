@@ -5,7 +5,7 @@
 ## 组件与传输
 
 - iOS：SwiftUI 输入界面，通过 `Network.framework` 发现并连接 Mac，走 v2 协议。连接状态由图标表达；具体设备名称保持单行正常字号，超过副标题可用宽度时尾部省略，不改实际设备名，无障碍保留完整名称与状态。截断由宽度决定，没有统一的字符数保证。首页始终保留系统导航栏，从子页面返回时标题栏不跳动；历史、设置等四个根页面共用一条导航路径，重复点击入口不会叠加页面。历史页推入时直接以展开的大标题显示，副标题为记录数；多台 Mac 在线时，目标入口为无底色的文字加右箭头。
-- Android：原生输入界面，通过 NSD / mDNS 发现 Mac，走 v2 协议；自动发现失败时支持手动输入地址连接。
+- Android：原生输入界面，通过 NSD / mDNS 发现 Mac，走 v2 协议。
 - macOS：SwiftUI + AppKit 菜单栏接收端，用一个 v2 监听器同时接收 iPhone 和 Android。
 - Rust 协议核心（`Core/carrier-core`）：分帧、版本协商、Noise 握手、配对码、心跳和加密消息，三端共用同一份实现。Apple 端通过 UniFFI 生成的 Swift 绑定调用（`Sources/TypeCarrierCore/Generated`，静态库打包为 `Core/build/CarrierCoreFFI.xcframework`）；Android 通过 UniFFI 生成的 Kotlin 绑定经 JNA 调用 `libcarrier_core.so`。原生代码负责界面、设备发现和 socket，核心不做网络 I/O。
 - 用户可见的提示文案统一写在 `Copy/messages.toml`，只区分发送端和接收端，平台独有的情况单独标注。`script/generate_copy.py` 由它生成 `CarrierCopy`（Swift 放在 `Sources/TypeCarrierCore/Generated`，Kotlin 放在 Android 的 `copy` 包），各平台只负责把错误原因映射到对应文案，原始错误只写诊断日志；CI 检查生成文件与文案表一致。
@@ -13,7 +13,7 @@
 
 ### v2 协议
 
-- 发现：Mac 通过 Bonjour 广播 `_typecarrier-v2._tcp`，TXT 记录携带稳定设备 ID（`id`）和协议版本（`proto`）。默认监听端口 `17642`。接收端每次启动（包括唤醒后的重启）都先绑 `17642`：刚关闭的旧监听器可能还占着端口片刻，所以被占用时会短暂重试；仍被其他程序占用才改用系统分配端口（优先沿用上次分配的那个），由 Bonjour 公布。Mac 的“高级信息”列出本机地址与端口，供 Android 手动连接使用。
+- 发现：Mac 通过 Bonjour 广播 `_typecarrier-v2._tcp`，TXT 记录携带稳定设备 ID（`id`）和协议版本（`proto`）。默认监听端口 `17642`。接收端每次启动（包括唤醒后的重启）都先绑 `17642`：刚关闭的旧监听器可能还占着端口片刻，所以被占用时会短暂重试；仍被其他程序占用才改用系统分配端口（优先沿用上次分配的那个），由 Bonjour 公布。Mac 的“高级信息”列出本机地址与端口；自动发现失败时，iPhone 和 Android 都可以在设备页“手动添加设备”直接连接这个地址并配对。
 - 分帧：每一帧为 4 字节大端长度前缀加负载，单帧最多 1 MiB。
 - 连接过程：双方先各发一个明文 `Hello`（`proto` / `minProto` / 模式 / 平台 / 能力，取双方都支持的最高版本，当前只有 2）；再做 Noise 握手，配对用 `Noise_XX_25519_ChaChaPoly_SHA256`，已配对设备重连用 `Noise_IK_25519_ChaChaPoly_SHA256`。两个 `Hello` 都绑定进 Noise prologue，被篡改时握手失败。设备 ID 与名称在握手负载内加密传输。
 - 握手后为加密的 JSON 消息，按 `type` 区分：`envelope`（应用层 payload 与回执，结构由应用定义）、`ping` / `pong`、`pairingConfirmed` / `pairingRejected`、`close`（附关闭原因，如 `notPaired`、`pairingRejected`、`replaced`、`heartbeatTimeout`）。

@@ -105,7 +105,7 @@ struct ReceiverStatusPage: View {
                         LabeledContent("服务标识", value: CarrierV2Receiver.serviceType)
                         LabeledContent("接收入口", value: v2Availability)
                         LabeledContent("已配对设备", value: store.v2Receiver.pairedDevices.map(\.deviceName).joined(separator: "、"))
-                        Text(store.v2Receiver.manualConnectionHints).textSelection(.enabled).foregroundStyle(.secondary)
+                        manualAddInfo
                         if let error = store.v2Receiver.lastErrorMessage { Text(error).textSelection(.enabled) }
                         Button("重启接收器") { store.restartFromUserAction() }
                         Text("会中断当前连接，手机可能需要重新连接。")
@@ -131,6 +131,30 @@ struct ReceiverStatusPage: View {
         }
         .padding(.vertical, 10)
         .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+    }
+
+    /// What a phone types in "手动添加设备" when it does not find this Mac nearby.
+    private var manualAddInfo: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            LabeledContent("手动添加地址") {
+                let addresses = store.v2Receiver.manualConnectionAddresses
+                if addresses.isEmpty {
+                    Text("未连接局域网").foregroundStyle(.secondary)
+                } else {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(addresses, id: \.address) { item in
+                            Text(item.address) + Text(item.isVPN ? "（VPN）" : "").foregroundStyle(.secondary)
+                        }
+                    }
+                    .textSelection(.enabled)
+                }
+            }
+            LabeledContent("端口") {
+                Text(store.v2Receiver.manualConnectionPort).textSelection(.enabled)
+            }
+            Text("手机找不到这台 Mac 时，在手机设备页点“手动添加设备”，填写这里的地址和端口。")
+                .font(.system(size: 12)).foregroundStyle(.secondary)
+        }
     }
 
     private var v2Availability: String {

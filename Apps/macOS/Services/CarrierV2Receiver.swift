@@ -141,17 +141,18 @@ final class CarrierV2Receiver: ObservableObject {
         listener?.service = makeService()
     }
 
-    /// This Mac's LAN addresses with the listening port, for typing into a phone when discovery fails.
-    var manualConnectionHints: String {
-        let port: String
+    /// The port a phone types in "手动添加设备" when discovery fails.
+    var manualConnectionPort: String {
         if case .listening(let listeningPort?) = state {
-            port = String(listeningPort)
-        } else {
-            port = String(Self.defaultPort.rawValue)
+            return String(listeningPort)
         }
-        let addresses = Self.localIPv4Addresses()
-        guard !addresses.isEmpty else { return "端口 \(port)" }
-        return addresses.map { "\($0.address):\(port)（\($0.interfaceName)）" }.joined(separator: "\n")
+        return String(Self.defaultPort.rawValue)
+    }
+
+    /// This Mac's IPv4 addresses for "手动添加设备", local network first. A VPN tunnel address only
+    /// works when the phone is on the same VPN, so it is marked.
+    var manualConnectionAddresses: [(address: String, isVPN: Bool)] {
+        Self.localIPv4Addresses().map { ($0.address, $0.isTunnel) }
     }
 
     private static func localIPv4Addresses() -> [LocalIPv4Address] {
@@ -469,6 +470,10 @@ private struct LocalIPv4Address: Comparable {
             return lhs.interfaceName < rhs.interfaceName
         }
         return lhs.address < rhs.address
+    }
+
+    var isTunnel: Bool {
+        interfaceName.hasPrefix("utun") || interfaceName.hasPrefix("ipsec") || interfaceName.hasPrefix("ppp")
     }
 
     private var priority: Int {

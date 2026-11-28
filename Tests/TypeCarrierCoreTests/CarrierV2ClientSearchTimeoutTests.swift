@@ -28,6 +28,23 @@ final class CarrierV2ClientSearchTimeoutTests: XCTestCase {
         try? await Task.sleep(for: duration)
     }
 
+    func testDisconnectedReceiverIsRememberedUntilReconnectOrUnpair() {
+        let client = makeClient()
+        client.disconnect(deviceID: "mac-1")
+        XCTAssertEqual(client.disconnectedReceiverIDs, ["mac-1"])
+
+        // A relaunch still remembers it.
+        XCTAssertEqual(makeClient().disconnectedReceiverIDs, ["mac-1"])
+
+        client.reconnect(deviceID: "mac-1")
+        XCTAssertEqual(client.disconnectedReceiverIDs, [])
+        XCTAssertEqual(makeClient().disconnectedReceiverIDs, [])
+
+        client.disconnect(deviceID: "mac-2")
+        client.unpair(deviceID: "mac-2")
+        XCTAssertEqual(makeClient().disconnectedReceiverIDs, [])
+    }
+
     func testSearchStopsAfterTimeoutWithNothingConnected() async {
         let client = makeClient()
         client.start()

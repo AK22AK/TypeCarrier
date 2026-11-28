@@ -23,8 +23,7 @@ public enum CarrierCopy {
         /// Key: sender.connect.notFound
         public static func connectNotFound(device: String) -> String { "局域网内找不到 \(device)，请确认与它处于同一局域网。" }
 
-        /// 连不上手动输入的地址。手动地址只在 Android 上提供，是自动发现失败时的兜底入口。
-        /// Only on android.
+        /// 连不上手动输入的地址（设备页“手动添加设备”）。这是自动发现失败时的兜底入口，iPhone 和 Android 都提供。
         /// Key: sender.connect.manualUnreachable
         public static let connectManualUnreachable = "无法连接该地址，请核对地址和端口。"
 

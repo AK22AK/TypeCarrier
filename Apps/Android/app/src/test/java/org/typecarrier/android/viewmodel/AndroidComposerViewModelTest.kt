@@ -631,7 +631,7 @@ class AndroidComposerViewModelTest {
     }
 
     @Test
-    fun multipleDiscoveredTrustedMacsDoNotConnectAutomatically() {
+    fun everyDiscoveredTrustedMacConnectsAndTheFirstBecomesTheTarget() {
         val secondMac = MacService(name = "Other Mac", host = "127.0.0.2", port = 17641, macID = "mac-2")
         val repository = FakeAndroidCarrierRepository(emptyList()).apply {
             hasTrustToken = true
@@ -640,9 +640,65 @@ class AndroidComposerViewModelTest {
 
         repository.publishServices(listOf(repository.mac, secondMac))
 
-        assertEquals(0, repository.connectAttempts)
+        assertEquals(2, repository.connectAttempts)
+        assertEquals(2, viewModel.uiState.value.connectedMacs.size)
+        assertEquals(repository.mac.id, viewModel.uiState.value.selectedMac?.id)
+        assertEquals(AndroidConnectionStatus.Connected, viewModel.uiState.value.connectionStatus)
+    }
+
+    @Test
+    fun disconnectedMacStaysDisconnectedUntilReconnected() {
+        val secondMac = MacService(name = "Other Mac", host = "127.0.0.2", port = 17641, macID = "mac-2")
+        val repository = FakeAndroidCarrierRepository(emptyList()).apply { hasTrustToken = true }
+        val viewModel = makeViewModel(repository = repository)
+        repository.publishServices(listOf(repository.mac, secondMac))
+
+        viewModel.disconnect(secondMac)
+        repository.publishServices(listOf(repository.mac, secondMac.copy(port = 17650)))
+        viewModel.beginSearchHold()
+
+        assertEquals(setOf("mac-2"), repository.disconnectedMacIDs)
+        assertEquals(listOf(repository.mac.id), viewModel.uiState.value.connectedMacs.map { it.id })
+        assertEquals(repository.mac.id, viewModel.uiState.value.selectedMac?.id)
+
+        viewModel.reconnect(secondMac)
+
+        assertEquals(emptySet<String>(), repository.disconnectedMacIDs)
+        assertEquals(2, viewModel.uiState.value.connectedMacs.size)
+        // Connecting it again does not take over the target.
+        assertEquals(repository.mac.id, viewModel.uiState.value.selectedMac?.id)
+    }
+
+    @Test
+    fun disconnectingTheTargetSwitchesToAnotherConnectedMac() {
+        val secondMac = MacService(name = "Other Mac", host = "127.0.0.2", port = 17641, macID = "mac-2")
+        val firstMac = MacService(name = "First Mac", host = "127.0.0.3", port = 17641, macID = "mac-1")
+        val repository = FakeAndroidCarrierRepository(emptyList()).apply { hasTrustToken = true }
+        val viewModel = makeViewModel(repository = repository)
+        repository.publishServices(listOf(firstMac, secondMac))
+        assertEquals(firstMac.id, viewModel.uiState.value.selectedMac?.id)
+
+        viewModel.disconnect(firstMac)
+
+        assertEquals(secondMac.id, viewModel.uiState.value.selectedMac?.id)
+        assertEquals(AndroidConnectionStatus.Connected, viewModel.uiState.value.connectionStatus)
+        assertEquals(listOf(secondMac.id), viewModel.uiState.value.connectedMacs.map { it.id })
+    }
+
+    @Test
+    fun forgettingAPairedEntryClosesTheConnectionOfTheDiscoveredVariant() {
+        // A paired entry carries no app variant, so its ID differs from the discovered service's.
+        val discovered = MacService(name = "Debug Mac", host = "127.0.0.2", port = 17641, macID = "mac-2", appVariant = "debug")
+        val pairedEntry = MacService(name = "Debug Mac", host = "127.0.0.2", port = 17641, macID = "mac-2")
+        val repository = FakeAndroidCarrierRepository(emptyList()).apply { hasTrustToken = true }
+        val viewModel = makeViewModel(repository = repository)
+        repository.publishServices(listOf(discovered))
+        assertEquals(listOf(discovered.id), viewModel.uiState.value.connectedMacs.map { it.id })
+
+        viewModel.forgetMac(pairedEntry)
+
+        assertEquals(emptyList<MacService>(), viewModel.uiState.value.connectedMacs)
         assertEquals(null, viewModel.uiState.value.selectedMac)
-        assertEquals(AndroidConnectionStatus.Searching, viewModel.uiState.value.connectionStatus)
     }
 
     @Test
@@ -1015,6 +1071,7 @@ private class FakeAndroidCarrierRepository(
     override var senderDisplayName: String = ""
     override var launchesIntoInputMode: Boolean = true
     override var enablesSendReturnGesture: Boolean = false
+    override var disconnectedMacIDs: Set<String> = emptySet()
     var hasTrustToken = false
     var trustedServices: List<MacService>? = null
     var sendFailure: Throwable? = null

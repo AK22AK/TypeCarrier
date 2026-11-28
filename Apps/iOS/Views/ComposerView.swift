@@ -858,7 +858,7 @@ private struct HeaderHistoryButtonLabel: View {
     }
 }
 
-private struct ConnectionStatusIndicator: View {
+struct ConnectionStatusIndicator: View {
     let status: ComposerStore.ConnectionStatus
     @State private var isBreathing = false
 

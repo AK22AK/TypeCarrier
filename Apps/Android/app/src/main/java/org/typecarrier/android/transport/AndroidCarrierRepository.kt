@@ -55,6 +55,8 @@ interface AndroidCarrierRepository : Closeable {
     var senderDisplayName: String
     var launchesIntoInputMode: Boolean
     var enablesSendReturnGesture: Boolean
+    /** Paired computers the person disconnected ([disconnectKey]); not connected again until they ask. */
+    var disconnectedMacIDs: Set<String>
 
     fun startDiscovery()
     fun stopDiscovery()
@@ -158,6 +160,12 @@ class AndroidCarrierRepositoryImpl(
             prefs.edit().putBoolean("launches_into_input_mode", value).apply()
         }
 
+    override var disconnectedMacIDs: Set<String>
+        get() = prefs.getStringSet("disconnected_mac_ids", emptySet()).orEmpty().toSet()
+        set(value) {
+            prefs.edit().putStringSet("disconnected_mac_ids", value).apply()
+        }
+
     override var enablesSendReturnGesture: Boolean
         get() = prefs.getBoolean("enables_send_return_gesture", false)
         set(value) {
@@ -189,6 +197,7 @@ class AndroidCarrierRepositoryImpl(
     override fun isPaired(service: MacService): Boolean = pairedMac(service) != null
 
     override fun forgetTrustedMac(service: MacService) {
+        disconnectedMacIDs = disconnectedMacIDs - service.disconnectKey
         pairedMac(service)?.let { trustStore.unpair(it.macID) }
     }
 

@@ -41,8 +41,7 @@ note = "连接失败后重新搜索，局域网内仍找不到这台接收端：
 text = "局域网内找不到 {device}，请确认与它处于同一局域网。"
 
 [sender.connect.manualUnreachable]
-note = "连不上手动输入的地址。手动地址只在 Android 上提供，是自动发现失败时的兜底入口。"
-only = "android"
+note = "连不上手动输入的地址（设备页“手动添加设备”）。这是自动发现失败时的兜底入口，iPhone 和 Android 都提供。"
 text = "无法连接该地址，请核对地址和端口。"
 
 [sender.connect.identityUnavailable]
