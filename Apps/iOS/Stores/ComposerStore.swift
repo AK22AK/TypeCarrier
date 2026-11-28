@@ -136,6 +136,9 @@ final class ComposerStore: ObservableObject {
         }
 
         bindCarrierService()
+        #if DEBUG
+        applyDebugScenario()
+        #endif
 
         NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)
             .sink { [weak self] _ in
@@ -194,6 +197,9 @@ final class ComposerStore: ObservableObject {
     }
 
     var canRestartConnection: Bool {
+        #if DEBUG
+        if let debugScenario { return debugScenario.status != .connected }
+        #endif
         // Same rule on Android: retry only while not connected and not sending. A receiver held
         // through a silent reconnect still counts as connected.
         guard sendState != .sending, reconnectHold.heldPeers.isEmpty else {
@@ -204,6 +210,9 @@ final class ComposerStore: ObservableObject {
     }
 
     var connectionStatus: ConnectionStatus {
+        #if DEBUG
+        if let debugScenario { return debugScenario.status }
+        #endif
         if !connectedReceivers.isEmpty || !reconnectHold.heldPeers.isEmpty { return .connected }
         if !connectingReceivers.isEmpty { return .connecting }
         return switch connectionState {
@@ -241,6 +250,9 @@ final class ComposerStore: ObservableObject {
     }
 
     var headerStatusText: String {
+        #if DEBUG
+        if let debugScenario { return debugScenario.headerText }
+        #endif
         if let target = selectedTarget { return target.displayName }
         if let held = reconnectHold.heldPeers.first, connectedReceivers.isEmpty { return held.displayName }
         if let peer = reconnectingReceiver { return CarrierCopy.Sender.connectReconnecting(device: peer.displayName) }
@@ -252,6 +264,9 @@ final class ComposerStore: ObservableObject {
     }
 
     var headerAccessibilityText: String {
+        #if DEBUG
+        if let debugScenario { return debugScenario.headerText }
+        #endif
         if let target = selectedTarget { return "已连接 \(target.displayName)" }
         if let held = reconnectHold.heldPeers.first, connectedReceivers.isEmpty { return "已连接 \(held.displayName)" }
         if let peer = reconnectingReceiver { return CarrierCopy.Sender.connectReconnecting(device: peer.displayName) }
@@ -271,6 +286,9 @@ final class ComposerStore: ObservableObject {
     }
 
     var connectionFailureMessage: String? {
+        #if DEBUG
+        if let debugScenario { return debugScenario == .notFound ? CarrierCopy.Sender.searchTimedOutTitle : nil }
+        #endif
         if carrierService.searchTimedOut, !nearbyUnpairedMacs.isEmpty {
             return nil
         }
@@ -281,6 +299,9 @@ final class ComposerStore: ObservableObject {
     }
 
     var connectionRecoverySuggestion: String? {
+        #if DEBUG
+        if let debugScenario { return debugScenario == .notFound ? CarrierCopy.Sender.searchTimedOut : nil }
+        #endif
         if carrierService.searchTimedOut {
             return CarrierCopy.Sender.searchTimedOut
         }
@@ -992,6 +1013,9 @@ final class ComposerStore: ObservableObject {
 
     private func syncRecords() {
         records = recordStore?.records ?? []
+        #if DEBUG
+        if let debugScenario { records = debugScenario.sampleRecords + records }
+        #endif
     }
 
     private func replaceEditorText(
@@ -1074,3 +1098,56 @@ final class ComposerStore: ObservableObject {
         )
     }
 }
+
+#if DEBUG
+/// Debug builds only: a made-up connection state for screenshots, chosen with the launch argument
+/// `-TCDebugScenario <name>`. It only changes what the composer shows; nothing is stored or sent.
+enum ComposerDebugScenario: String {
+    case notFound, connecting, connected, reconnecting, sendFailed
+
+    static let sampleDevice = "MacBook Pro"
+
+    var status: ComposerStore.ConnectionStatus {
+        switch self {
+        case .notFound: .notFound
+        case .connecting, .reconnecting: .connecting
+        case .connected, .sendFailed: .connected
+        }
+    }
+
+    var headerText: String {
+        switch self {
+        case .notFound: CarrierCopy.Sender.searchTimedOutTitle
+        case .reconnecting: CarrierCopy.Sender.connectReconnecting(device: Self.sampleDevice)
+        case .connecting, .connected, .sendFailed: Self.sampleDevice
+        }
+    }
+
+    /// History rows in every status, kept in memory only.
+    var sampleRecords: [CarrierRecord] {
+        guard self == .sendFailed else { return [] }
+        let now = Date()
+        return [
+            CarrierRecord(kind: .outgoing, status: .failed, text: "示例：没有收到接收端确认的一条", createdAt: now, updatedAt: now),
+            CarrierRecord(kind: .outgoing, status: .queued, text: "示例：正在发出的一条", createdAt: now, updatedAt: now.addingTimeInterval(-60)),
+            CarrierRecord(kind: .outgoing, status: .sent, text: "示例：已发出、等待确认的一条", createdAt: now, updatedAt: now.addingTimeInterval(-120)),
+            CarrierRecord(kind: .outgoing, status: .received, text: "示例：已送达的一条，只显示时间", createdAt: now, updatedAt: now.addingTimeInterval(-180)),
+        ]
+    }
+}
+
+extension ComposerStore {
+    var debugScenario: ComposerDebugScenario? {
+        UserDefaults.standard.string(forKey: "TCDebugScenario").flatMap(ComposerDebugScenario.init(rawValue:))
+    }
+
+    fileprivate func applyDebugScenario() {
+        guard let debugScenario else { return }
+        syncRecords()
+        if debugScenario == .sendFailed {
+            sendState = .failed(CarrierCopy.Sender.sendNoReceipt)
+            sendFailureMessage = CarrierCopy.Sender.sendNoReceipt
+        }
+    }
+}
+#endif
