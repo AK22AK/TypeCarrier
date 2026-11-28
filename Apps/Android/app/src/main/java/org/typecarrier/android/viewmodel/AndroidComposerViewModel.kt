@@ -69,7 +69,7 @@ data class AndroidComposerUiState(
     val pairingPrompt: AndroidPairingPrompt? = null,
     val senderDisplayName: String = "",
     val launchesIntoInputMode: Boolean = true,
-    val enablesSendReturnGesture: Boolean = false,
+    val showsReturnSwitch: Boolean = false,
     val sendsReturnAfterPaste: Boolean = false,
     val deviceName: String = "Android",
     val canConnect: Boolean = false,
@@ -187,7 +187,8 @@ class AndroidComposerViewModel(
             manualPort = repository.manualPort,
             senderDisplayName = repository.senderDisplayName,
             launchesIntoInputMode = repository.launchesIntoInputMode,
-            enablesSendReturnGesture = repository.enablesSendReturnGesture,
+            showsReturnSwitch = repository.showsReturnSwitch,
+            sendsReturnAfterPaste = repository.sendsReturnAfterPaste,
             deviceName = repository.deviceName,
             records = recordStore.records,
             drafts = recordStore.drafts,
@@ -669,23 +670,15 @@ class AndroidComposerViewModel(
         recordDiagnostic("settings.launchesIntoInputMode.updated", "launchesIntoInputMode=$value")
     }
 
-    fun updateEnablesSendReturnGesture(value: Boolean) {
-        repository.enablesSendReturnGesture = value
-        _uiState.update {
-            it.copy(
-                enablesSendReturnGesture = value,
-                sendsReturnAfterPaste = if (value) it.sendsReturnAfterPaste else false,
-            ).withDerivedValues(repository)
-        }
-        recordDiagnostic("settings.sendReturnGesture.updated", "enablesSendReturnGesture=$value")
+    fun updateShowsReturnSwitch(value: Boolean) {
+        repository.showsReturnSwitch = value
+        _uiState.update { it.copy(showsReturnSwitch = value).withDerivedValues(repository) }
+        recordDiagnostic("settings.showsReturnSwitch.updated", "showsReturnSwitch=$value")
     }
 
     fun updateSendsReturnAfterPaste(value: Boolean) {
-        _uiState.update { current ->
-            current.copy(
-                sendsReturnAfterPaste = if (current.enablesSendReturnGesture) value else false,
-            ).withDerivedValues(repository)
-        }
+        repository.sendsReturnAfterPaste = value
+        _uiState.update { it.copy(sendsReturnAfterPaste = value).withDerivedValues(repository) }
     }
 
     fun updateText(value: String) {
@@ -1038,7 +1031,7 @@ class AndroidComposerViewModel(
                 target = target ?: throw CarrierUserFacingException(CarrierCopy.Sender.sendTargetRequired),
                 text = textToSend,
                 senderDisplayName = state.senderDisplayName.ifBlank { state.deviceName },
-                postPasteAction = if (state.enablesSendReturnGesture && state.sendsReturnAfterPaste) {
+                postPasteAction = if (state.sendsReturnAfterPaste) {
                     CarrierPostPasteAction.PressReturn
                 } else {
                     null

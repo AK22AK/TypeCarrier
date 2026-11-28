@@ -1,4 +1,3 @@
-
 @file:Suppress("DEPRECATION")
 
 package org.typecarrier.android.ui
@@ -7,7 +6,14 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.SystemClock
+import android.view.HapticFeedbackConstants
 import android.widget.Toast
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -16,7 +22,33 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.BiasAlignment
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathMeasure
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material.icons.filled.Computer
@@ -62,7 +94,6 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.MoreVert
@@ -126,6 +157,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -149,6 +181,8 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import java.io.File
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import org.typecarrier.android.BuildConfig
 import org.typecarrier.android.R
 import org.typecarrier.android.domain.AndroidCarrierRecord
@@ -296,7 +330,8 @@ fun TypeCarrierApp(viewModel: AndroidComposerViewModel) {
                     onBack = { navController.popBackStack() },
                 onSenderDisplayNameChange = viewModel::updateSenderDisplayName,
                 onLaunchesIntoInputModeChange = viewModel::updateLaunchesIntoInputMode,
-                onEnablesSendReturnGestureChange = viewModel::updateEnablesSendReturnGesture,
+                onSendsReturnAfterPasteChange = viewModel::updateSendsReturnAfterPaste,
+                onShowsReturnSwitchChange = viewModel::updateShowsReturnSwitch,
                 )
             }
 
@@ -1294,13 +1329,9 @@ private fun EditorPanel(
 
     Surface(
         shape = RoundedCornerShape(26.dp),
+        // A plain white card with a soft shadow, like the iOS editor panel; focus shows by the caret.
         color = MaterialTheme.colorScheme.surface,
-        tonalElevation = if (isFocused) 2.dp else 1.dp,
-        shadowElevation = 1.dp,
-        border = BorderStroke(
-            width = if (isFocused) 2.dp else 1.dp,
-            color = if (isFocused) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-        ),
+        shadowElevation = 3.dp,
         modifier = modifier,
     ) {
         Column(
@@ -1391,96 +1422,91 @@ private fun Footer(
     onSend: () -> Unit,
     onSendReturnModeChange: (Boolean) -> Unit,
 ) {
-    var sendModeMenuOpen by remember { mutableStateOf(false) }
+    val view = LocalView.current
 
+    // Draft sits on its own at the start, apart from the send group (optional Return switch + Send).
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.End,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         FilledTonalIconButton(onClick = onSaveDraft, enabled = state.canSaveDraft) {
             Icon(Icons.Default.Save, contentDescription = "保存草稿")
         }
-        Spacer(modifier = Modifier.widthIn(min = 12.dp))
-        if (!state.enablesSendReturnGesture) {
-            OutlinedButton(onClick = onSend, enabled = state.canSend) {
-                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null)
-                Text(sendButtonText(state.sendState, state.text, sendsReturnAfterPaste = false))
-            }
-        } else {
-            Box {
-                val shape = RoundedCornerShape(50)
-                val contentColor = if (state.canSend) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
-                }
-                Surface(
-                    shape = shape,
-                    color = MaterialTheme.colorScheme.surface,
-                    contentColor = contentColor,
-                    border = BorderStroke(
-                        width = 1.dp,
-                        color = if (state.canSend) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.outline.copy(alpha = 0.38f),
-                    ),
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Row(
-                            modifier = Modifier
-                                .heightIn(min = 40.dp)
-                                .clip(RoundedCornerShape(topStartPercent = 50, bottomStartPercent = 50))
-                                .clickable(enabled = state.canSend, onClick = onSend)
-                                .padding(start = 18.dp, end = 14.dp, top = 10.dp, bottom = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Icon(
-                                if (state.sendsReturnAfterPaste) Icons.AutoMirrored.Filled.KeyboardReturn else Icons.AutoMirrored.Filled.Send,
-                                contentDescription = null,
-                                modifier = Modifier.size(20.dp),
-                            )
-                            Text(sendButtonText(state.sendState, state.text, state.sendsReturnAfterPaste))
-                        }
-                        Box(
-                            modifier = Modifier
-                                .width(1.dp)
-                                .height(24.dp)
-                                .background(MaterialTheme.colorScheme.outlineVariant),
-                        )
-                        Box(
-                            modifier = Modifier
-                                .size(width = 44.dp, height = 40.dp)
-                                .clip(RoundedCornerShape(topEndPercent = 50, bottomEndPercent = 50))
-                                .clickable(enabled = state.canSend) { sendModeMenuOpen = true },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(Icons.Default.ExpandMore, contentDescription = "发送方式")
-                        }
-                    }
-                }
-                DropdownMenu(
-                    expanded = sendModeMenuOpen,
-                    onDismissRequest = { sendModeMenuOpen = false },
-                    modifier = Modifier.widthIn(min = 176.dp),
-                    properties = PopupProperties(focusable = false),
-                ) {
-                    SendModeMenuItem(
-                        text = "发送",
-                        selected = !state.sendsReturnAfterPaste,
-                        onClick = {
-                            sendModeMenuOpen = false
-                            onSendReturnModeChange(false)
-                        },
-                    )
-                    SendModeMenuItem(
-                        text = "发送+回车",
-                        selected = state.sendsReturnAfterPaste,
-                        onClick = {
-                            sendModeMenuOpen = false
-                            onSendReturnModeChange(true)
-                        },
-                    )
-                }
+        Spacer(modifier = Modifier.weight(1f))
+        if (state.showsReturnSwitch) {
+            ReturnSwitch(
+                checked = state.sendsReturnAfterPaste,
+                onCheckedChange = {
+                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    onSendReturnModeChange(it)
+                },
+            )
+            Spacer(modifier = Modifier.width(16.dp))
+        }
+        SendModeButton(
+            title = sendButtonText(state.sendState, state.text),
+            includesReturn = state.sendsReturnAfterPaste,
+            enabled = state.canSend,
+            // With the separate switch shown, switching lives there and Send only sends.
+            opensModeMenuOnLongPress = !state.showsReturnSwitch,
+            onSend = onSend,
+            onSendReturnModeChange = onSendReturnModeChange,
+        )
+    }
+}
+
+/**
+ * Optional one-tap switch for the sticky send mode, as tall as the footer buttons. Off is a
+ * small grey thumb on a plain track; on is a full white thumb carrying an accent Return on a
+ * faintly tinted track, so position, size and icon all change together. The accent stays on the
+ * small Return icon, like the send button's keycap. Mirrors `ReturnSwitch` on iOS.
+ */
+@Composable
+private fun ReturnSwitch(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val trackColor by animateColorAsState(
+        if (checked) colors.primary.copy(alpha = 0.15f) else colors.surfaceContainerHighest,
+        label = "returnSwitchTrack",
+    )
+    val thumbColor by animateColorAsState(
+        if (checked) colors.surface else colors.outline,
+        label = "returnSwitchThumb",
+    )
+    val thumbBias by animateFloatAsState(if (checked) 1f else -1f, label = "returnSwitchBias")
+    val thumbSize by animateDpAsState(if (checked) 32.dp else 18.dp, label = "returnSwitchThumbSize")
+    // Keeps the small thumb centred where the large one would sit.
+    val thumbInset by animateDpAsState(if (checked) 4.dp else 11.dp, label = "returnSwitchInset")
+
+    Box(
+        modifier = Modifier
+            .size(width = 64.dp, height = 40.dp)
+            .clip(CircleShape)
+            .background(trackColor)
+            .then(
+                if (checked) Modifier else Modifier.border(2.dp, colors.outline, CircleShape),
+            )
+            .toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange)
+            .semantics { contentDescription = "发送后回车" },
+    ) {
+        Box(
+            modifier = Modifier
+                .align(BiasAlignment(thumbBias, 0f))
+                .padding(horizontal = thumbInset)
+                .size(thumbSize)
+                .shadow(if (checked) 2.dp else 0.dp, CircleShape)
+                .background(thumbColor, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (checked) {
+                Icon(
+                    Icons.AutoMirrored.Filled.KeyboardReturn,
+                    contentDescription = null,
+                    tint = colors.primary,
+                    modifier = Modifier.size(18.dp),
+                )
             }
         }
     }
@@ -1496,9 +1522,212 @@ private enum class SendPressPhase {
     Finished,
 }
 
+/** A touch that lands this soon after the menu closed only closed the menu; it never sends. */
+private const val SEND_MODE_MENU_DISMISS_GUARD_MILLIS = 400L
+
+/**
+ * Sends on a short tap and shows whether this send ends with Return. A long press opens the
+ * send-mode menu instead; see [SendButtonPressTiming] for why a press held past the safety
+ * threshold can never send. Fixed width, so switching mode never shifts the layout.
+ */
+@Composable
+private fun SendModeButton(
+    title: String,
+    includesReturn: Boolean,
+    enabled: Boolean,
+    /** Off while the separate Return switch is shown: then Send only sends, however long the press. */
+    opensModeMenuOnLongPress: Boolean,
+    onSend: () -> Unit,
+    onSendReturnModeChange: (Boolean) -> Unit,
+) {
+    val view = LocalView.current
+    val scope = rememberCoroutineScope()
+    var phase by remember { mutableStateOf(SendPressPhase.Idle) }
+    var menuOpen by remember { mutableStateOf(false) }
+    var menuClosedAt by remember { mutableLongStateOf(0L) }
+    val ring = remember { Animatable(0f) }
+    val currentEnabled by rememberUpdatedState(enabled)
+    val currentOnSend by rememberUpdatedState(onSend)
+    val currentOpensModeMenu by rememberUpdatedState(opensModeMenuOnLongPress)
+    val scale by animateFloatAsState(
+        targetValue = if (phase == SendPressPhase.Armed) 0.95f else 1f,
+        label = "sendPressScale",
+    )
+
+    val colors = MaterialTheme.colorScheme
+    val primary = colors.primary
+    // Same tonal surface as the other footer buttons in both modes; the mode shows only in the
+    // icon slot (paper plane, or an accent Return keycap), so the accent stays small. Disabled is
+    // the standard grey, and the icon still shows which mode is set.
+    val containerColor = if (enabled) colors.secondaryContainer else colors.onSurface.copy(alpha = 0.12f)
+    val contentColor = if (enabled) colors.onSecondaryContainer else colors.onSurface.copy(alpha = 0.38f)
+
+    fun closeMenu() {
+        menuOpen = false
+        menuClosedAt = SystemClock.uptimeMillis()
+    }
+
+    Box {
+        Surface(
+            shape = RoundedCornerShape(50),
+            color = containerColor,
+            contentColor = contentColor,
+            modifier = Modifier
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                }
+                .drawWithContent {
+                    drawContent()
+                    val progress = ring.value
+                    if (phase == SendPressPhase.Armed && progress > 0f) {
+                        val outset = 4.dp.toPx()
+                        val rect = Rect(-outset, -outset, size.width + outset, size.height + outset)
+                        val radius = rect.height / 2
+                        val outline = Path().apply { addRoundRect(RoundRect(rect, CornerRadius(radius))) }
+                        val measure = PathMeasure().apply { setPath(outline, false) }
+                        val segment = Path()
+                        measure.getSegment(0f, measure.length * progress, segment, true)
+                        drawPath(
+                            segment,
+                            color = primary,
+                            style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round),
+                        )
+                    }
+                }
+                .size(width = 116.dp, height = 40.dp)
+                .semantics(mergeDescendants = true) {
+                    role = Role.Button
+                    contentDescription = if (includesReturn) "发送并回车" else title
+                    onClick(label = "发送") {
+                        if (currentEnabled) currentOnSend()
+                        true
+                    }
+                    if (opensModeMenuOnLongPress) {
+                        customActions = listOf(
+                            CustomAccessibilityAction("发送方式") {
+                                menuOpen = true
+                                true
+                            },
+                        )
+                    }
+                }
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        if (menuOpen ||
+                            SystemClock.uptimeMillis() - menuClosedAt < SEND_MODE_MENU_DISMISS_GUARD_MILLIS
+                        ) {
+                            // This touch closes the menu; let it finish without doing anything.
+                            do {
+                                val event = awaitPointerEvent()
+                            } while (event.changes.any { it.pressed })
+                            return@awaitEachGesture
+                        }
+
+                        phase = SendPressPhase.Pressing
+                        val timer = scope.launch {
+                            // Without the long-press menu this is a plain button: any release on it sends.
+                            if (!currentOpensModeMenu) return@launch
+                            delay(SendButtonPressTiming.HOLD_ARMED_MILLIS)
+                            if (phase != SendPressPhase.Pressing) return@launch
+                            phase = SendPressPhase.Armed
+                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            val ringMillis = SendButtonPressTiming.MENU_OPENS_MILLIS - SendButtonPressTiming.HOLD_ARMED_MILLIS
+                            ring.snapTo(0f)
+                            launch { ring.animateTo(1f, tween(ringMillis.toInt(), easing = LinearEasing)) }
+                            delay(ringMillis)
+                            if (phase != SendPressPhase.Armed) return@launch
+                            phase = SendPressPhase.Finished
+                            view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                            menuOpen = true
+                        }
+
+                        var sends = false
+                        try {
+                            val slop = 24.dp.toPx()
+                            while (true) {
+                                val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id }
+                                if (change == null || !change.pressed) break
+                                val p = change.position
+                                val outside = p.x < -slop || p.y < -slop ||
+                                    p.x > size.width + slop || p.y > size.height + slop
+                                if (outside && phase != SendPressPhase.Finished) {
+                                    phase = SendPressPhase.Finished
+                                }
+                            }
+                            sends = phase == SendPressPhase.Pressing
+                        } finally {
+                            timer.cancel()
+                            phase = SendPressPhase.Idle
+                            scope.launch { ring.snapTo(0f) }
+                        }
+                        if (sends && currentEnabled) currentOnSend()
+                    }
+                },
+        ) {
+            Row(
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (includesReturn) {
+                    Box(
+                        modifier = Modifier
+                            .size(22.dp)
+                            .background(
+                                if (enabled) primary else colors.onSurface.copy(alpha = 0.38f),
+                                RoundedCornerShape(6.dp),
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.KeyboardReturn,
+                            contentDescription = null,
+                            tint = colors.onPrimary,
+                            modifier = Modifier.size(15.dp),
+                        )
+                    }
+                } else {
+                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(20.dp))
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(title, style = MaterialTheme.typography.labelLarge)
+            }
+        }
+        DropdownMenu(
+            expanded = menuOpen,
+            onDismissRequest = { closeMenu() },
+            modifier = Modifier.widthIn(min = 200.dp),
+            properties = PopupProperties(focusable = false),
+        ) {
+            SendModeMenuItem(
+                text = "只发送",
+                icon = Icons.AutoMirrored.Filled.Send,
+                selected = !includesReturn,
+                onClick = {
+                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    onSendReturnModeChange(false)
+                    closeMenu()
+                },
+            )
+            SendModeMenuItem(
+                text = "发送并回车",
+                icon = Icons.AutoMirrored.Filled.KeyboardReturn,
+                selected = includesReturn,
+                onClick = {
+                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    onSendReturnModeChange(true)
+                    closeMenu()
+                },
+            )
+        }
+    }
+}
+
 @Composable
 private fun SendModeMenuItem(
     text: String,
+    icon: ImageVector,
     selected: Boolean,
     onClick: () -> Unit,
 ) {
@@ -1506,14 +1735,24 @@ private fun SendModeMenuItem(
         text = { Text(text, style = MaterialTheme.typography.bodyLarge) },
         leadingIcon = {
             if (selected) {
-                Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(22.dp))
+                Icon(
+                    Icons.Default.Check,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp),
+                )
             } else {
-                Spacer(modifier = Modifier.size(22.dp))
+                Spacer(modifier = Modifier.size(20.dp))
             }
         },
+        trailingIcon = {
+            Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        },
         onClick = onClick,
+        modifier = Modifier.semantics { this.selected = selected },
     )
 }
+
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -1727,7 +1966,8 @@ private fun SettingsScreen(
     onBack: () -> Unit,
     onSenderDisplayNameChange: (String) -> Unit,
     onLaunchesIntoInputModeChange: (Boolean) -> Unit,
-    onEnablesSendReturnGestureChange: (Boolean) -> Unit,
+    onSendsReturnAfterPasteChange: (Boolean) -> Unit,
+    onShowsReturnSwitchChange: (Boolean) -> Unit,
 ) {
     var draftName by remember(state.senderDisplayName) { mutableStateOf(state.senderDisplayName) }
 
@@ -1765,12 +2005,23 @@ private fun SettingsScreen(
             )
             HorizontalDivider()
             SettingsListItem(
-                headline = "发送方式选择",
-                supporting = "打开后，发送按钮旁会显示发送方式菜单；选择只改变按钮行为，不会立即发送。",
+                headline = "发送后回车",
+                supporting = "文本粘贴到 Mac 后再按一次回车。平时长按发送按钮切换。",
                 trailing = {
                     Switch(
-                        checked = state.enablesSendReturnGesture,
-                        onCheckedChange = onEnablesSendReturnGestureChange,
+                        checked = state.sendsReturnAfterPaste,
+                        onCheckedChange = onSendsReturnAfterPasteChange,
+                    )
+                },
+            )
+            HorizontalDivider()
+            SettingsListItem(
+                headline = "显示独立回车开关",
+                supporting = "打开后改用发送按钮旁的开关切换，长按发送按钮不再弹出菜单。",
+                trailing = {
+                    Switch(
+                        checked = state.showsReturnSwitch,
+                        onCheckedChange = onShowsReturnSwitchChange,
                     )
                 },
             )
@@ -2031,15 +2282,12 @@ private fun EmptyState(icon: androidx.compose.ui.graphics.vector.ImageVector, ti
     }
 }
 
-private fun sendButtonText(sendState: AndroidSendState, text: String, sendsReturnAfterPaste: Boolean): String =
+private fun sendButtonText(sendState: AndroidSendState, text: String): String =
     when (sendState) {
         AndroidSendState.Sending -> "发送中"
-        AndroidSendState.Sent -> if (text.isBlank()) "已发送" else sendModeTitle(sendsReturnAfterPaste)
-        else -> sendModeTitle(sendsReturnAfterPaste)
+        AndroidSendState.Sent -> if (text.isBlank()) "已发送" else "发送"
+        else -> "发送"
     }
-
-private fun sendModeTitle(sendsReturnAfterPaste: Boolean): String =
-    if (sendsReturnAfterPaste) "发送+回车" else "发送"
 
 private fun AndroidRecordKind.localizedText(): String =
     when (this) {
@@ -2095,16 +2343,40 @@ private fun currentAppVersionText(context: Context): String =
         "未知"
     }
 
+/** iOS system colours (light): systemBlue, systemGroupedBackground, systemGray3/5/6, label. */
+private val TypeCarrierColorScheme = lightColorScheme(
+    primary = Color(0xFF007AFF),
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFFD6E8FF),
+    onPrimaryContainer = Color(0xFF002A5C),
+    secondary = Color(0xFF8E8E93),
+    onSecondary = Color.White,
+    secondaryContainer = Color(0xFFE9E9EE),
+    onSecondaryContainer = Color(0xFF1C1C1E),
+    background = Color(0xFFF2F2F7),
+    onBackground = Color(0xFF1C1C1E),
+    surface = Color.White,
+    onSurface = Color(0xFF1C1C1E),
+    surfaceVariant = Color(0xFFF2F2F7),
+    onSurfaceVariant = Color(0xFF6C6C70),
+    surfaceTint = Color.Transparent,
+    surfaceContainerLowest = Color.White,
+    surfaceContainerLow = Color(0xFFF9F9FB),
+    surfaceContainer = Color.White,
+    surfaceContainerHigh = Color(0xFFF2F2F7),
+    surfaceContainerHighest = Color(0xFFE5E5EA),
+    outline = Color(0xFFC7C7CC),
+    outlineVariant = Color(0xFFE5E5EA),
+)
+
 @Composable
 fun TypeCarrierTheme(content: @Composable () -> Unit) {
+    // Mirrors the iOS look: neutral grey page, white cards, neutral grey tonal buttons, and the
+    // iOS system blue as the only accent. No dynamic colour, so the app looks the same on every
+    // phone and matches iOS. Surface tint is off so elevated surfaces stay white, not accent-tinted.
+    // Status colours (connected, warnings) stay semantic and are set where they are used.
     MaterialTheme(
-        colorScheme = lightColorScheme(
-            primary = Color(0xFF0F766E),
-            secondary = Color(0xFF6D5BD0),
-            tertiary = Color(0xFFB45309),
-            background = Color(0xFFFBF8FC),
-            surface = Color(0xFFFFFBFF),
-        ),
+        colorScheme = TypeCarrierColorScheme,
         content = content,
     )
 }

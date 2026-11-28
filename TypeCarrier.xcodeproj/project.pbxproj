@@ -56,6 +56,7 @@
 		772F99F2D424B3A65BB53BB6 /* CarrierRecordStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE38102DADF4007DD5CB8CD8 /* CarrierRecordStoreTests.swift */; };
 		78173EFC23F647DACB89D979 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 6BEA6EDEDEE872D07FB2C5B3 /* Assets.xcassets */; };
 		7A2D8F946FF6F288D5135F85 /* MacPairingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 821668DD50563B5C7563304B /* MacPairingView.swift */; };
+		7B74E8CDE69A98A17A6029A7 /* SendButtonPressTiming.swift in Sources */ = {isa = PBXBuildFile; fileRef = 318773BAD9073E979A5A1AF5 /* SendButtonPressTiming.swift */; };
 		83944AC0357B36329DC743F4 /* TypeCarrierCore.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 8B19E4372E1374AB5FC89B4D /* TypeCarrierCore.framework */; };
 		865AFEFA5254E1B920FE820B /* PasteInjector.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6A5AA3611DB341E07B39CD93 /* PasteInjector.swift */; };
 		895CF560E49FE9AF8C42DFB7 /* ConnectionSelfCheckTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2D31927EFFBDB3DD748370B1 /* ConnectionSelfCheckTests.swift */; };
@@ -167,6 +168,7 @@
 		2AE41300F4C564DFD3125ABB /* CarrierV2Session.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarrierV2Session.swift; sourceTree = "<group>"; };
 		2D31927EFFBDB3DD748370B1 /* ConnectionSelfCheckTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionSelfCheckTests.swift; sourceTree = "<group>"; };
 		2EEA626345FFF4536EFC5AAA /* carrier_core.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = carrier_core.swift; sourceTree = "<group>"; };
+		318773BAD9073E979A5A1AF5 /* SendButtonPressTiming.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SendButtonPressTiming.swift; sourceTree = "<group>"; };
 		32763F3EF329C22F8299AF4D /* CarrierRecordTimestampFormatterTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarrierRecordTimestampFormatterTests.swift; sourceTree = "<group>"; };
 		36062541E3D434B4FE393752 /* CarrierV2SessionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarrierV2SessionTests.swift; sourceTree = "<group>"; };
 		3B7106806474AA029F4FAE09 /* CarrierEnvelopeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarrierEnvelopeTests.swift; sourceTree = "<group>"; };
@@ -410,6 +412,7 @@
 				CED39EC731BE433107005630 /* ForegroundConnectionRecovery.swift */,
 				FDE8D5DEA02B7F430828897E /* PasteFailureGuidance.swift */,
 				65C015B4EDD91BF5D039F699 /* ReceiverTargetSelection.swift */,
+				318773BAD9073E979A5A1AF5 /* SendButtonPressTiming.swift */,
 				FB71CFC1F0FADD872A0E27D3 /* TextEditHistory.swift */,
 				D966E7A828BFB1699FD5266B /* TextInsertionPolicy.swift */,
 				A051F080E4DB18D914A125B3 /* Generated */,
@@ -748,6 +751,7 @@
 				2EF2D8B92E46BC7AAA0393E7 /* ForegroundConnectionRecovery.swift in Sources */,
 				9FF5E28E4BE80DFFCB1A42BE /* PasteFailureGuidance.swift in Sources */,
 				8B6EC376C8674B06411C967E /* ReceiverTargetSelection.swift in Sources */,
+				7B74E8CDE69A98A17A6029A7 /* SendButtonPressTiming.swift in Sources */,
 				B6451B34379FD354EA4DFCE2 /* TextEditHistory.swift in Sources */,
 				F1205DF3E291DA2763CDFB6D /* TextInsertionPolicy.swift in Sources */,
 				73AB38D89BE009E2FAE37A1C /* carrier_core.swift in Sources */,
