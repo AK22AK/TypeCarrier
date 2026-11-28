@@ -91,6 +91,8 @@ final class ComposerStore: ObservableObject {
     private var shouldRecordTextChange = true
     private var carrierServiceCancellables: Set<AnyCancellable> = []
     private var cancellables: Set<AnyCancellable> = []
+    /// A receiver that dropped on its own looks connected for a short grace (same as Android).
+    private let reconnectHold = SilentReconnectHold()
 
     init(
         backgroundDisconnectGraceSeconds: TimeInterval = 12,
@@ -192,7 +194,9 @@ final class ComposerStore: ObservableObject {
     }
 
     var canRestartConnection: Bool {
-        guard sendState != .sending else {
+        // Same rule on Android: retry only while not connected and not sending. A receiver held
+        // through a silent reconnect still counts as connected.
+        guard sendState != .sending, reconnectHold.heldPeers.isEmpty else {
             return false
         }
 
@@ -200,7 +204,7 @@ final class ComposerStore: ObservableObject {
     }
 
     var connectionStatus: ConnectionStatus {
-        if !connectedReceivers.isEmpty { return .connected }
+        if !connectedReceivers.isEmpty || !reconnectHold.heldPeers.isEmpty { return .connected }
         if !connectingReceivers.isEmpty { return .connecting }
         return switch connectionState {
         case .connected:
@@ -229,8 +233,17 @@ final class ComposerStore: ObservableObject {
 
     var showsTargetPicker: Bool { connectedReceivers.count >= 2 }
 
+    /// The one receiver being reconnected after the grace, if that is all that is going on.
+    private var reconnectingReceiver: CarrierPeer? {
+        guard connectedReceivers.isEmpty, connectingReceivers.count == 1,
+              let peer = connectingReceivers.first, reconnectHold.reconnectingIDs.contains(peer.id) else { return nil }
+        return peer
+    }
+
     var headerStatusText: String {
         if let target = selectedTarget { return target.displayName }
+        if let held = reconnectHold.heldPeers.first, connectedReceivers.isEmpty { return held.displayName }
+        if let peer = reconnectingReceiver { return CarrierCopy.Sender.connectReconnecting(device: peer.displayName) }
         if connectingReceivers.count > 1 { return "连接 \(connectingReceivers.count) 台" }
         if let peer = connectingReceivers.first { return peer.displayName }
         if let name = connectionState.peerName { return name }
@@ -240,6 +253,8 @@ final class ComposerStore: ObservableObject {
 
     var headerAccessibilityText: String {
         if let target = selectedTarget { return "已连接 \(target.displayName)" }
+        if let held = reconnectHold.heldPeers.first, connectedReceivers.isEmpty { return "已连接 \(held.displayName)" }
+        if let peer = reconnectingReceiver { return CarrierCopy.Sender.connectReconnecting(device: peer.displayName) }
         if connectingReceivers.count > 1 { return "正在连接 \(connectingReceivers.count) 台设备" }
         if let peer = connectingReceivers.first { return "正在连接 \(peer.displayName)" }
         if let name = connectionState.peerName { return "正在连接 \(name)" }
@@ -341,7 +356,7 @@ final class ComposerStore: ObservableObject {
 
     func restartConnection() {
         cancelBackgroundStop()
-        carrierService.stop()
+        stopCarrierService()
         hasStarted = false
         sendState = .idle
         start()
@@ -391,7 +406,7 @@ final class ComposerStore: ObservableObject {
 
     private func rebuildSenderService(rebuiltReason: String) {
         let shouldRestart = hasStarted
-        carrierService.stop()
+        stopCarrierService()
         carrierServiceCancellables.removeAll()
         carrierService = Self.makeCarrierService(
             displayName: senderDisplayName,
@@ -413,8 +428,19 @@ final class ComposerStore: ObservableObject {
         )
     }
 
+    /// Stops the service on purpose: the drop that follows is not a silent reconnect.
+    private func stopCarrierService() {
+        reconnectHold.reset()
+        carrierService.stop()
+    }
+
     private func bindCarrierService() {
         carrierServiceCancellables.removeAll()
+        reconnectHold.reset()
+
+        reconnectHold.objectWillChange
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &carrierServiceCancellables)
 
         carrierService.objectWillChange
             .sink { [weak self] _ in self?.objectWillChange.send() }
@@ -431,7 +457,10 @@ final class ComposerStore: ObservableObject {
             .sink { [weak self] peers in
                 // Consume each published snapshot directly so rapid disconnect/reconnect
                 // events cannot be collapsed into a later service state.
-                self?.targetSelection.reconcile(connected: peers)
+                guard let self else { return }
+                self.targetSelection.reconcile(connected: peers)
+                let intended = Set(self.carrierService.disconnectedReceiverIDs.map(CarrierV2Client.peerID(forDeviceID:)))
+                self.reconnectHold.update(connected: peers.filter { $0.role == .receiver }, intendedDisconnects: intended)
             }
             .store(in: &carrierServiceCancellables)
     }
@@ -473,7 +502,7 @@ final class ComposerStore: ObservableObject {
             return
         }
 
-        carrierService.stop()
+        stopCarrierService()
         hasStarted = false
         start()
     }
@@ -570,7 +599,7 @@ final class ComposerStore: ObservableObject {
             keepsRetryBudget: keepsRetryBudget
         )
         if restartsExistingService, hasStarted {
-            carrierService.stop()
+            stopCarrierService()
             hasStarted = false
         }
 
@@ -590,7 +619,7 @@ final class ComposerStore: ObservableObject {
             "app.willTerminateDisconnect",
             message: "Disconnecting before app termination."
         )
-        carrierService.stop()
+        stopCarrierService()
         hasStarted = false
     }
 
@@ -599,7 +628,7 @@ final class ComposerStore: ObservableObject {
             return
         }
 
-        carrierService.stop()
+        stopCarrierService()
         hasStarted = false
         foregroundRecovery.didDisconnectAfterBackgroundGrace()
         carrierService.recordDiagnosticMarker(
