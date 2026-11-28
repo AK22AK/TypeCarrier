@@ -34,12 +34,16 @@ public final class CarrierV2Client: ObservableObject {
     public nonisolated static let defaultSearchTimeout: Duration = .seconds(15)
     public nonisolated static let searchTimedOutMessage = CarrierCopy.Sender.searchTimedOutTitle
     private static let endpointCacheKey = "CarrierV2LastEndpoints"
+    private static let disconnectedKey = "CarrierV2DisconnectedReceivers"
 
     @Published public private(set) var connectionState: ConnectionState = .idle
     @Published public private(set) var connectedPeers: [CarrierPeer] = []
     @Published public private(set) var connectingPeers: [CarrierPeer] = []
     @Published public private(set) var availableReceivers: [CarrierV2DiscoveredReceiver] = []
     @Published public private(set) var pairedReceivers: [CarrierV2PairedDevice] = []
+    /// Paired receivers the person disconnected. They stay paired but are not dialed until the
+    /// person connects again; this survives relaunches.
+    @Published public private(set) var disconnectedReceiverIDs: Set<String> = []
     @Published public private(set) var pairing: CarrierV2PairingState?
     @Published public private(set) var diagnostics: CarrierDiagnostics
     /// True after a search ran out without connecting; browsing and dialing are stopped.
@@ -86,6 +90,7 @@ public final class CarrierV2Client: ObservableObject {
         diagnosticLogStore = diagnosticLogFileURL.flatMap { try? CarrierDiagnosticLogStore(fileURL: $0) }
         diagnostics = CarrierDiagnostics(role: "sender.v2", localPeerName: displayName, serviceType: Self.serviceType)
         pairedReceivers = (try? trustStore.pairedDevices()) ?? []
+        disconnectedReceiverIDs = Set(defaults.stringArray(forKey: Self.disconnectedKey) ?? [])
     }
 
     // MARK: - Lifecycle
@@ -209,13 +214,32 @@ public final class CarrierV2Client: ObservableObject {
             pairing = .failed(CarrierCopy.Sender.pairingNotFound(device: receiver.name))
             return
         }
+        startPairing(endpoint: endpoint, receiverName: receiver.name, isManual: false)
+    }
+
+    /// Pairs with a receiver at an address typed by the person, for when Bonjour does not find it.
+    /// The receiver shows its address and port in its advanced information.
+    public func pair(host: String, port: UInt16) {
+        let host = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !host.isEmpty, let endpointPort = NWEndpoint.Port(rawValue: port), port > 0 else {
+            pairing = .failed(CarrierCopy.Sender.connectManualUnreachable)
+            return
+        }
+        startPairing(
+            endpoint: .hostPort(host: NWEndpoint.Host(host), port: endpointPort),
+            receiverName: "\(host):\(port)",
+            isManual: true
+        )
+    }
+
+    private func startPairing(endpoint: NWEndpoint, receiverName: String, isManual: Bool) {
         cancelPairing()
-        pairing = .connecting(receiverName: receiver.name)
+        pairing = .connecting(receiverName: receiverName)
         let link = makeLink(endpoint: endpoint, role: .initiator(.pair, remoteStaticKey: nil)) { [weak self] link, event in
-            self?.handlePairing(event, link: link, receiverName: receiver.name)
+            self?.handlePairing(event, link: link, receiverName: receiverName, isManual: isManual)
         }
         pairingLink = link
-        recordDiagnosticMarker("v2.pairing.start", message: "Pairing with \(endpoint).", peerName: receiver.name)
+        recordDiagnosticMarker("v2.pairing.start", message: "Pairing with \(endpoint)\(isManual ? " (typed address)" : "").", peerName: receiverName)
         link?.start()
     }
 
@@ -231,7 +255,41 @@ public final class CarrierV2Client: ObservableObject {
         pairing = nil
     }
 
+    /// Closes the session to a paired receiver and stops dialing it until `reconnect(deviceID:)`.
+    public func disconnect(deviceID: String) {
+        setDisconnected(true, deviceID: deviceID)
+        attemptTasks.removeValue(forKey: deviceID)?.cancel()
+        links.removeValue(forKey: deviceID)?.close()
+        recordDiagnosticMarker("v2.disconnect", message: "Disconnected by the person.", peerName: receiverName(deviceID))
+        refreshState()
+    }
+
+    /// Dials a receiver the person disconnected earlier, right away.
+    public func reconnect(deviceID: String) {
+        setDisconnected(false, deviceID: deviceID)
+        failureCounts[deviceID] = nil
+        recordDiagnosticMarker("v2.reconnect", message: "Connecting again at the person's request.", peerName: receiverName(deviceID))
+        if isRunning, searchTimedOut {
+            beginSearch()
+        } else {
+            connect(to: deviceID)
+        }
+    }
+
+    private func setDisconnected(_ disconnected: Bool, deviceID: String) {
+        var ids = disconnectedReceiverIDs
+        if disconnected { ids.insert(deviceID) } else { ids.remove(deviceID) }
+        guard ids != disconnectedReceiverIDs else { return }
+        disconnectedReceiverIDs = ids
+        defaults.set(ids.sorted(), forKey: Self.disconnectedKey)
+    }
+
+    private func receiverName(_ deviceID: String) -> String? {
+        pairedReceivers.first { $0.deviceID == deviceID }?.deviceName
+    }
+
     public func unpair(deviceID: String) {
+        setDisconnected(false, deviceID: deviceID)
         try? trustStore.unpair(deviceID: deviceID)
         pairedReceivers = (try? trustStore.pairedDevices()) ?? []
         attemptTasks.removeValue(forKey: deviceID)?.cancel()
@@ -241,7 +299,7 @@ public final class CarrierV2Client: ObservableObject {
         refreshState()
     }
 
-    private func handlePairing(_ event: CarrierV2Link.Event, link: CarrierV2Link, receiverName: String) {
+    private func handlePairing(_ event: CarrierV2Link.Event, link: CarrierV2Link, receiverName: String, isManual: Bool) {
         guard link === pairingLink else { return }
         switch event {
         case .tcpReady:
@@ -257,6 +315,7 @@ public final class CarrierV2Client: ObservableObject {
                 lastConnectedAt: Date()
             ))
             pairedReceivers = (try? trustStore.pairedDevices()) ?? []
+            setDisconnected(false, deviceID: peer.info.deviceID)
             cacheEndpoint(of: link, for: peer.info.deviceID)
             recordDiagnosticMarker("v2.pairing.confirmed", message: "Paired.", peerName: peer.info.deviceName)
             pairing = nil
@@ -275,9 +334,13 @@ public final class CarrierV2Client: ObservableObject {
             case .unsupportedVersion: message = CarrierCopy.Sender.pairingVersionIncompatible
             case .handshakeFailed: message = CarrierCopy.Sender.pairingUnfinished
             default:
-                message = networkError == nil
-                    ? CarrierCopy.Sender.pairingUnfinished
-                    : CarrierCopy.Sender.connectUnreachable(device: receiverName)
+                if networkError == nil {
+                    message = CarrierCopy.Sender.pairingUnfinished
+                } else if isManual {
+                    message = CarrierCopy.Sender.connectManualUnreachable
+                } else {
+                    message = CarrierCopy.Sender.connectUnreachable(device: receiverName)
+                }
             }
             pairing = .failed(message)
             recordDiagnosticMarker(
@@ -293,6 +356,7 @@ public final class CarrierV2Client: ObservableObject {
 
     private func connect(to receiverID: String) {
         guard isRunning, links[receiverID] == nil, attemptTasks[receiverID] == nil,
+              !disconnectedReceiverIDs.contains(receiverID),
               let receiver = pairedReceivers.first(where: { $0.deviceID == receiverID }) else { return }
         let delayIndex = failureCounts[receiverID].map { min($0 - 1, Self.retryDelays.count - 1) }
         attemptTasks[receiverID] = Task { @MainActor [weak self] in

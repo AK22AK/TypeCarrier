@@ -1,3 +1,4 @@
+
 @file:Suppress("DEPRECATION")
 
 package org.typecarrier.android.ui
@@ -61,7 +62,6 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Info
@@ -155,6 +155,8 @@ import org.typecarrier.android.domain.AndroidCarrierRecord
 import org.typecarrier.android.domain.AndroidRecordKind
 import org.typecarrier.android.domain.AndroidRecordStatus
 import org.typecarrier.android.transport.MacService
+import org.typecarrier.android.transport.disconnectKey
+import org.typecarrier.android.transport.matchesReceiver
 import org.typecarrier.android.viewmodel.AndroidComposerUiState
 import org.typecarrier.android.viewmodel.AndroidConnectionSelfCheck
 import org.typecarrier.android.viewmodel.AndroidConnectionStatus
@@ -305,7 +307,8 @@ fun TypeCarrierApp(viewModel: AndroidComposerViewModel) {
                     onShown = viewModel::beginSearchHold,
                     onHidden = viewModel::endSearchHold,
                     onPair = viewModel::pair,
-                    onConnectPaired = viewModel::pair,
+                    onReconnect = viewModel::reconnect,
+                    onDisconnect = viewModel::disconnect,
                     onForget = viewModel::forgetMac,
                     onManualHostChange = viewModel::updateManualHost,
                     onManualPortChange = viewModel::updateManualPort,
@@ -885,8 +888,8 @@ private fun ConnectionFailureNotice(message: String?) {
 }
 
 /**
- * Lists computers nearby that can be paired and the computers already paired, and shows the
- * pairing code comparison. Mirrors the iOS devices page; advanced connection is Android only.
+ * The devices list, the same on iOS: paired computers with their connection status; computers
+ * nearby that can be paired, only while there are any; and adding a computer by address.
  */
 @Composable
 private fun DevicesScreen(
@@ -895,7 +898,8 @@ private fun DevicesScreen(
     onShown: () -> Unit,
     onHidden: () -> Unit,
     onPair: (MacService) -> Unit,
-    onConnectPaired: (MacService) -> Unit,
+    onReconnect: (MacService) -> Unit,
+    onDisconnect: (MacService) -> Unit,
     onForget: (MacService) -> Unit,
     onManualHostChange: (String) -> Unit,
     onManualPortChange: (String) -> Unit,
@@ -906,6 +910,7 @@ private fun DevicesScreen(
         onShown()
         onDispose { onHidden() }
     }
+    var showsManualAdd by remember { mutableStateOf(false) }
     val nearby = state.services.filter { service -> state.trustedMacs.none { it.matchesReceiver(service) } }
     val pairingInProgress = state.pairingPrompt != null ||
         (state.isBusy && state.selectedMac?.let { selected -> state.trustedMacs.none { it.matchesReceiver(selected) } } == true)
@@ -913,70 +918,185 @@ private fun DevicesScreen(
     ScreenScaffold(title = "设备", onBack = onBack) {
         PairingStatus(state)
 
-        DeviceSection(
-            header = "附近的设备",
-            footer = "确保设备上的 TypeCarrier 已打开。点“配对”后，设备上会弹出请求，核对数字后点“允许”。",
-        ) {
-            when {
-                nearby.isEmpty() && state.trustedMacs.isNotEmpty() -> {
-                    // Paired computers are listed below, so an empty list here is the expected state.
-                    DeviceRowText("附近没有其他可配对的设备")
+        if (state.trustedMacs.isNotEmpty()) {
+            DeviceSection(header = "我的设备") {
+                state.trustedMacs.forEachIndexed { index, trusted ->
+                    if (index > 0) DeviceRowDivider()
+                    PairedDeviceRow(
+                        state = state,
+                        trusted = trusted,
+                        onReconnect = onReconnect,
+                        onDisconnect = onDisconnect,
+                        onForget = onForget,
+                    )
                 }
-                nearby.isEmpty() -> {
+            }
+        }
+
+        // New computers only matter when there are some, or when nothing is paired yet.
+        if (nearby.isNotEmpty() || state.trustedMacs.isEmpty()) {
+            DeviceSection(
+                header = "可配对的设备",
+                footer = "确保设备上的 TypeCarrier 已打开。点“配对”后，设备上会弹出请求，核对数字后点“允许”。",
+            ) {
+                if (nearby.isEmpty()) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
+                        modifier = Modifier.padding(16.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                         Text("正在查找附近的设备…", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                }
-                else -> nearby.forEachIndexed { index, service ->
-                    if (index > 0) DeviceRowDivider()
-                    DeviceRow(
-                        name = deviceDisplayName(service, nearby),
-                        trailing = "配对",
-                        trailingIsAction = true,
-                        enabled = !state.isBusy && !pairingInProgress,
-                        onClick = { onPair(service) },
-                    )
-                }
-            }
-        }
-
-        if (state.trustedMacs.isNotEmpty()) {
-            DeviceSection(header = "已配对") {
-                state.trustedMacs.forEachIndexed { index, trusted ->
-                    // Prefer the address found nearby just now over the one saved at pairing.
-                    val discovered = state.services.firstOrNull { it.matchesReceiver(trusted) }
-                    val isConnected = state.connectedMacs.any { it.matchesReceiver(trusted) }
-                    val isConnecting = !isConnected && state.isBusy &&
-                        state.selectedMac?.matchesReceiver(trusted) == true
-                    if (index > 0) DeviceRowDivider()
-                    DeviceRow(
-                        name = deviceDisplayName(trusted, state.trustedMacs),
-                        trailing = when {
-                            isConnected -> "已连接"
-                            isConnecting -> "正在连接"
-                            discovered != null -> "连接"
-                            else -> "未连接"
-                        },
-                        trailingIsAction = !isConnected && !isConnecting && discovered != null,
-                        enabled = !state.isBusy,
-                        onClick = discovered?.takeIf { !isConnected }?.let { { onConnectPaired(it) } },
-                        menuActionText = "移除",
-                        onMenuAction = { onForget(trusted) },
-                    )
+                } else {
+                    nearby.forEachIndexed { index, service ->
+                        if (index > 0) DeviceRowDivider()
+                        NearbyDeviceRow(
+                            name = deviceDisplayName(service, nearby),
+                            enabled = !state.isBusy && !pairingInProgress,
+                            onPair = { onPair(service) },
+                        )
+                    }
                 }
             }
         }
 
-        ManualConnectionSection(
+        DeviceGroup {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(enabled = !state.isBusy) { showsManualAdd = true }
+                    .padding(horizontal = 16.dp, vertical = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+            ) {
+                Text("手动添加设备", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodyLarge)
+            }
+        }
+    }
+
+    if (showsManualAdd) {
+        ManualAddDialog(
             state = state,
             onManualHostChange = onManualHostChange,
             onManualPortChange = onManualPortChange,
-            onConnectManual = onConnectManual,
+            onConnect = {
+                showsManualAdd = false
+                onConnectManual()
+            },
+            onDismiss = { showsManualAdd = false },
+        )
+    }
+}
+
+/** A paired computer. Its status mark is the header's; tap or long press to manage it. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun PairedDeviceRow(
+    state: AndroidComposerUiState,
+    trusted: MacService,
+    onReconnect: (MacService) -> Unit,
+    onDisconnect: (MacService) -> Unit,
+    onForget: (MacService) -> Unit,
+) {
+    val isDisconnected = trusted.disconnectKey in state.disconnectedMacIDs
+    val isConnected = state.connectedMacs.any { it.matchesReceiver(trusted) }
+    val isConnecting = !isConnected && (
+        state.services.any { it.matchesReceiver(trusted) && it.id in state.backgroundConnectingIDs } ||
+            (state.isBusy && state.selectedMac?.matchesReceiver(trusted) == true)
+        )
+    val status = when {
+        isConnected -> AndroidConnectionStatus.Connected
+        isConnecting -> AndroidConnectionStatus.Connecting
+        else -> AndroidConnectionStatus.Idle
+    }
+    var menuOpen by remember { mutableStateOf(false) }
+    var confirmsRemoval by remember { mutableStateOf(false) }
+    val name = deviceDisplayName(trusted, state.trustedMacs)
+    Box {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .combinedClickable(
+                    enabled = !state.isBusy,
+                    onClickLabel = "管理设备",
+                    onClick = { menuOpen = true },
+                    onLongClick = { menuOpen = true },
+                )
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Icon(Icons.Default.Computer, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(26.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    name,
+                    style = MaterialTheme.typography.bodyLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (isDisconnected) {
+                    Text("已断开", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            Box(modifier = Modifier.size(20.dp), contentAlignment = Alignment.Center) {
+                ConnectionStatusMark(status)
+            }
+        }
+        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+            DropdownMenuItem(
+                text = { Text(if (isDisconnected) "连接" else "断开") },
+                onClick = {
+                    menuOpen = false
+                    if (isDisconnected) onReconnect(trusted) else onDisconnect(trusted)
+                },
+            )
+            DropdownMenuItem(
+                text = { Text("移除", color = MaterialTheme.colorScheme.error) },
+                onClick = {
+                    menuOpen = false
+                    confirmsRemoval = true
+                },
+            )
+        }
+    }
+    // Removing deletes the pairing, unlike disconnecting, so ask first.
+    if (confirmsRemoval) {
+        AlertDialog(
+            onDismissRequest = { confirmsRemoval = false },
+            title = { Text("移除 $name？") },
+            text = { Text("移除后需要重新配对才能连接。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmsRemoval = false
+                    onForget(trusted)
+                }) {
+                    Text("移除", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmsRemoval = false }) { Text("取消") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun NearbyDeviceRow(name: String, enabled: Boolean, onPair: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = enabled, onClick = onPair)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Icon(Icons.Default.Computer, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(26.dp))
+        Text(name, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(
+            "配对",
+            style = MaterialTheme.typography.bodyLarge,
+            color = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }
@@ -1029,71 +1149,51 @@ private fun PairingStatus(state: AndroidComposerUiState) {
     }
 }
 
-/** Manual address entry for when automatic discovery fails. Android only: iOS finds computers without an address. */
+/** Adds a computer by the address and port its TypeCarrier shows, for when it is not found nearby. */
 @Composable
-private fun ManualConnectionSection(
+private fun ManualAddDialog(
     state: AndroidComposerUiState,
     onManualHostChange: (String) -> Unit,
     onManualPortChange: (String) -> Unit,
-    onConnectManual: () -> Unit,
+    onConnect: () -> Unit,
+    onDismiss: () -> Unit,
 ) {
-    var expanded by remember { mutableStateOf(state.manualHost.isNotBlank()) }
-    DeviceSection(
-        header = "高级连接",
-        footer = if (expanded) "仅在自动发现失败时使用。换网络或换设备后需重新填写地址。" else null,
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { expanded = !expanded }
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text("手动输入地址", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
-            Icon(
-                if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        if (expanded) {
-            Column(
-                modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedTextField(
-                        value = state.manualHost,
-                        onValueChange = onManualHostChange,
-                        label = { Text("设备地址") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
-                    )
-                    OutlinedTextField(
-                        value = state.manualPort,
-                        onValueChange = onManualPortChange,
-                        label = { Text("端口") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true,
-                        modifier = Modifier.weight(0.58f),
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Button(
-                        onClick = onConnectManual,
-                        enabled = state.manualHost.isNotBlank() && !state.isBusy,
-                    ) {
-                        Text("用手动地址连接")
-                    }
-                    if (state.manualHost.isNotBlank()) {
-                        TextButton(onClick = { onManualHostChange("") }) {
-                            Text("清除")
-                        }
-                    }
-                }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("手动添加设备") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    "附近找不到设备时，输入电脑端 TypeCarrier“高级信息”里的地址和端口。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = state.manualHost,
+                    onValueChange = onManualHostChange,
+                    label = { Text("地址") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = state.manualPort,
+                    onValueChange = onManualPortChange,
+                    label = { Text("端口") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
-        }
-    }
+        },
+        confirmButton = {
+            TextButton(onClick = onConnect, enabled = state.manualHost.isNotBlank() && !state.isBusy) {
+                Text("连接")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
+    )
 }
 
 @Composable
@@ -1134,74 +1234,8 @@ private fun DeviceGroup(content: @Composable ColumnScope.() -> Unit) {
 }
 
 @Composable
-private fun DeviceRowText(text: String) {
-    Text(
-        text,
-        modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
-}
-
-@Composable
 private fun DeviceRowDivider() {
     HorizontalDivider(modifier = Modifier.padding(start = 56.dp))
-}
-
-/** One computer: icon, name and a status or action on the right. Long press offers [menuActionText]. */
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun DeviceRow(
-    name: String,
-    trailing: String,
-    trailingIsAction: Boolean,
-    enabled: Boolean,
-    onClick: (() -> Unit)?,
-    menuActionText: String? = null,
-    onMenuAction: (() -> Unit)? = null,
-) {
-    var menuOpen by remember { mutableStateOf(false) }
-    Box {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .combinedClickable(
-                    enabled = enabled && (onClick != null || onMenuAction != null),
-                    onClick = { onClick?.invoke() },
-                    onLongClick = onMenuAction?.let { { menuOpen = true } },
-                )
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            Icon(Icons.Default.Computer, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(26.dp))
-            Text(
-                name,
-                modifier = Modifier.weight(1f),
-                style = MaterialTheme.typography.bodyLarge,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                trailing,
-                style = if (trailingIsAction) MaterialTheme.typography.bodyLarge else MaterialTheme.typography.bodyMedium,
-                color = when {
-                    trailingIsAction && enabled -> MaterialTheme.colorScheme.primary
-                    else -> MaterialTheme.colorScheme.onSurfaceVariant
-                },
-            )
-        }
-        if (menuActionText != null && onMenuAction != null) {
-            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                DropdownMenuItem(
-                    text = { Text(menuActionText, color = MaterialTheme.colorScheme.error) },
-                    onClick = {
-                        menuOpen = false
-                        onMenuAction()
-                    },
-                )
-            }
-        }
-    }
 }
 
 /** Adds the end of the computer's ID when two computers in the same list share a name. */
@@ -1450,6 +1484,16 @@ private fun Footer(
             }
         }
     }
+}
+
+private enum class SendPressPhase {
+    Idle,
+    /** Finger down, still short enough that releasing sends. */
+    Pressing,
+    /** Past the safety threshold: the hold ring runs and releasing cancels. */
+    Armed,
+    /** The menu opened or the finger left the button; releasing does nothing. */
+    Finished,
 }
 
 @Composable
@@ -1996,15 +2040,6 @@ private fun sendButtonText(sendState: AndroidSendState, text: String, sendsRetur
 
 private fun sendModeTitle(sendsReturnAfterPaste: Boolean): String =
     if (sendsReturnAfterPaste) "发送+回车" else "发送"
-
-private fun MacService.matchesReceiver(other: MacService): Boolean {
-    val macID = macID?.takeIf { it.isNotBlank() }
-    val otherMacID = other.macID?.takeIf { it.isNotBlank() }
-    return when {
-        macID != null && otherMacID != null -> macID == otherMacID
-        else -> host == other.host && port == other.port
-    }
-}
 
 private fun AndroidRecordKind.localizedText(): String =
     when (this) {
