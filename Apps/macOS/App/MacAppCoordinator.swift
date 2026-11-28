@@ -34,6 +34,9 @@ final class MacAppCoordinator: NSObject, ObservableObject {
         }
         observeWorkspaceWake()
         observePairingRequests()
+        #if DEBUG
+        DebugScreenCapture.install(coordinator: self)
+        #endif
     }
 
     /// A phone's pairing request is answered in the main window, so bring it forward even when the

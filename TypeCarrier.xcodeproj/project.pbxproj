@@ -97,6 +97,7 @@
 		F82692FE30684D1DF44A6DA3 /* ReceivedRecordsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = EA94B0C8DAB39D042E7B018B /* ReceivedRecordsView.swift */; };
 		FADA3277B99C5CFD1B1601A4 /* PairingRequestView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 91F7A94A2DC5432A99C8C465 /* PairingRequestView.swift */; };
 		FCDC0E72CAE29F546607F35D /* DeliveryConfirmationWait.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3BC6EF1AF971AB8BCCB8CA2 /* DeliveryConfirmationWait.swift */; };
+		FD6A1CDE910981B7A5231429 /* DebugScreenCapture.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC3538733650333F5E1CB35F /* DebugScreenCapture.swift */; };
 		FF76776DA3BDF0C9704968FE /* CarrierCopy.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB1EA119B629CE371AFBF8D0 /* CarrierCopy.swift */; };
 /* End PBXBuildFile section */
 
@@ -253,6 +254,7 @@
 		FA79C58E61BC27F240D3BFB0 /* ConnectionStateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionStateTests.swift; sourceTree = "<group>"; };
 		FA9F01E2F00CFBE15F84DE20 /* MacCarrierStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacCarrierStore.swift; sourceTree = "<group>"; };
 		FB71CFC1F0FADD872A0E27D3 /* TextEditHistory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TextEditHistory.swift; sourceTree = "<group>"; };
+		FC3538733650333F5E1CB35F /* DebugScreenCapture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DebugScreenCapture.swift; sourceTree = "<group>"; };
 		FDE8D5DEA02B7F430828897E /* PasteFailureGuidance.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PasteFailureGuidance.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -444,6 +446,7 @@
 		9160EC6A8EA55D6234807B68 /* App */ = {
 			isa = PBXGroup;
 			children = (
+				FC3538733650333F5E1CB35F /* DebugScreenCapture.swift */,
 				F35D37032B3321166FB06C04 /* MacAppCoordinator.swift */,
 				F6EB5A9914747F0C973A1B33 /* MacManagementPage.swift */,
 				8D577C2F209CDDE388582D21 /* TypeCarrierMacApp.swift */,
@@ -713,6 +716,7 @@
 				6DD72345DA9040F2987EA282 /* AccessibilityPermissionChecker.swift in Sources */,
 				AF2DF42974DD4EFCCF71FCE3 /* CarrierV2PairingSection.swift in Sources */,
 				2633E72B03F5CA78407D3DC4 /* CarrierV2Receiver.swift in Sources */,
+				FD6A1CDE910981B7A5231429 /* DebugScreenCapture.swift in Sources */,
 				66F88CF541052FA030DEF6EE /* FunctionTestPage.swift in Sources */,
 				26D56C6B7135EE7DD6EAD029 /* GlobalHotKeyMonitor.swift in Sources */,
 				33187B483D7C9D3D0EFDF6C8 /* MacAppCoordinator.swift in Sources */,

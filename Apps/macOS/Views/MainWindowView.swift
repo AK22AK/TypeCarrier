@@ -45,6 +45,12 @@ struct MainWindowView: View {
                 .frame(width: 360)
         }
         .onChange(of: store.records) { _, _ in ensureSelectedRecord() }
+        #if DEBUG
+        // Screenshots of the paste-failed sample open it in the detail pane.
+        .onChange(of: store.debugScenario) { _, scenario in
+            if scenario == .pasteFailedRecord { selectedRecordID = store.receivedHistory.first?.id }
+        }
+        #endif
         .onChange(of: editor.recordID) { _, _ in
             coordinator.updateEditingCloseGuard()
             ensureSelectedRecord()
