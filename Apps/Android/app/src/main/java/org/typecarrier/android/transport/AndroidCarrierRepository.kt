@@ -54,7 +54,10 @@ interface AndroidCarrierRepository : Closeable {
     var manualPort: String
     var senderDisplayName: String
     var launchesIntoInputMode: Boolean
-    var enablesSendReturnGesture: Boolean
+    /** Whether the send bar shows the one-tap Return switch beside the send button. */
+    var showsReturnSwitch: Boolean
+    /** Sticky send mode: when on, the Mac presses Return after pasting. */
+    var sendsReturnAfterPaste: Boolean
     /** Paired computers the person disconnected ([disconnectKey]); not connected again until they ask. */
     var disconnectedMacIDs: Set<String>
 
@@ -154,22 +157,28 @@ class AndroidCarrierRepositoryImpl(
             prefs.edit().putString("sender_display_name", value.trim()).apply()
         }
 
-    override var launchesIntoInputMode: Boolean
-        get() = prefs.getBoolean("launches_into_input_mode", true)
-        set(value) {
-            prefs.edit().putBoolean("launches_into_input_mode", value).apply()
-        }
-
     override var disconnectedMacIDs: Set<String>
         get() = prefs.getStringSet("disconnected_mac_ids", emptySet()).orEmpty().toSet()
         set(value) {
             prefs.edit().putStringSet("disconnected_mac_ids", value).apply()
         }
 
-    override var enablesSendReturnGesture: Boolean
-        get() = prefs.getBoolean("enables_send_return_gesture", false)
+    override var launchesIntoInputMode: Boolean
+        get() = prefs.getBoolean("launches_into_input_mode", true)
         set(value) {
-            prefs.edit().putBoolean("enables_send_return_gesture", value).apply()
+            prefs.edit().putBoolean("launches_into_input_mode", value).apply()
+        }
+
+    override var showsReturnSwitch: Boolean
+        get() = prefs.getBoolean("shows_return_switch", false)
+        set(value) {
+            prefs.edit().putBoolean("shows_return_switch", value).apply()
+        }
+
+    override var sendsReturnAfterPaste: Boolean
+        get() = prefs.getBoolean("sends_return_after_paste", false)
+        set(value) {
+            prefs.edit().putBoolean("sends_return_after_paste", value).apply()
         }
 
     private val deviceID: String

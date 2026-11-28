@@ -11,6 +11,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -68,7 +69,6 @@ class AndroidComposerViewModelTest {
         viewModel.selectMac(repository.mac)
         viewModel.connect().join()
 
-        viewModel.updateEnablesSendReturnGesture(true)
         viewModel.updateSendsReturnAfterPaste(true)
         viewModel.updateText("hello")
         viewModel.send().join()
@@ -77,15 +77,60 @@ class AndroidComposerViewModelTest {
     }
 
     @Test
-    fun disablingSendReturnModeResetsSelectedSendBehavior() {
-        val viewModel = makeViewModel()
+    fun returnToggleIsStickyAndPersisted() {
+        val repository = FakeAndroidCarrierRepository()
+        val viewModel = makeViewModel(repository = repository)
 
-        viewModel.updateEnablesSendReturnGesture(true)
         viewModel.updateSendsReturnAfterPaste(true)
-        viewModel.updateEnablesSendReturnGesture(false)
 
-        assertFalse(viewModel.uiState.value.enablesSendReturnGesture)
-        assertFalse(viewModel.uiState.value.sendsReturnAfterPaste)
+        assertTrue(viewModel.uiState.value.sendsReturnAfterPaste)
+        assertTrue(repository.sendsReturnAfterPaste)
+    }
+
+    @Test
+    fun returnToggleIsRestoredOnLaunch() {
+        val repository = FakeAndroidCarrierRepository().apply { sendsReturnAfterPaste = true }
+
+        assertTrue(makeViewModel(repository = repository).uiState.value.sendsReturnAfterPaste)
+    }
+
+    @Test
+    fun sendModeDoesNotDependOnTheReturnSwitchBeingShown() = runBlocking {
+        val repository = FakeAndroidCarrierRepository()
+        val viewModel = makeViewModel(repository = repository)
+        viewModel.selectMac(repository.mac)
+        viewModel.connect().join()
+
+        viewModel.updateSendsReturnAfterPaste(true)
+        viewModel.updateShowsReturnSwitch(false)
+        viewModel.updateText("hello")
+        viewModel.send().join()
+
+        assertEquals(CarrierPostPasteAction.PressReturn, repository.lastPostPasteAction)
+    }
+
+    @Test
+    fun plainSendModeSendsNoReturn() = runBlocking {
+        val repository = FakeAndroidCarrierRepository()
+        val viewModel = makeViewModel(repository = repository)
+        viewModel.selectMac(repository.mac)
+        viewModel.connect().join()
+
+        viewModel.updateText("hello")
+        viewModel.send().join()
+
+        assertNull(repository.lastPostPasteAction)
+    }
+
+    @Test
+    fun returnSwitchVisibilityIsPersisted() {
+        val repository = FakeAndroidCarrierRepository()
+        val viewModel = makeViewModel(repository = repository)
+
+        viewModel.updateShowsReturnSwitch(true)
+
+        assertTrue(viewModel.uiState.value.showsReturnSwitch)
+        assertTrue(repository.showsReturnSwitch)
     }
 
     @Test
@@ -1070,7 +1115,8 @@ private class FakeAndroidCarrierRepository(
     override var manualPort: String = "17641"
     override var senderDisplayName: String = ""
     override var launchesIntoInputMode: Boolean = true
-    override var enablesSendReturnGesture: Boolean = false
+    override var showsReturnSwitch: Boolean = false
+    override var sendsReturnAfterPaste: Boolean = false
     override var disconnectedMacIDs: Set<String> = emptySet()
     var hasTrustToken = false
     var trustedServices: List<MacService>? = null
