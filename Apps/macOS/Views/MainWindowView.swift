@@ -94,13 +94,9 @@ struct MainWindowView: View {
             Text(page.title).font(.system(size: 13, weight: .regular))
             Spacer(minLength: 0)
             if page == .connections, store.receiverStatusSummary.overallHealth != .ok {
-                Image(systemName: "exclamationmark.circle.fill")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.orange)
+                StatusMark(ReceiverManagementPresentation(summary: store.receiverStatusSummary, accessibilityTrusted: true).level, size: 12)
             } else if page == .diagnostics, !store.accessibilityTrusted {
-                Image(systemName: "exclamationmark.circle.fill")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.orange)
+                StatusMark(.warning, size: 12)
             }
         }
         .padding(.vertical, 3)
