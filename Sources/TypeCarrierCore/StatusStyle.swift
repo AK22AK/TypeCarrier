@@ -63,6 +63,29 @@ public extension SelfCheckSeverity {
     }
 }
 
+public extension CarrierRecord.Status {
+    /// How a sent record's status reads on the phones (Android mirrors this). Queued and sent last
+    /// only seconds, so both read "发送中"; a paste result never comes back to the phone, so every
+    /// delivered record reads "已送达".
+    var senderLabel: String {
+        switch self {
+        case .draft: "草稿"
+        case .queued, .sent: CarrierCopy.Sender.recordSending
+        case .failed: CarrierCopy.Sender.recordFailed
+        case .received, .pastePosted, .pasteUnverified, .pasteFailed: CarrierCopy.Sender.deliveryReceived
+        }
+    }
+
+    /// The tag a sent record shows in a list, or nil when it needs none (delivered, draft).
+    var senderTagLevel: StatusLevel? {
+        switch self {
+        case .queued, .sent: .inProgress
+        case .failed: .warning
+        case .draft, .received, .pastePosted, .pasteUnverified, .pasteFailed: nil
+        }
+    }
+}
+
 /// The explanation under a status that already shows its mark: one line, at most two, left
 /// aligned, in the level's color on a lightly tinted glass. No icon and no button: the status
 /// above carries the mark and the action.
@@ -94,6 +117,29 @@ public struct StatusNote: View {
             .padding(.vertical, 10)
             .frame(maxWidth: .infinity, alignment: .leading)
             .modifier(Surface(color: level.color, cornerRadius: cornerRadius))
+    }
+}
+
+/// A short status label on the trailing side of a list row: a small capsule in the level's color
+/// on a light tint of it. Rows that need no status (a delivered record) show none.
+public struct StatusTag: View {
+    let text: String
+    let level: StatusLevel
+
+    public init(_ text: String, level: StatusLevel) {
+        self.text = text
+        self.level = level
+    }
+
+    public var body: some View {
+        Text(text)
+            .font(.caption2.weight(.medium))
+            .foregroundStyle(level.color)
+            .lineLimit(1)
+            .fixedSize()
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(level.color.opacity(0.12), in: Capsule())
     }
 }
 

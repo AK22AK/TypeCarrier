@@ -14,7 +14,15 @@ struct MacPairingView: View {
 
     var body: some View {
         List {
-            if let pairing = client.pairing {
+            if case .failed(let message) = client.pairing {
+                // A failed pairing reads like the composer's warning note, with no button: it
+                // clears when the person pairs again or leaves the page.
+                Section {
+                    StatusNote(message, level: .warning)
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.clear)
+                }
+            } else if let pairing = client.pairing {
                 Section {
                     pairingStatus(pairing)
                 }
@@ -196,15 +204,8 @@ struct MacPairingView: View {
                 Button("取消") { client.cancelPairing() }.buttonStyle(.borderless)
             }
             .padding(.vertical, 6)
-        case .failed(let message):
-            // A failed pairing can be tried again: a warning line, no icon. "好" is the only way to
-            // clear it while the page stays open.
-            HStack(alignment: .top, spacing: 10) {
-                Text(message)
-                    .foregroundStyle(StatusLevel.warning.color)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                Button("好") { client.dismissPairingResult() }.buttonStyle(.borderless)
-            }
+        case .failed:
+            EmptyView()
         }
     }
 

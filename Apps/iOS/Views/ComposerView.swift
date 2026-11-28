@@ -1841,20 +1841,20 @@ private struct CarrierRecordRow: View {
         }
     }
 
+    /// The time, and on the trailing side a status tag unless the record was delivered.
     private var historyMetadataRow: some View {
         HStack(spacing: 7) {
-            if !record.status.isCompactSuccess {
-                Text(record.status.localizedDisplayText)
-                    .foregroundStyle(record.status.tint)
-            }
-
             Text(updatedTimestampText)
+                .font(.caption)
                 .monospacedDigit()
+                .foregroundStyle(.secondary)
 
             Spacer(minLength: 0)
+
+            if let level = record.status.senderTagLevel {
+                StatusTag(record.status.senderLabel, level: level)
+            }
         }
-        .font(.caption)
-        .foregroundStyle(.secondary)
     }
 
     private var updatedTimestampText: String {
@@ -1884,7 +1884,7 @@ private struct CarrierRecordDetailView: View {
 
             Section("状态") {
                 LabeledContent("类型", value: record.kind.localizedDisplayText)
-                LabeledContent("状态", value: record.status.localizedDisplayText)
+                LabeledContent("状态", value: record.status.senderLabel)
                 LabeledContent("更新时间", value: record.updatedAt.formatted(date: .abbreviated, time: .shortened))
                 if let detail = record.detail {
                     Text(detail.localizedDiagnosticMessageText)
@@ -2096,49 +2096,6 @@ private extension CarrierRecord.Kind {
             "已发送"
         case .incoming:
             "已接收"
-        }
-    }
-}
-
-private extension CarrierRecord.Status {
-    /// Delivered: the list leaves the status out and shows only the time (same on Android).
-    var isCompactSuccess: Bool {
-        switch self {
-        case .received, .pastePosted, .pasteUnverified, .pasteFailed:
-            true
-        default:
-            false
-        }
-    }
-
-    var localizedDisplayText: String {
-        switch self {
-        case .draft:
-            "草稿"
-        case .queued:
-            "排队中"
-        case .sent:
-            "已发送"
-        case .received:
-            "已接收"
-        case .pastePosted, .pasteUnverified, .pasteFailed:
-            "已接收"
-        case .failed:
-            "失败"
-        }
-    }
-
-    /// A failed send can be sent again, so it is a warning, not an error.
-    var tint: Color {
-        switch self {
-        case .failed:
-            StatusLevel.warning.color
-        case .received, .pastePosted, .pasteUnverified, .pasteFailed:
-            StatusLevel.ok.color
-        case .queued, .sent:
-            StatusLevel.inProgress.color
-        case .draft:
-            StatusLevel.info.color
         }
     }
 }

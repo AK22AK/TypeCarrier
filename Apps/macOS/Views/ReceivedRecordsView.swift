@@ -150,13 +150,18 @@ private struct ReceivedRecordRow: View {
                 .font(.system(size: 13))
                 .lineLimit(2)
 
-            // Same rule as the phones' history: a delivered record shows only its time; one that
-            // arrived but could not be pasted says so first, in the warning color, on the same line.
-            (record.status == .pasteFailed
-                ? Text("粘贴失败  ").foregroundStyle(StatusLevel.warning.color) + Text(recordMetadataText).foregroundStyle(.secondary)
-                : Text(recordMetadataText).foregroundStyle(.secondary))
-                .font(.caption)
-                .monospacedDigit()
+            // Same rule as the phones' history: the time, and a status tag on the trailing side
+            // only when something went wrong (here: the paste failed).
+            HStack(alignment: .firstTextBaseline, spacing: 7) {
+                Text(recordMetadataText)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                Spacer(minLength: 0)
+                if record.status == .pasteFailed {
+                    StatusTag(CarrierCopy.Receiver.recordPasteFailed, level: .warning)
+                }
+            }
         }
         .padding(.vertical, 6)
         .padding(.horizontal, 4)
