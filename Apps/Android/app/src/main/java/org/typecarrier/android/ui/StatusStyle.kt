@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cancel
@@ -89,5 +90,22 @@ fun StatusNote(text: String, level: StatusLevel = StatusLevel.Warning, modifier:
             .fillMaxWidth()
             .background(level.color.copy(alpha = 0.12f), RoundedCornerShape(16.dp))
             .padding(horizontal = 14.dp, vertical = 10.dp),
+    )
+}
+
+/**
+ * A short status label on the trailing side of a list row: a small capsule in the level's color
+ * on a light tint of it, the same as StatusTag on iOS and macOS.
+ */
+@Composable
+fun StatusTag(text: String, level: StatusLevel, modifier: Modifier = Modifier) {
+    Text(
+        text,
+        style = MaterialTheme.typography.labelSmall,
+        color = level.color,
+        maxLines = 1,
+        modifier = modifier
+            .background(level.color.copy(alpha = 0.12f), CircleShape)
+            .padding(horizontal = 7.dp, vertical = 2.dp),
     )
 }

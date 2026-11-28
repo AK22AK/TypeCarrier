@@ -142,6 +142,18 @@ object CarrierCopy {
          * Key: sender.delivery.received
          */
         const val deliveryReceived: String = "已送达"
+
+        /**
+         * 记录列表和详情里的状态标签：已保存正在发出，或已发出还在等回执。两者都只持续几秒，合成一个。
+         * Key: sender.record.sending
+         */
+        const val recordSending: String = "发送中"
+
+        /**
+         * 记录列表和详情里的状态标签：发送失败，或等不到回执（可能已送达，也可能没有）。可以再次发送。
+         * Key: sender.record.failed
+         */
+        const val recordFailed: String = "未送达"
     }
 
     object Receiver {
@@ -168,5 +180,11 @@ object CarrierCopy {
          * Key: receiver.paste.failed
          */
         const val pasteFailed: String = "自动粘贴失败，请手动粘贴。"
+
+        /**
+         * 接收列表里的状态标签：文本已收到，但自动粘贴失败。粘贴结果只在接收端可见，不回传给手机。
+         * Key: receiver.record.pasteFailed
+         */
+        const val recordPasteFailed: String = "粘贴失败"
     }
 }

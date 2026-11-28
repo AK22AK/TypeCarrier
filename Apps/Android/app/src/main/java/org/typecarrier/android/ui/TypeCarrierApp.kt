@@ -1116,6 +1116,12 @@ private fun PairingStatus(state: AndroidComposerUiState) {
     val failure = state.connectionFailureMessage
     if (prompt == null && connectingName == null && failure == null) return
 
+    // A failed pairing reads like the home screen's warning note, with no button (same as iOS).
+    if (prompt == null && connectingName == null && failure != null) {
+        StatusNote(failure, StatusLevel.Warning)
+        return
+    }
+
     DeviceGroup {
         when {
             prompt != null -> Column(
@@ -1143,12 +1149,6 @@ private fun PairingStatus(state: AndroidComposerUiState) {
                 CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                 Text("正在连接 $connectingName…")
             }
-            // A failed pairing can be tried again: a warning line, no icon (same as iOS).
-            failure != null -> Text(
-                failure,
-                color = StatusLevel.Warning.color,
-                modifier = Modifier.padding(16.dp),
-            )
         }
     }
 }
@@ -1835,13 +1835,12 @@ private fun RecordRow(record: AndroidCarrierRecord, onOpen: () -> Unit, onDelete
                 Text(record.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
             },
             supportingContent = {
-                // Same as iOS: a delivered record shows only its time; others lead with their
-                // status in its level's color.
-                Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                // Same as iOS: the time, and a status tag on the trailing side unless delivered.
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(record.updatedAt.toDisplayTime(), modifier = Modifier.weight(1f))
                     record.status.listLevel?.let { level ->
-                        Text(record.status.localizedText(), color = level.color)
+                        StatusTag(record.status.localizedText(), level)
                     }
-                    Text(record.updatedAt.toDisplayTime())
                 }
             },
             trailingContent = {
@@ -2256,7 +2255,7 @@ private fun AndroidRecordKind.localizedText(): String =
         AndroidRecordKind.Incoming -> "已接收"
     }
 
-/** The list's status color, or null for a delivered record, which shows only its time. */
+/** The list's status tag level, or null when the record needs no tag (delivered, draft). */
 private val AndroidRecordStatus.listLevel: StatusLevel?
     get() = when (this) {
         AndroidRecordStatus.Received,
@@ -2266,20 +2265,20 @@ private val AndroidRecordStatus.listLevel: StatusLevel?
         -> null
         AndroidRecordStatus.Failed -> StatusLevel.Warning
         AndroidRecordStatus.Queued, AndroidRecordStatus.Sent -> StatusLevel.InProgress
-        AndroidRecordStatus.Draft -> StatusLevel.Info
+        AndroidRecordStatus.Draft -> null
     }
 
+/** Same labels as iOS: queued and sent both read "发送中"; a paste result never reaches the phone. */
 private fun AndroidRecordStatus.localizedText(): String =
     when (this) {
         AndroidRecordStatus.Draft -> "草稿"
-        AndroidRecordStatus.Queued -> "排队中"
-        AndroidRecordStatus.Sent -> "已发送"
+        AndroidRecordStatus.Queued, AndroidRecordStatus.Sent -> CarrierCopy.Sender.recordSending
         AndroidRecordStatus.Received,
         AndroidRecordStatus.PastePosted,
         AndroidRecordStatus.PasteUnverified,
         AndroidRecordStatus.PasteFailed,
-        -> "已接收"
-        AndroidRecordStatus.Failed -> "失败"
+        -> CarrierCopy.Sender.deliveryReceived
+        AndroidRecordStatus.Failed -> CarrierCopy.Sender.recordFailed
     }
 
 private fun String.toDisplayTime(): String = replace("T", " ").removeSuffix("Z").take(16)
