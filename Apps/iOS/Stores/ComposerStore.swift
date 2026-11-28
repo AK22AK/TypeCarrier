@@ -96,7 +96,7 @@ final class ComposerStore: ObservableObject {
 
     init(
         backgroundDisconnectGraceSeconds: TimeInterval = 12,
-        deliveryConfirmationTimeout: Duration = .seconds(5),
+        deliveryConfirmationTimeout: Duration = CarrierTiming.deliveryReceiptTimeout,
         userDefaults: UserDefaults = .standard,
         systemDeviceName: String = UIDevice.current.name
     ) {

@@ -1,5 +1,6 @@
 package org.typecarrier.android.viewmodel
 
+import org.typecarrier.android.config.CarrierTiming
 import java.io.File
 import java.time.Instant
 import java.util.UUID
@@ -126,7 +127,7 @@ class AndroidComposerViewModel(
 ) {
     companion object {
         private const val maximumDraftCount = 99
-        const val SEARCH_TIMEOUT_MILLIS = 15_000L
+        const val SEARCH_TIMEOUT_MILLIS = CarrierTiming.SEARCH_TIMEOUT_MILLIS
         /** The pause before the last attempt at the freshly resolved address. */
         const val RECONNECT_BACKOFF_MILLIS = 2_000L
         /** Wait before connecting again a non-target computer whose connection dropped. */
@@ -136,14 +137,14 @@ class AndroidComposerViewModel(
          * A stale port is refused at once; a short timeout keeps a gone host from stalling the
          * re-resolve that follows (the iPhone does the same with its cached address).
          */
-        const val CACHED_ADDRESS_CONNECT_TIMEOUT_MILLIS = 1_500
+        const val CACHED_ADDRESS_CONNECT_TIMEOUT_MILLIS = CarrierTiming.CACHED_ADDRESS_CONNECT_TIMEOUT_MILLIS.toInt()
         private const val CONNECT_ATTEMPTS = 3
         /**
          * A reconnect the person did not ask for (the receiver dropped, the connection went stale
          * in the background, a send found it closed) keeps showing "connected" this long; only a
          * slower one shows "reconnecting", and only a failed one shows "disconnected".
          */
-        const val SILENT_RECONNECT_GRACE_MILLIS = 1_500L
+        const val SILENT_RECONNECT_GRACE_MILLIS = CarrierTiming.SILENT_RECONNECT_GRACE_MILLIS
         /**
          * A live connection hears from the receiver at least every ~10 s (the core pings after 10 s
          * of silence and closes after 25 s). Silence longer than this means the app was frozen in

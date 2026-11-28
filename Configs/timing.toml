@@ -1,0 +1,38 @@
+# TypeCarrier 连接时机的唯一来源：超时、宽限、搜索时长。
+#
+# 每项一个表：[名称]
+#   note  何时计时、到点后发生什么（写给开发者）
+#   ms    毫秒数
+#
+# 修改后运行 script/generate_timing.py，重新生成：
+#   Sources/TypeCarrierCore/Generated/CarrierTiming.swift（iOS、Mac 共用）
+#   Apps/Android/app/src/main/java/org/typecarrier/android/config/CarrierTiming.kt
+# 同一件事在各端用同一个值；平台确有差异时不要在这里写两个值，而是在调用处写明原因。
+
+[searchTimeout]
+note = "手机查找接收端的时长。期间没有连上任何设备就停止查找，显示“未找到设备”和重试。从后台回到前台、连接失败后重新查找也按这个时长。"
+ms = 15000
+
+[connectTimeout]
+note = "建立 TCP 连接的超时（新解析出的地址）。"
+ms = 5000
+
+[cachedAddressConnectTimeout]
+note = "先用上次的地址连已配对接收端时的 TCP 超时。端口过期会立刻被拒，主机不在时短超时让随后的重新查找不被拖住。"
+ms = 1500
+
+[handshakeTimeout]
+note = "TCP 连上后，完成加密握手（已配对设备的重连）的超时。"
+ms = 8000
+
+[pairingDecisionTimeout]
+note = "配对码显示后，等用户在接收端核对并点“允许”的时长。接收端到点作废请求；手机端在握手超时之外再等这么久。"
+ms = 60000
+
+[deliveryReceiptTimeout]
+note = "文本发出后等接收端回执的时长。到点显示“未收到接收端确认”，不自动重发。"
+ms = 10000
+
+[silentReconnectGrace]
+note = "已连接的接收端意外断开后，界面仍显示已连接的时长；超过才显示“正在重新连接”。"
+ms = 1500

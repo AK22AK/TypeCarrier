@@ -18,6 +18,7 @@
 - 连接过程：双方先各发一个明文 `Hello`（`proto` / `minProto` / 模式 / 平台 / 能力，取双方都支持的最高版本，当前只有 2）；再做 Noise 握手，配对用 `Noise_XX_25519_ChaChaPoly_SHA256`，已配对设备重连用 `Noise_IK_25519_ChaChaPoly_SHA256`。两个 `Hello` 都绑定进 Noise prologue，被篡改时握手失败。设备 ID 与名称在握手负载内加密传输。
 - 握手后为加密的 JSON 消息，按 `type` 区分：`envelope`（应用层 payload 与回执，结构由应用定义）、`ping` / `pong`、`pairingConfirmed` / `pairingRejected`、`close`（附关闭原因，如 `notPaired`、`pairingRejected`、`replaced`、`heartbeatTimeout`）。
 - 心跳：每 10 秒发一次 `ping`，对方 25 秒无任何数据即判定断开。
+- 连接时机（查找时长、TCP 与握手超时、配对等待、回执等待、静默重连宽限）只在 `Configs/timing.toml` 定义，由 `script/generate_timing.py` 生成 Swift（`CarrierTiming`）和 Kotlin（`CarrierTiming`）常量，三端共用同一组值：查找 15 秒，TCP 连接 5 秒（上次地址 1.5 秒），握手 8 秒，配对码显示后等待确认 60 秒，回执 10 秒，静默重连 1.5 秒。
 
 ### 配对与信任
 

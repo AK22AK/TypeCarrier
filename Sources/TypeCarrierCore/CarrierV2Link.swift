@@ -15,9 +15,9 @@ public final class CarrierV2Link {
         case closed(reason: CarrierV2CloseReason?, networkError: String?)
     }
 
-    public static let handshakeTimeout: Duration = .seconds(5)
+    public static let handshakeTimeout: Duration = CarrierTiming.handshakeTimeout
     /// How long the person has to compare codes and confirm on the receiver.
-    public static let pairingDecisionTimeout: Duration = .seconds(60)
+    public static let pairingDecisionTimeout: Duration = CarrierTiming.pairingDecisionTimeout
     private static let tickInterval: Duration = .seconds(2)
 
     public let connection: NWConnection
@@ -44,7 +44,8 @@ public final class CarrierV2Link {
             Task { @MainActor in self?.handle(state) }
         }
         connection.start(queue: .main)
-        armDeadline(Self.handshakeTimeout + .seconds(3))
+        // Until the TCP connection is ready; the handshake gets its own deadline after that.
+        armDeadline(CarrierTiming.connectTimeout)
     }
 
     public func send(_ envelope: CarrierEnvelope) throws {
