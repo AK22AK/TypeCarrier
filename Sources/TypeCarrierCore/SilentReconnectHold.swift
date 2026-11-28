@@ -9,9 +9,8 @@ import Foundation
 /// the connection, since that drop is intended.
 @MainActor
 public final class SilentReconnectHold: ObservableObject {
-    /// How long a dropped receiver keeps looking connected. Same value as Android's
-    /// `SILENT_RECONNECT_GRACE_MILLIS`.
-    public nonisolated static let defaultGrace: Duration = .milliseconds(1_500)
+    /// How long a dropped receiver keeps looking connected (Configs/timing.toml).
+    public nonisolated static let defaultGrace: Duration = CarrierTiming.silentReconnectGrace
 
     /// Dropped receivers still inside the grace: shown as connected.
     @Published public private(set) var heldPeers: [CarrierPeer] = []

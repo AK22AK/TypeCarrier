@@ -1,5 +1,6 @@
 package org.typecarrier.android.transport
 
+import org.typecarrier.android.config.CarrierTiming
 import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.Socket
@@ -217,11 +218,11 @@ class AndroidV2CarrierClient(
     }
 
     companion object {
-        const val CONNECT_TIMEOUT_MS = 5_000
-        const val HANDSHAKE_TIMEOUT_MS = 8_000L
-        /** How long the person has to compare codes and confirm on the Mac. */
-        const val PAIRING_TIMEOUT_MS = 70_000L
-        const val RECEIPT_TIMEOUT_MS = 10_000L
+        const val CONNECT_TIMEOUT_MS = CarrierTiming.CONNECT_TIMEOUT_MILLIS.toInt()
+        const val HANDSHAKE_TIMEOUT_MS = CarrierTiming.HANDSHAKE_TIMEOUT_MILLIS
+        /** The handshake, then the time the person has to compare codes and confirm on the Mac. */
+        const val PAIRING_TIMEOUT_MS = CarrierTiming.HANDSHAKE_TIMEOUT_MILLIS + CarrierTiming.PAIRING_DECISION_TIMEOUT_MILLIS
+        const val RECEIPT_TIMEOUT_MS = CarrierTiming.DELIVERY_RECEIPT_TIMEOUT_MILLIS
         const val TICK_INTERVAL_MS = 2_000L
         private const val READ_BUFFER_SIZE = 64 * 1024
 

@@ -43,7 +43,7 @@ final class DeliveryConfirmationWaitTests: XCTestCase {
         var timeoutCount = 0
         wait.begin(payloadID: id) { timeoutCount += 1 }
         await drainTasks()
-        XCTAssertEqual(sleep.durations, [.seconds(5)])
+        XCTAssertEqual(sleep.durations, [CarrierTiming.deliveryReceiptTimeout])
         guard sleep.continuations.count == 1 else {
             return XCTFail("Wait did not start")
         }

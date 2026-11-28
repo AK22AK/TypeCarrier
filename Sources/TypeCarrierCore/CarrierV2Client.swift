@@ -29,9 +29,9 @@ public final class CarrierV2Client: ObservableObject {
     public static let serviceType = "_typecarrier-v2._tcp"
     public static let deviceIDTXTKey = "id"
     /// A cached address that does not answer this fast is probably stale; fall back to Bonjour.
-    static let cachedEndpointTimeout: Duration = .milliseconds(1_200)
+    static let cachedEndpointTimeout: Duration = CarrierTiming.cachedAddressConnectTimeout
     static let retryDelays: [Duration] = [.milliseconds(300), .seconds(1), .seconds(2), .seconds(4)]
-    public nonisolated static let defaultSearchTimeout: Duration = .seconds(15)
+    public nonisolated static let defaultSearchTimeout: Duration = CarrierTiming.searchTimeout
     public nonisolated static let searchTimedOutMessage = CarrierCopy.Sender.searchTimedOutTitle
     private static let endpointCacheKey = "CarrierV2LastEndpoints"
     private static let disconnectedKey = "CarrierV2DisconnectedReceivers"
