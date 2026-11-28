@@ -59,7 +59,12 @@ final class ComposerStore: ObservableObject {
             textHistory.recordChange(from: oldValue, to: text)
         }
     }
-    @Published private(set) var sendState: SendState = .idle
+    @Published private(set) var sendState: SendState = .idle {
+        didSet { sendFailureMessage = nil }
+    }
+    /// Why the last send did not go through, shown under the header like Android does. Only send
+    /// failures with user-facing copy; storage errors stay out of the composer.
+    @Published private(set) var sendFailureMessage: String?
     @Published private(set) var records: [CarrierRecord] = []
     @Published private(set) var editorResetGeneration = 0
     @Published private(set) var draftLimitErrorMessage: String?
@@ -618,14 +623,14 @@ final class ComposerStore: ObservableObject {
         }
 
         guard CarrierPayload.isWithinLengthLimit(text) else {
-            sendState = .failed(CarrierCopy.Sender.sendTooLong)
+            failSend(CarrierCopy.Sender.sendTooLong)
             return
         }
 
         guard sendState != .sending else { return }
         reconcileTargets()
         guard let target = selectedTarget else {
-            sendState = .failed(CarrierCopy.Sender.sendNoConnection)
+            failSend(CarrierCopy.Sender.sendNoConnection)
             return
         }
         let textToSend = text
@@ -683,7 +688,7 @@ final class ComposerStore: ObservableObject {
                 status: .failed,
                 detail: message
             )
-            sendState = .failed(message)
+            failSend(message)
             reconcileTargets()
         }
     }
@@ -691,6 +696,11 @@ final class ComposerStore: ObservableObject {
     func send(record: CarrierRecord) {
         replaceEditorText(record.text, resetsHistory: true)
         send()
+    }
+
+    private func failSend(_ message: String) {
+        sendState = .failed(message)
+        sendFailureMessage = message
     }
 
     func saveDraft(preservesActiveInputSession: Bool = false) {
@@ -900,7 +910,7 @@ final class ComposerStore: ObservableObject {
         }
         pendingRecordID = nil
         pendingSendPreservesActiveInputSession = false
-        sendState = .failed(detail)
+        failSend(detail)
         reconcileTargets()
     }
 

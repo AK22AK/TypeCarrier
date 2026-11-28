@@ -197,10 +197,12 @@ struct MacPairingView: View {
             }
             .padding(.vertical, 6)
         case .failed(let message):
+            // A failed pairing can be tried again: a warning line, no icon. "好" is the only way to
+            // clear it while the page stays open.
             HStack(alignment: .top, spacing: 10) {
-                Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.red)
                 Text(message)
-                Spacer()
+                    .foregroundStyle(StatusLevel.warning.color)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 Button("好") { client.dismissPairingResult() }.buttonStyle(.borderless)
             }
         }

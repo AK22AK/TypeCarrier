@@ -649,7 +649,7 @@ private fun TargetRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(spacing),
         ) {
-            ConnectionStatusMark(state.connectionStatus)
+            ConnectionStatusMark(state.connectionStatus, isWarning = showsConnectionWarning(state))
             Text(
                 connectionDisplayText(state),
                 style = textStyle,
@@ -827,40 +827,34 @@ private fun HeaderBadgeActionButton(onClick: () -> Unit, content: @Composable ()
     }
 }
 
+/**
+ * The header's status mark, the same as iOS: blue while searching or connecting, a green check
+ * when connected, an orange warning mark when nothing was found or the connection failed.
+ */
 @Composable
-private fun ConnectionStatusMark(status: AndroidConnectionStatus) {
-    if (status == AndroidConnectionStatus.Connected) {
-        Surface(
-            shape = CircleShape,
-            color = Color(0xFF22C55E),
-            modifier = Modifier.size(18.dp),
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    Icons.Default.Check,
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(12.dp),
-                )
+private fun ConnectionStatusMark(status: AndroidConnectionStatus, isWarning: Boolean = false) {
+    when {
+        status == AndroidConnectionStatus.Connected -> StatusMark(StatusLevel.Ok)
+        isWarning && status == AndroidConnectionStatus.Idle -> StatusMark(StatusLevel.Warning)
+        else -> {
+            val color = when (status) {
+                AndroidConnectionStatus.Connecting, AndroidConnectionStatus.Searching -> StatusLevel.InProgress.color
+                else -> MaterialTheme.colorScheme.onSurfaceVariant
             }
+            Box(
+                modifier = Modifier
+                    .size(9.dp)
+                    .clip(CircleShape)
+                    .background(color),
+            )
         }
-        return
-    }
-
-    val color = when (status) {
-        AndroidConnectionStatus.Connecting -> Color(0xFFD97706)
-        AndroidConnectionStatus.Searching -> Color(0xFF2563EB)
-        AndroidConnectionStatus.Idle -> MaterialTheme.colorScheme.onSurfaceVariant
-        AndroidConnectionStatus.Connected -> Color(0xFF22C55E)
-    }
-    Box(
-        modifier = Modifier
-            .size(9.dp)
-            .clip(CircleShape),
-    ) {
-        Surface(color = color, modifier = Modifier.fillMaxSize()) {}
     }
 }
+
+/** The header shows a failure title ("未找到设备", "连接失败"), so its mark is a warning. */
+private fun showsConnectionWarning(state: AndroidComposerUiState): Boolean =
+    state.connectionStatus == AndroidConnectionStatus.Idle &&
+        (state.searchTimedOut || state.connectionFailureMessage != null)
 
 /** Offers computers seen nearby that this phone has not paired with, while nothing is connected. */
 @Composable
@@ -889,37 +883,13 @@ private fun NearbyUnpairedComputerPrompt(state: AndroidComposerUiState, onOpen: 
     }
 }
 
+/** One short warning line under the header; the header already carries the mark and retry. */
 @Composable
 private fun ConnectionFailureNotice(message: String?) {
     if (message == null) {
         return
     }
-    Card(
-        colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF4F2)),
-        shape = RoundedCornerShape(16.dp),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(9.dp),
-            verticalAlignment = Alignment.Top,
-        ) {
-            Icon(
-                Icons.Default.Info,
-                contentDescription = null,
-                tint = Color(0xFFC2410C),
-                modifier = Modifier.size(20.dp),
-            )
-            Text(
-                message,
-                style = MaterialTheme.typography.bodyMedium,
-                color = Color(0xFF7C2D12),
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
+    StatusNote(message, StatusLevel.Warning)
 }
 
 /**
@@ -1172,14 +1142,12 @@ private fun PairingStatus(state: AndroidComposerUiState) {
                 CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                 Text("正在连接 $connectingName…")
             }
-            failure != null -> Row(
+            // A failed pairing can be tried again: a warning line, no icon (same as iOS).
+            failure != null -> Text(
+                failure,
+                color = StatusLevel.Warning.color,
                 modifier = Modifier.padding(16.dp),
-                verticalAlignment = Alignment.Top,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Icon(Icons.Default.Info, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(20.dp))
-                Text(failure)
-            }
+            )
         }
     }
 }
@@ -1866,9 +1834,14 @@ private fun RecordRow(record: AndroidCarrierRecord, onOpen: () -> Unit, onDelete
                 Text(record.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
             },
             supportingContent = {
-                Text(
-                    "${record.status.localizedText()} · ${record.updatedAt.toDisplayTime()}",
-                )
+                // Same as iOS: a delivered record shows only its time; others lead with their
+                // status in its level's color.
+                Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    record.status.listLevel?.let { level ->
+                        Text(record.status.localizedText(), color = level.color)
+                    }
+                    Text(record.updatedAt.toDisplayTime())
+                }
             },
             trailingContent = {
                 IconButton(onClick = onDelete) {
@@ -2198,21 +2171,7 @@ private fun AndroidSelfCheckFindingRow(finding: AndroidSelfCheckFinding) {
             }
         },
         leadingContent = {
-            Icon(
-                imageVector = when (finding.severity) {
-                    AndroidSelfCheckSeverity.Ok -> Icons.Default.CheckCircle
-                    AndroidSelfCheckSeverity.Warning -> Icons.Default.Info
-                    AndroidSelfCheckSeverity.Blocking -> Icons.Default.Close
-                    AndroidSelfCheckSeverity.Unknown -> Icons.Default.Info
-                },
-                contentDescription = null,
-                tint = when (finding.severity) {
-                    AndroidSelfCheckSeverity.Ok -> Color(0xFF16A34A)
-                    AndroidSelfCheckSeverity.Warning -> Color(0xFFD97706)
-                    AndroidSelfCheckSeverity.Blocking -> Color(0xFFDC2626)
-                    AndroidSelfCheckSeverity.Unknown -> MaterialTheme.colorScheme.onSurfaceVariant
-                },
-            )
+            Icon(finding.severity.icon, contentDescription = null, tint = finding.severity.statusLevel.color)
         },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
     )
@@ -2296,6 +2255,19 @@ private fun AndroidRecordKind.localizedText(): String =
         AndroidRecordKind.Incoming -> "已接收"
     }
 
+/** The list's status color, or null for a delivered record, which shows only its time. */
+private val AndroidRecordStatus.listLevel: StatusLevel?
+    get() = when (this) {
+        AndroidRecordStatus.Received,
+        AndroidRecordStatus.PastePosted,
+        AndroidRecordStatus.PasteUnverified,
+        AndroidRecordStatus.PasteFailed,
+        -> null
+        AndroidRecordStatus.Failed -> StatusLevel.Warning
+        AndroidRecordStatus.Queued, AndroidRecordStatus.Sent -> StatusLevel.InProgress
+        AndroidRecordStatus.Draft -> StatusLevel.Info
+    }
+
 private fun AndroidRecordStatus.localizedText(): String =
     when (this) {
         AndroidRecordStatus.Draft -> "草稿"
@@ -2367,6 +2339,8 @@ private val TypeCarrierColorScheme = lightColorScheme(
     surfaceContainerHighest = Color(0xFFE5E5EA),
     outline = Color(0xFFC7C7CC),
     outlineVariant = Color(0xFFE5E5EA),
+    // Destructive actions and errors use the shared error red, like iOS.
+    error = StatusLevel.Error.color,
 )
 
 @Composable

@@ -143,4 +143,30 @@ object CarrierCopy {
          */
         const val deliveryReceived: String = "已送达"
     }
+
+    object Receiver {
+        /**
+         * 文本已收到，但没有辅助功能权限，无法自动粘贴。显示在接收记录详情里。
+         * Key: receiver.paste.needsAccessibility
+         */
+        const val pasteNeedsAccessibility: String = "自动粘贴需要辅助功能权限，请在系统设置中开启。"
+
+        /**
+         * 已发送 Command-V，但当前焦点不是可验证的文本输入框，或目标 App 没有接受模拟粘贴。
+         * Key: receiver.paste.notAccepted
+         */
+        const val pasteNotAccepted: String = "目标位置不接受自动粘贴，请手动粘贴。"
+
+        /**
+         * 写入系统剪贴板失败，自动粘贴没有进行。
+         * Key: receiver.paste.clipboardFailed
+         */
+        const val pasteClipboardFailed: String = "写入剪贴板失败，请重试。"
+
+        /**
+         * 其他自动粘贴失败。文本已经到达，记录里可以复制。
+         * Key: receiver.paste.failed
+         */
+        const val pasteFailed: String = "自动粘贴失败，请手动粘贴。"
+    }
 }

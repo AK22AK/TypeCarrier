@@ -101,7 +101,7 @@ struct SettingsDiagnosticsPage: View {
         MacManagementPageContent {
             MacManagementHeader(title: diagnosticTitle,
                                 detail: "出现连接或粘贴问题时，可以在这里检查。",
-                                symbol: "stethoscope", tint: presentation.needsAttention ? .orange : .green)
+                                symbol: "stethoscope", tint: presentation.level.color)
                 .padding(.bottom, 4)
             MacManagementGroup {
                 ForEach(Array(selfCheckFindings.enumerated()), id: \.element.id) { index, finding in
@@ -120,7 +120,7 @@ struct SettingsDiagnosticsPage: View {
                     Divider().padding(.horizontal, 16)
                     MacManagementActionRow(title: "导出诊断", symbol: "square.and.arrow.up") { store.exportConnectionDiagnosticsToFinder() }
                 }
-                if let error = store.lastDiagnosticExportErrorMessage { Text(error).font(.system(size: 12)).foregroundStyle(.orange) }
+                if let error = store.lastDiagnosticExportErrorMessage { Text(error).font(.system(size: 12)).foregroundStyle(StatusLevel.error.color) }
                 else if let url = store.lastDiagnosticExportURL {
                     Text("最近导出：\(url.path)").font(.system(size: 12)).foregroundStyle(.secondary).textSelection(.enabled)
                 }
@@ -283,29 +283,6 @@ private extension SelfCheckFinding {
         severity == .warning || severity == .blocking
     }
 
-    var systemImageName: String {
-        switch severity {
-        case .ok:
-            "checkmark.circle.fill"
-        case .warning:
-            "exclamationmark.triangle.fill"
-        case .blocking:
-            "xmark.octagon.fill"
-        case .unknown:
-            "questionmark.circle.fill"
-        }
-    }
-
-    var tint: Color {
-        switch severity {
-        case .ok:
-            .green
-        case .warning:
-            .orange
-        case .blocking:
-            .red
-        case .unknown:
-            .secondary
-        }
-    }
+    var systemImageName: String { severity.symbolName }
+    var tint: Color { severity.statusLevel.color }
 }

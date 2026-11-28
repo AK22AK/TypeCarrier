@@ -117,3 +117,21 @@ text = "已发出，等待确认"
 [sender.delivery.received]
 note = "发送记录：对方回执确认已收到并保存，粘贴由对方处理。只看回执里的状态码，不显示对方附带的说明文字。"
 text = "已送达"
+
+# ---------------------------------------------------------------- 接收端：自动粘贴
+
+[receiver.paste.needsAccessibility]
+note = "文本已收到，但没有辅助功能权限，无法自动粘贴。显示在接收记录详情里。"
+text = "自动粘贴需要辅助功能权限，请在系统设置中开启。"
+
+[receiver.paste.notAccepted]
+note = "已发送 Command-V，但当前焦点不是可验证的文本输入框，或目标 App 没有接受模拟粘贴。"
+text = "目标位置不接受自动粘贴，请手动粘贴。"
+
+[receiver.paste.clipboardFailed]
+note = "写入系统剪贴板失败，自动粘贴没有进行。"
+text = "写入剪贴板失败，请重试。"
+
+[receiver.paste.failed]
+note = "其他自动粘贴失败。文本已经到达，记录里可以复制。"
+text = "自动粘贴失败，请手动粘贴。"

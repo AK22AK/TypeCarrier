@@ -139,10 +139,17 @@ private struct ReceivedRecordRow: View {
                 .font(.system(size: 13))
                 .lineLimit(2)
 
-            Text(recordMetadataText)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .monospacedDigit()
+            HStack(spacing: 7) {
+                // Same rule as the phones' history: a delivered record shows only its time; one
+                // that arrived but could not be pasted says so in the warning color.
+                if record.status == .pasteFailed {
+                    Text("粘贴失败").foregroundStyle(StatusLevel.warning.color)
+                }
+                Text(recordMetadataText)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+            }
+            .font(.caption)
         }
         .padding(.vertical, 6)
         .padding(.horizontal, 4)
@@ -226,8 +233,7 @@ struct ReceivedRecordDetail: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityIdentifier("receivedRecordBody")
                 if let detail = PasteFailureGuidance.userFacingRecordDetail(status: record.status, detail: record.detail) {
-                    Label(detail, systemImage: "lightbulb")
-                        .foregroundStyle(.secondary)
+                    StatusNote(detail, level: .warning, cornerRadius: 10)
                         .textSelection(.enabled)
                 }
                 Spacer(minLength: 0)
@@ -256,7 +262,7 @@ struct ReceivedRecordDetail: View {
             if let error = editor.saveError {
                 Text(error)
                     .font(.caption)
-                    .foregroundStyle(.red)
+                    .foregroundStyle(StatusLevel.error.color)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("recordEditSaveError")
             }

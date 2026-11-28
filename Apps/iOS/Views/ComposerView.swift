@@ -333,22 +333,13 @@ struct ComposerView: View {
         }
     }
 
-    /// One short explanation under the header. The header already shows the status with its
-    /// warning mark (such as "未找到设备") and the retry button, so the notice repeats none of them.
+    /// One short explanation under the header (a warning `StatusNote`). The header already shows
+    /// the status with its mark and the retry button, so the note repeats none of them. A send
+    /// failure is newer than the connection state, so it wins when both are present.
     @ViewBuilder
     private var connectionFailureNotice: some View {
-        if let text = connectionFailureNoticeText {
-            // Warning tone without a second icon: the header's orange mark, carried by the text
-            // and a light tint of the glass, so it reads as an alert but stays quiet.
-            Text(text)
-                .font(.footnote.weight(.medium))
-                .foregroundStyle(.orange)
-                .lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .glassEffect(.regular.tint(.orange.opacity(0.14)), in: .rect(cornerRadius: 18))
+        if let text = store.sendFailureMessage ?? connectionFailureNoticeText {
+            StatusNote(text, level: .warning)
         }
     }
 
@@ -479,7 +470,7 @@ struct ComposerView: View {
                     let isOverLimit = store.textLengthIndicator.isOverLimit
                     Text(lengthText)
                         .font(.caption.monospacedDigit())
-                        .foregroundStyle(isOverLimit ? Color.red : Color.secondary)
+                        .foregroundStyle(isOverLimit ? StatusLevel.error.color : Color.secondary)
                         .accessibilityLabel(
                             isOverLimit
                                 ? "已超过字数上限，\(lengthText)"
@@ -1088,30 +1079,26 @@ struct ConnectionStatusIndicator: View {
             switch status {
             case .searching:
                 Circle()
-                    .stroke(Color.blue.opacity(isBreathing ? 0.18 : 0.45), lineWidth: 1.6)
+                    .stroke(StatusLevel.inProgress.color.opacity(isBreathing ? 0.18 : 0.45), lineWidth: 1.6)
                     .frame(width: isBreathing ? 16 : 9, height: isBreathing ? 16 : 9)
                 Circle()
-                    .fill(Color.blue.opacity(0.8))
+                    .fill(StatusLevel.inProgress.color.opacity(0.8))
                     .frame(width: 5, height: 5)
             case .connecting:
                 Circle()
-                    .fill(Color.orange.opacity(isBreathing ? 0.18 : 0.4))
+                    .fill(StatusLevel.inProgress.color.opacity(isBreathing ? 0.18 : 0.4))
                     .frame(width: isBreathing ? 16 : 10, height: isBreathing ? 16 : 10)
                 Circle()
-                    .fill(Color.orange)
+                    .fill(StatusLevel.inProgress.color)
                     .frame(width: 7, height: 7)
             case .connected:
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(.green)
+                StatusMark(.ok)
             case .idle:
                 Circle()
                     .fill(Color.secondary)
                     .frame(width: 7, height: 7)
             case .notFound:
-                Image(systemName: "exclamationmark.circle.fill")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(.orange)
+                StatusMark(.warning)
             }
         }
         .frame(width: 16, height: 16)
@@ -1335,7 +1322,7 @@ private struct ComposerSettingsView: View {
                     }
                 }
                 if let message = store.historyRetentionErrorMessage {
-                    Text(message).foregroundStyle(.red)
+                    Text(message).foregroundStyle(StatusLevel.error.color)
                 }
             } header: {
                 Text("发送历史")
@@ -1546,31 +1533,8 @@ private struct DiagnosticEventRow: View {
 }
 
 private extension SelfCheckFinding {
-    var systemImageName: String {
-        switch severity {
-        case .ok:
-            "checkmark.circle.fill"
-        case .warning:
-            "exclamationmark.triangle.fill"
-        case .blocking:
-            "xmark.octagon.fill"
-        case .unknown:
-            "questionmark.circle.fill"
-        }
-    }
-
-    var tint: Color {
-        switch severity {
-        case .ok:
-            .green
-        case .warning:
-            .orange
-        case .blocking:
-            .red
-        case .unknown:
-            .secondary
-        }
-    }
+    var systemImageName: String { severity.symbolName }
+    var tint: Color { severity.statusLevel.color }
 }
 
 private struct CarrierHistoryView: View {
@@ -2137,9 +2101,10 @@ private extension CarrierRecord.Kind {
 }
 
 private extension CarrierRecord.Status {
+    /// Delivered: the list leaves the status out and shows only the time (same on Android).
     var isCompactSuccess: Bool {
         switch self {
-        case .received:
+        case .received, .pastePosted, .pasteUnverified, .pasteFailed:
             true
         default:
             false
@@ -2163,31 +2128,17 @@ private extension CarrierRecord.Status {
         }
     }
 
-    var systemImage: String {
-        switch self {
-        case .draft:
-            "tray"
-        case .queued:
-            "clock"
-        case .sent:
-            "paperplane"
-        case .received, .pastePosted, .pasteUnverified, .pasteFailed:
-            "checkmark.circle"
-        case .failed:
-            "exclamationmark.triangle.fill"
-        }
-    }
-
+    /// A failed send can be sent again, so it is a warning, not an error.
     var tint: Color {
         switch self {
         case .failed:
-            .red
+            StatusLevel.warning.color
         case .received, .pastePosted, .pasteUnverified, .pasteFailed:
-            .green
-        case .queued:
-            .orange
-        default:
-            .secondary
+            StatusLevel.ok.color
+        case .queued, .sent:
+            StatusLevel.inProgress.color
+        case .draft:
+            StatusLevel.info.color
         }
     }
 }
