@@ -72,8 +72,8 @@ struct ConnectionSelfCheckTests {
         #expect(findings.first?.relatedEventName == "browser.receiverBusy")
     }
 
-    @Test("Mac diagnostics report Accessibility as blocking when automatic paste is unavailable")
-    func accessibilityFindingBlocksAutomaticPaste() {
+    @Test("Mac diagnostics report Accessibility as a warning when automatic paste is unavailable")
+    func accessibilityFindingWarnsAboutAutomaticPaste() {
         let findings = ConnectionSelfCheck.findings(
             diagnostics: CarrierDiagnostics(
                 role: "receiver",
@@ -84,7 +84,7 @@ struct ConnectionSelfCheckTests {
             accessibilityTrusted: false
         )
 
-        #expect(findings.first?.severity == .blocking)
+        #expect(findings.first?.severity == .warning)
         #expect(findings.first?.title == "需要辅助功能权限")
         #expect(findings.first?.actionTitle == "主动诊断；必要时用 + 重新添加当前 App")
     }

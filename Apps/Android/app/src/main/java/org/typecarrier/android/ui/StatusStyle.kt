@@ -17,7 +17,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -25,7 +24,7 @@ import org.typecarrier.android.viewmodel.AndroidSelfCheckSeverity
 
 /**
  * The one set of status levels every screen uses, mirroring `StatusStyle.swift` on iOS and macOS
- * (same colors: the iOS system green, blue, orange and red).
+ * (same colors: soft green, blue and orange, and the iOS system red for errors).
  *
  * - Ok: working (connected, check passed). Green check mark.
  * - InProgress: searching, connecting, queued, sending. Blue dot or spinner.
@@ -37,10 +36,11 @@ import org.typecarrier.android.viewmodel.AndroidSelfCheckSeverity
  * Orange is only for warnings, never for something still in progress.
  */
 enum class StatusLevel(val color: Color) {
-    Ok(Color(0xFF34C759)),
-    InProgress(Color(0xFF007AFF)),
+    // Soft by default, the same values as StatusStyle.swift; only Error keeps the system red.
+    Ok(Color(0xFF52B86E)),
+    InProgress(Color(0xFF5B9BE6)),
     Info(Color(0xFF6C6C70)),
-    Warning(Color(0xFFFF9500)),
+    Warning(Color(0xFFED993D)),
     Error(Color(0xFFFF3B30)),
     ;
 
@@ -82,7 +82,6 @@ fun StatusNote(text: String, level: StatusLevel = StatusLevel.Warning, modifier:
     Text(
         text,
         style = MaterialTheme.typography.bodyMedium,
-        fontWeight = FontWeight.Medium,
         color = level.color,
         maxLines = 2,
         overflow = TextOverflow.Ellipsis,

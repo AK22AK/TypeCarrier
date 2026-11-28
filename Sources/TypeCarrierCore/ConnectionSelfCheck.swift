@@ -170,7 +170,9 @@ public enum ConnectionSelfCheck {
         return [
             SelfCheckFinding(
                 id: "mac.accessibility",
-                severity: .blocking,
+                // Receiving still works; only paste is affected, so it is a warning (the
+                // receiver status says the same).
+                severity: .warning,
                 title: "需要辅助功能权限",
                 detail: "Mac 已经可以接收文本，但自动粘贴需要在系统设置中为 TypeCarrier 授权辅助功能。",
                 actionTitle: "主动诊断；必要时用 + 重新添加当前 App",
