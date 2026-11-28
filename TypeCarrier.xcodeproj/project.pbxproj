@@ -64,6 +64,7 @@
 		969A7A3EB5625CF85F1F06AE /* CarrierRecordStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1C19CAA14D9F9F2C69CDD59 /* CarrierRecordStore.swift */; };
 		9F3108DE2D4B957BF6FC03A9 /* CarrierV2SessionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 36062541E3D434B4FE393752 /* CarrierV2SessionTests.swift */; };
 		9FF5E28E4BE80DFFCB1A42BE /* PasteFailureGuidance.swift in Sources */ = {isa = PBXBuildFile; fileRef = FDE8D5DEA02B7F430828897E /* PasteFailureGuidance.swift */; };
+		A1EDC8583292B28BB2C75D7C /* SilentReconnectHold.swift in Sources */ = {isa = PBXBuildFile; fileRef = DFA6540B13073F16D704F359 /* SilentReconnectHold.swift */; };
 		A7C93C910750ABBFC2BC146C /* EditorTextReplacementPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = CE2BAA2A12A5D6C428D87834 /* EditorTextReplacementPolicy.swift */; };
 		AF2DF42974DD4EFCCF71FCE3 /* CarrierV2PairingSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C9D57B83ADCF216FE1164DD /* CarrierV2PairingSection.swift */; };
 		B1C2036907E336791A66DC4D /* TextInsertionPolicyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A6A24CEF0ABE6B63FC2922DB /* TextInsertionPolicyTests.swift */; };
@@ -85,6 +86,7 @@
 		D29DFCEC0317EDAF31C3BC4A /* CarrierPasteQueue.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8FAC2781DA749A4C9EE722F /* CarrierPasteQueue.swift */; };
 		D2B4BBD8548A11D2620389F7 /* MacManagementPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = F6EB5A9914747F0C973A1B33 /* MacManagementPage.swift */; };
 		D57CE91198E18B34E400EBF1 /* CarrierV2Link.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1F246E0464274B3C9107A74 /* CarrierV2Link.swift */; };
+		E1DC3FA3AF16E33C7F306087 /* SilentReconnectHoldTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6AD6F9CF063E18FE20C2F33 /* SilentReconnectHoldTests.swift */; };
 		E793AEAB4D1ABAA4D036489A /* CarrierV2TrustStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = AFB982C381642F271CB5BA9E /* CarrierV2TrustStore.swift */; };
 		E9B7C2500095F36E136F4110 /* TypeCarrierCore.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 8B19E4372E1374AB5FC89B4D /* TypeCarrierCore.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		ECF3054E79797488E79395CC /* DeliveryConfirmationWaitTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4CE7BA2CD261B8EB0F2C2052 /* DeliveryConfirmationWaitTests.swift */; };
@@ -215,6 +217,7 @@
 		AE38102DADF4007DD5CB8CD8 /* CarrierRecordStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarrierRecordStoreTests.swift; sourceTree = "<group>"; };
 		AFB982C381642F271CB5BA9E /* CarrierV2TrustStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarrierV2TrustStore.swift; sourceTree = "<group>"; };
 		B1A98DAE35972ECE7A5C511F /* TypeCarrieriOS.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = TypeCarrieriOS.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		B6AD6F9CF063E18FE20C2F33 /* SilentReconnectHoldTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SilentReconnectHoldTests.swift; sourceTree = "<group>"; };
 		B8FAC2781DA749A4C9EE722F /* CarrierPasteQueue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarrierPasteQueue.swift; sourceTree = "<group>"; };
 		BE7D94092572BDC465A1DC4C /* MacUILocalization.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacUILocalization.swift; sourceTree = "<group>"; };
 		C2E2BE0561136D756708D78B /* EditorTextReplacementPolicyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorTextReplacementPolicyTests.swift; sourceTree = "<group>"; };
@@ -230,6 +233,7 @@
 		D966E7A828BFB1699FD5266B /* TextInsertionPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TextInsertionPolicy.swift; sourceTree = "<group>"; };
 		DBB85D30D093D2E61328806C /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		DDABD2B35FDEDF249F291616 /* ReceiverTargetSelectionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReceiverTargetSelectionTests.swift; sourceTree = "<group>"; };
+		DFA6540B13073F16D704F359 /* SilentReconnectHold.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SilentReconnectHold.swift; sourceTree = "<group>"; };
 		E2749EFC2AF2715179CE182F /* FunctionTestPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FunctionTestPage.swift; sourceTree = "<group>"; };
 		E85E0134D26176B58210FB10 /* MacSettingsPages.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacSettingsPages.swift; sourceTree = "<group>"; };
 		E88772AD70E400CF5096D90D /* ReceivedRecordEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReceivedRecordEditor.swift; sourceTree = "<group>"; };
@@ -308,6 +312,7 @@
 				CD53829BB07473D00A766D96 /* MultiDeviceCompatibilityTests.swift */,
 				65AF15A17502B39B8EF6BCC0 /* PasteFailureGuidanceTests.swift */,
 				DDABD2B35FDEDF249F291616 /* ReceiverTargetSelectionTests.swift */,
+				B6AD6F9CF063E18FE20C2F33 /* SilentReconnectHoldTests.swift */,
 				1307D3D66F359CD335C92E0E /* TextEditHistoryTests.swift */,
 				A6A24CEF0ABE6B63FC2922DB /* TextInsertionPolicyTests.swift */,
 			);
@@ -415,6 +420,7 @@
 				FDE8D5DEA02B7F430828897E /* PasteFailureGuidance.swift */,
 				65C015B4EDD91BF5D039F699 /* ReceiverTargetSelection.swift */,
 				318773BAD9073E979A5A1AF5 /* SendButtonPressTiming.swift */,
+				DFA6540B13073F16D704F359 /* SilentReconnectHold.swift */,
 				8DEC1734BB40B96E83BC671F /* StatusStyle.swift */,
 				FB71CFC1F0FADD872A0E27D3 /* TextEditHistory.swift */,
 				D966E7A828BFB1699FD5266B /* TextInsertionPolicy.swift */,
@@ -755,6 +761,7 @@
 				9FF5E28E4BE80DFFCB1A42BE /* PasteFailureGuidance.swift in Sources */,
 				8B6EC376C8674B06411C967E /* ReceiverTargetSelection.swift in Sources */,
 				7B74E8CDE69A98A17A6029A7 /* SendButtonPressTiming.swift in Sources */,
+				A1EDC8583292B28BB2C75D7C /* SilentReconnectHold.swift in Sources */,
 				D1B8FE78A043D3D65B9F8A46 /* StatusStyle.swift in Sources */,
 				B6451B34379FD354EA4DFCE2 /* TextEditHistory.swift in Sources */,
 				F1205DF3E291DA2763CDFB6D /* TextInsertionPolicy.swift in Sources */,
@@ -785,6 +792,7 @@
 				0CBDD510BEE7D2A6EF0419E1 /* MultiDeviceCompatibilityTests.swift in Sources */,
 				C02533A2C136AC2F4E2E56FC /* PasteFailureGuidanceTests.swift in Sources */,
 				450437EFF2E6D2A89975DAAD /* ReceiverTargetSelectionTests.swift in Sources */,
+				E1DC3FA3AF16E33C7F306087 /* SilentReconnectHoldTests.swift in Sources */,
 				30A472EA089DAF82F06D3039 /* TextEditHistoryTests.swift in Sources */,
 				B1C2036907E336791A66DC4D /* TextInsertionPolicyTests.swift in Sources */,
 			);

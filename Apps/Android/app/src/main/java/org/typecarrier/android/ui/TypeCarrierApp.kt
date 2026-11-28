@@ -194,6 +194,7 @@ import org.typecarrier.android.transport.matchesReceiver
 import org.typecarrier.android.viewmodel.AndroidComposerUiState
 import org.typecarrier.android.viewmodel.AndroidConnectionSelfCheck
 import org.typecarrier.android.viewmodel.AndroidConnectionStatus
+import org.typecarrier.android.viewmodel.canRetryFromHeader
 import org.typecarrier.android.viewmodel.AndroidSelfCheckFinding
 import org.typecarrier.android.viewmodel.AndroidSelfCheckSeverity
 import org.typecarrier.android.viewmodel.AndroidSendState
@@ -696,11 +697,11 @@ private fun HeaderActions(
     onOpenDebug: () -> Unit,
 ) {
     Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-        HeaderActionButton(onClick = onRetry) {
-            Icon(
-                Icons.Default.Refresh,
-                contentDescription = if (state.canConnect) "重试连接" else "刷新查找",
-            )
+        // Same rule as iOS: retry only while not connected and not sending.
+        if (state.canRetryFromHeader) {
+            HeaderActionButton(onClick = onRetry) {
+                Icon(Icons.Default.Refresh, contentDescription = "重试连接")
+            }
         }
 
         HeaderBadgeActionButton(onClick = onOpenHistory) {

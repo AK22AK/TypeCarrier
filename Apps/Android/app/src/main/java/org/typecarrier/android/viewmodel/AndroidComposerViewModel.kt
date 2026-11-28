@@ -102,6 +102,10 @@ sealed interface AndroidSendState {
     data class Failed(val message: String) : AndroidSendState
 }
 
+/** The header's retry button shows only while nothing is connected and no send is running (as on iOS). */
+val AndroidComposerUiState.canRetryFromHeader: Boolean
+    get() = connectionStatus != AndroidConnectionStatus.Connected && sendState != AndroidSendState.Sending
+
 enum class AndroidConnectionStatus {
     Idle,
     Searching,
