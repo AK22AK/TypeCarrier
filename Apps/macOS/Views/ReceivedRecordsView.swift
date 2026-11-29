@@ -150,17 +150,18 @@ private struct ReceivedRecordRow: View {
                 .font(.system(size: 13))
                 .lineLimit(2)
 
-            // Same rule as the phones' history: the time, and a status tag on the trailing side
-            // only when something went wrong (here: the paste failed).
-            HStack(alignment: .firstTextBaseline, spacing: 7) {
+            // Same rule as the phones' history: a mark before the time only when something went
+            // wrong (here: the paste failed); the detail pane says what.
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
+                if record.status == .pasteFailed {
+                    StatusMark(.warning, size: 11)
+                        .accessibilityLabel(CarrierCopy.Receiver.recordPasteFailed)
+                }
                 Text(recordMetadataText)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
                 Spacer(minLength: 0)
-                if record.status == .pasteFailed {
-                    StatusTag(CarrierCopy.Receiver.recordPasteFailed, level: .warning)
-                }
             }
         }
         .padding(.vertical, 6)
