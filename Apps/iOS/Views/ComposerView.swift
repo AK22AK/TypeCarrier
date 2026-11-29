@@ -5,15 +5,13 @@ import UIKit
 enum ComposerPreferenceKeys {
     static let launchesIntoInputMode = "launchesIntoInputMode"
     static let senderDisplayName = "senderDisplayName"
-    static let sendsReturnAfterPaste = "sendsReturnAfterPaste"
-    static let showsReturnSwitch = "showsReturnSwitch"
+    static let longPressSendsReturn = "longPressSendsReturn"
 }
 
 struct ComposerView: View {
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage(ComposerPreferenceKeys.launchesIntoInputMode) private var launchesIntoInputMode = true
-    @AppStorage(ComposerPreferenceKeys.sendsReturnAfterPaste) private var sendsReturnAfterPaste = false
-    @AppStorage(ComposerPreferenceKeys.showsReturnSwitch) private var showsReturnSwitch = false
+    @AppStorage(ComposerPreferenceKeys.longPressSendsReturn) private var longPressSendsReturn = false
     @StateObject private var store = ComposerStore()
     @State private var isEditorFocused = false
     private enum Route: Hashable {
@@ -25,8 +23,6 @@ struct ComposerView: View {
     @State private var isHeaderCollapsed = false
     @State private var pendingEditorRefocus = false
     @State private var hasRequestedInitialEditorFocus = false
-    @State private var isSendModeMenuPresented = false
-    @State private var isSendModeMenuInteractive = false
 
     init() {
         let launchesIntoInputMode = UserDefaults.standard.object(
@@ -53,8 +49,6 @@ struct ComposerView: View {
                 .padding(.bottom, 18)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { contentWidth = $0 }
-
-                sendModeMenuLayer
             }
             .navigationDestination(for: Route.self) { route in
                 switch route {
@@ -367,12 +361,8 @@ struct ComposerView: View {
                             return
                         }
 
-                        // The keyboard's send key follows the same send mode as the send button.
                         performEditorActionPreservingFocus {
-                            store.send(
-                                preservesActiveInputSession: true,
-                                postPasteAction: sendsReturnAfterPaste ? .pressReturn : nil
-                            )
+                            store.send(preservesActiveInputSession: true)
                         }
                     }
                 )
@@ -562,66 +552,23 @@ struct ComposerView: View {
 
                 Spacer(minLength: 0)
 
-                if showsReturnSwitch {
-                    ReturnSwitch(isOn: $sendsReturnAfterPaste, height: footerControlHeight)
-                        .transition(.scale(scale: 0.85).combined(with: .opacity))
-                }
-
                 SendButton(
                     title: store.sendButtonText,
-                    includesReturn: sendsReturnAfterPaste,
                     isEnabled: store.canSend,
-                    // With the separate switch shown, switching lives there and Send only sends.
-                    opensModeMenuOnLongPress: !showsReturnSwitch,
+                    longPressSendsReturn: longPressSendsReturn,
                     height: footerControlHeight,
-                    onSend: {
+                    onSend: { pressesReturn in
                         performEditorActionPreservingFocus {
                             store.send(
                                 preservesActiveInputSession: true,
-                                postPasteAction: sendsReturnAfterPaste ? .pressReturn : nil
+                                postPasteAction: pressesReturn ? .pressReturn : nil
                             )
                         }
-                    },
-                    onOpenModeMenu: {
-                        isSendModeMenuInteractive = false
-                        withAnimation(.snappy(duration: 0.22)) { isSendModeMenuPresented = true }
-                    },
-                    onPressEnded: {
-                        isSendModeMenuInteractive = true
                     }
                 )
             }
             .frame(maxWidth: .infinity)
-            .animation(.snappy(duration: 0.22), value: showsReturnSwitch)
         }
-    }
-
-    /// Drawn in place rather than presented, so the editor keeps focus and the keyboard stays up.
-    /// While it is open a full-screen catcher takes every tap, so a tap meant to dismiss it can
-    /// never reach the send button underneath. Both take touches only after the finger that
-    /// opened the menu lifts: covering a gesture still in progress swallows the next touch.
-    @ViewBuilder
-    private var sendModeMenuLayer: some View {
-        if isSendModeMenuPresented {
-            Color.clear
-                .contentShape(.rect)
-                .ignoresSafeArea()
-                .onTapGesture { dismissSendModeMenu() }
-                .allowsHitTesting(isSendModeMenuInteractive)
-
-            SendModeMenu(sendsReturnAfterPaste: $sendsReturnAfterPaste) {
-                dismissSendModeMenu()
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-            .padding(.trailing, 20)
-            .padding(.bottom, 18 + footerControlHeight + 10)
-            .allowsHitTesting(isSendModeMenuInteractive)
-            .transition(.scale(scale: 0.9, anchor: .bottomTrailing).combined(with: .opacity))
-        }
-    }
-
-    private func dismissSendModeMenu() {
-        withAnimation(.snappy(duration: 0.2)) { isSendModeMenuPresented = false }
     }
 
     private var footerControlHeight: CGFloat {
@@ -753,86 +700,35 @@ struct ComposerView: View {
 
 }
 
-/// Optional one-tap switch for the sticky send mode, shown beside the send button when the
-/// person turns it on in Settings. The Return icon rides on the thumb: thumb at the leading
-/// end on a plain track is off; a white thumb with an accent Return at the trailing end on a
-/// faintly tinted track is on. Mirrors `ReturnSwitch` on Android.
-private struct ReturnSwitch: View {
-    @Binding var isOn: Bool
-    let height: CGFloat
-
-    private let width: CGFloat = 72
-    private let inset: CGFloat = 4
-
-    var body: some View {
-        let thumbSize = height - inset * 2
-        Button {
-            isOn.toggle()
-        } label: {
-            ZStack(alignment: isOn ? .trailing : .leading) {
-                // Only a faint accent wash when on; the accent itself stays on the small Return
-                // icon, like the send button's keycap.
-                Capsule()
-                    .fill(isOn ? Color.accentColor.opacity(0.15) : Color.clear)
-                // Off: a small grey thumb; on: a full white thumb carrying an accent Return,
-                // so position, size and icon all change together.
-                Circle()
-                    .fill(isOn ? Color(uiColor: .systemBackground) : Color(uiColor: .systemGray3))
-                    .shadow(color: .black.opacity(isOn ? 0.12 : 0), radius: 2, y: 1)
-                    .overlay {
-                        if isOn {
-                            Image(systemName: "return")
-                                .font(.system(size: 14, weight: .bold))
-                                .foregroundStyle(Color.accentColor)
-                        }
-                    }
-                    .frame(width: isOn ? thumbSize : thumbSize * 0.6, height: isOn ? thumbSize : thumbSize * 0.6)
-                    .frame(width: thumbSize, height: thumbSize)
-                    .padding(inset)
-            }
-            .frame(width: width, height: height)
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .glassEffect(.regular.interactive(), in: .capsule)
-        .animation(.spring(response: 0.28, dampingFraction: 0.78), value: isOn)
-        .sensoryFeedback(.selection, trigger: isOn)
-        .accessibilityLabel("发送后回车")
-        .accessibilityValue(isOn ? "开" : "关")
-        .accessibilityAddTraits(.isToggle)
-    }
-}
-
-/// Sends on a short tap and shows whether this send ends with Return. A long press opens the
-/// send-mode menu instead; see `SendButtonPressTiming` for why a press held past the safety
-/// threshold can never send. Fixed width, so switching mode never shifts the layout.
+/// Sends on a tap. With "长按发送并回车" on, a long press sends and then presses Return on the
+/// Mac: past `SendButtonPressTiming.holdArmed` the hold fill runs and releasing cancels; at
+/// `returnReady` a bubble says that releasing sends with Return. Return is the weightier action
+/// (it can submit a chat or run a command), so it takes the deliberate gesture, and a long press
+/// that falls short sends nothing at all. With the setting off this is a plain button.
 private struct SendButton: View {
     let title: String
-    let includesReturn: Bool
     let isEnabled: Bool
-    /// Off while the separate Return switch is shown: then Send only sends, however long the press.
-    let opensModeMenuOnLongPress: Bool
+    let longPressSendsReturn: Bool
     let height: CGFloat
-    let onSend: () -> Void
-    let onOpenModeMenu: () -> Void
-    /// Called once the finger lifts or the touch is cancelled, whatever the press did.
-    let onPressEnded: () -> Void
+    let onSend: (_ pressesReturn: Bool) -> Void
 
     private enum PressPhase {
         case idle
-        /// Finger down, still short enough that releasing sends.
+        /// Finger down, still short enough that releasing sends without Return.
         case pressing
-        /// Past the safety threshold: the hold ring runs and releasing cancels.
+        /// Past the safety threshold: the hold fill runs and releasing cancels.
         case armed
-        /// The menu opened or the finger left the button; releasing does nothing.
-        case finished
+        /// The ring completed and the bubble shows: releasing sends with Return.
+        case returnReady
+        /// The finger left the button; releasing does nothing.
+        case abandoned
     }
 
     @State private var phase: PressPhase = .idle
-    @State private var ringProgress: CGFloat = 0
+    @State private var holdProgress: CGFloat = 0
     @State private var pressTask: Task<Void, Never>?
     @State private var armedFeedback = 0
-    @State private var menuFeedback = 0
+    @State private var readyFeedback = 0
     @GestureState private var isTouching = false
 
     private let width: CGFloat = 116
@@ -840,30 +736,41 @@ private struct SendButton: View {
     private let touchSlop: CGFloat = 24
 
     var body: some View {
+        let returnReady = phase == .returnReady
         HStack(spacing: 8) {
-            modeIcon
+            Image(systemName: "paperplane.fill")
+                .font(.system(size: 15, weight: .semibold))
+                .frame(width: 24, height: 24)
             Text(title)
                 .font(.subheadline.weight(.semibold))
                 .lineLimit(1)
                 .minimumScaleFactor(0.86)
         }
-        .foregroundStyle(foregroundStyle)
+        .foregroundStyle(isEnabled ? Color.primary : Color.secondary.opacity(0.45))
         .frame(width: width, height: height)
-        .contentShape(Capsule())
-        // Glass like the other footer buttons in both modes; the mode shows only in the icon slot
-        // (paper plane, or an accent Return keycap), so the accent stays small.
-        .glassEffect(.regular.interactive(), in: .capsule)
-        .overlay {
-            Capsule()
-                .inset(by: -4)
-                .trim(from: 0, to: ringProgress)
-                .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
-                .opacity(phase == .armed ? 1 : 0)
-                .allowsHitTesting(false)
+        // Hold progress fills the capsule from the leading edge. It is part of the button's own
+        // content, so it moves with the interactive glass instead of drifting off its edge.
+        .background(alignment: .leading) {
+            Rectangle()
+                .fill(Color.accentColor.opacity(0.18))
+                .frame(width: width * holdProgress)
         }
-        .scaleEffect(phase == .armed ? 0.95 : 1)
-        .animation(.snappy(duration: 0.15), value: phase)
-        .animation(.snappy(duration: 0.2), value: includesReturn)
+        .clipShape(Capsule())
+        .contentShape(Capsule())
+        .glassEffect(.regular.interactive(), in: .capsule)
+        .overlay(alignment: .topTrailing) {
+            if returnReady {
+                GlassEffectContainer {
+                    ReleaseToSendWithReturnBubble()
+                }
+                    .fixedSize()
+                    // Right-aligned with the button, its bottom clear of the button's top.
+                    .offset(y: -(ReleaseToSendWithReturnBubble.height + 14))
+                    .transition(.scale(scale: 0.8, anchor: .bottomTrailing).combined(with: .opacity))
+                    .allowsHitTesting(false)
+            }
+        }
+        .animation(.snappy(duration: 0.2), value: phase)
         .gesture(pressGesture)
         .onChange(of: isTouching) { _, touching in
             guard !touching else { return }
@@ -871,41 +778,23 @@ private struct SendButton: View {
             Task { @MainActor in
                 await Task.yield()
                 if !isTouching { reset() }
-                onPressEnded()
             }
         }
         .sensoryFeedback(.impact(weight: .light), trigger: armedFeedback)
-        .sensoryFeedback(.impact(weight: .medium), trigger: menuFeedback)
+        .sensoryFeedback(.impact(weight: .medium), trigger: readyFeedback)
         .accessibilityElement()
-        .accessibilityLabel(includesReturn ? "发送并回车" : title)
+        .accessibilityLabel(title)
         .accessibilityAddTraits(.isButton)
-        .accessibilityHint(opensModeMenuOnLongPress ? "长按切换发送方式" : "")
         .accessibilityAction {
-            if isEnabled { onSend() }
+            if isEnabled { onSend(false) }
         }
         .accessibilityActions {
-            if opensModeMenuOnLongPress {
-                Button("发送方式") { onOpenModeMenu() }
+            if longPressSendsReturn {
+                Button("发送并回车") {
+                    if isEnabled { onSend(true) }
+                }
             }
         }
-    }
-
-    @ViewBuilder
-    private var modeIcon: some View {
-        ZStack {
-            if includesReturn {
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(isEnabled ? Color.accentColor : Color.secondary.opacity(0.4))
-                Image(systemName: "return")
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(.white)
-            } else {
-                Image(systemName: "paperplane.fill")
-                    .font(.system(size: 15, weight: .semibold))
-            }
-        }
-        .frame(width: 24, height: 24)
-        .transition(.scale(scale: 0.6).combined(with: .opacity))
     }
 
     private var pressGesture: some Gesture {
@@ -915,117 +804,91 @@ private struct SendButton: View {
                 switch phase {
                 case .idle:
                     beginPress()
-                case .pressing, .armed:
+                case .pressing, .armed, .returnReady:
                     let bounds = CGRect(x: 0, y: 0, width: width, height: height)
                         .insetBy(dx: -touchSlop, dy: -touchSlop)
                     if !bounds.contains(value.location) { abandonPress() }
-                case .finished:
+                case .abandoned:
                     break
                 }
             }
-            .onEnded { _ in
-                let endedWhileShort = phase == .pressing
+            .onEnded { value in
+                // Lifting outside the button cancels, even without a move reported first.
+                let bounds = CGRect(x: 0, y: 0, width: width, height: height)
+                    .insetBy(dx: -touchSlop, dy: -touchSlop)
+                let endedPhase = bounds.contains(value.location) ? phase : .abandoned
                 reset()
-                if endedWhileShort, isEnabled { onSend() }
+                guard isEnabled else { return }
+                switch endedPhase {
+                case .pressing: onSend(false)
+                case .returnReady: onSend(true)
+                case .idle, .armed, .abandoned: break
+                }
             }
     }
 
     private func beginPress() {
         phase = .pressing
         pressTask?.cancel()
-        // Without the long-press menu this is a plain button: any release on it sends.
-        guard opensModeMenuOnLongPress else { return }
+        // With the setting off, or nothing to send, this is a plain button.
+        guard longPressSendsReturn, isEnabled else { return }
         pressTask = Task { @MainActor in
             try? await Task.sleep(for: SendButtonPressTiming.holdArmed)
             guard !Task.isCancelled, phase == .pressing else { return }
             phase = .armed
             armedFeedback += 1
-            let ringDuration = SendButtonPressTiming.menuOpens - SendButtonPressTiming.holdArmed
-            ringProgress = 0
-            withAnimation(.linear(duration: ringDuration.seconds)) { ringProgress = 1 }
+            let fillDuration = SendButtonPressTiming.returnReady - SendButtonPressTiming.holdArmed
+            holdProgress = 0
+            withAnimation(.linear(duration: fillDuration.seconds)) { holdProgress = 1 }
 
-            try? await Task.sleep(for: ringDuration)
+            try? await Task.sleep(for: fillDuration)
             guard !Task.isCancelled, phase == .armed else { return }
-            phase = .finished
-            menuFeedback += 1
-            onOpenModeMenu()
+            phase = .returnReady
+            readyFeedback += 1
         }
     }
 
     private func abandonPress() {
         pressTask?.cancel()
-        phase = .finished
-        ringProgress = 0
+        phase = .abandoned
+        holdProgress = 0
     }
 
     private func reset() {
         pressTask?.cancel()
         pressTask = nil
         phase = .idle
-        ringProgress = 0
+        holdProgress = 0
     }
+}
 
-    private var foregroundStyle: Color {
-        isEnabled ? .primary : Color.secondary.opacity(0.45)
+/// Shown above the send button once a long press is ready to send with Return.
+private struct ReleaseToSendWithReturnBubble: View {
+    static let height: CGFloat = 36
+
+    var body: some View {
+        // Liquid Glass like the footer buttons, in a container of its own: inside the footer's
+        // GlassEffectContainer it would merge into the send button and vanish. Accent only on
+        // the icon.
+        HStack(spacing: 6) {
+            Image(systemName: "return")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Color.accentColor)
+            Text("松开即发送并回车")
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(.primary)
+        }
+        .padding(.horizontal, 14)
+        .frame(height: Self.height)
+        .glassEffect(.regular, in: .capsule)
+        .shadow(color: .black.opacity(0.12), radius: 10, y: 4)
+        .accessibilityHidden(true)
     }
 }
 
 private extension Duration {
     var seconds: Double {
         Double(components.seconds) + Double(components.attoseconds) / 1e18
-    }
-}
-
-/// The send-mode menu opened by a long press on the send button. The choice is sticky.
-private struct SendModeMenu: View {
-    @Binding var sendsReturnAfterPaste: Bool
-    let onDone: () -> Void
-
-    var body: some View {
-        VStack(spacing: 0) {
-            row("只发送", systemImage: "paperplane", selected: !sendsReturnAfterPaste) {
-                sendsReturnAfterPaste = false
-            }
-            Divider()
-            row("发送并回车", systemImage: "return", selected: sendsReturnAfterPaste) {
-                sendsReturnAfterPaste = true
-            }
-        }
-        .frame(width: 220)
-        .glassEffect(.regular, in: .rect(cornerRadius: 22, style: .continuous))
-        .sensoryFeedback(.selection, trigger: sendsReturnAfterPaste)
-    }
-
-    private func row(
-        _ title: String,
-        systemImage: String,
-        selected: Bool,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button {
-            action()
-            onDone()
-        } label: {
-            HStack(spacing: 10) {
-                Image(systemName: "checkmark")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(Color.accentColor)
-                    .opacity(selected ? 1 : 0)
-                    .frame(width: 18)
-                Text(title)
-                    .font(.body)
-                    .foregroundStyle(.primary)
-                Spacer(minLength: 8)
-                Image(systemName: systemImage)
-                    .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(.secondary)
-            }
-            .padding(.horizontal, 16)
-            .frame(minHeight: 50)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
@@ -1220,8 +1083,7 @@ private struct PlatformDownloadRow: View {
 private struct ComposerSettingsView: View {
     @ObservedObject var store: ComposerStore
     @AppStorage(ComposerPreferenceKeys.launchesIntoInputMode) private var launchesIntoInputMode = true
-    @AppStorage(ComposerPreferenceKeys.sendsReturnAfterPaste) private var sendsReturnAfterPaste = false
-    @AppStorage(ComposerPreferenceKeys.showsReturnSwitch) private var showsReturnSwitch = false
+    @AppStorage(ComposerPreferenceKeys.longPressSendsReturn) private var longPressSendsReturn = false
     @State private var nameEditor = DeviceNameEditState()
     @State private var showsNameGuidance = false
 
@@ -1331,10 +1193,9 @@ private struct ComposerSettingsView: View {
             }
 
             Section {
-                Toggle("发送后回车", isOn: $sendsReturnAfterPaste)
-                Toggle("显示独立回车开关", isOn: $showsReturnSwitch)
+                Toggle("长按发送并回车", isOn: $longPressSendsReturn)
             } footer: {
-                Text("发送后回车：文本粘贴到 Mac 后再按一次回车。平时长按发送按钮切换；打开独立开关后，改用发送按钮旁的开关。")
+                Text("打开后，长按发送按钮到出现提示再松开，文本粘贴到 Mac 后会再按一次回车。")
             }
         }
         .onDisappear { nameEditor.cancel() }

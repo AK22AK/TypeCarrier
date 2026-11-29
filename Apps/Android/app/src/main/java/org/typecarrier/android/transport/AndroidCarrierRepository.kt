@@ -54,10 +54,8 @@ interface AndroidCarrierRepository : Closeable {
     var manualPort: String
     var senderDisplayName: String
     var launchesIntoInputMode: Boolean
-    /** Whether the send bar shows the one-tap Return switch beside the send button. */
-    var showsReturnSwitch: Boolean
-    /** Sticky send mode: when on, the Mac presses Return after pasting. */
-    var sendsReturnAfterPaste: Boolean
+    /** When on, a long press on the send button sends and then presses Return on the Mac. */
+    var longPressSendsReturn: Boolean
     /** Paired computers the person disconnected ([disconnectKey]); not connected again until they ask. */
     var disconnectedMacIDs: Set<String>
 
@@ -169,16 +167,10 @@ class AndroidCarrierRepositoryImpl(
             prefs.edit().putBoolean("launches_into_input_mode", value).apply()
         }
 
-    override var showsReturnSwitch: Boolean
-        get() = prefs.getBoolean("shows_return_switch", false)
+    override var longPressSendsReturn: Boolean
+        get() = prefs.getBoolean("long_press_sends_return", false)
         set(value) {
-            prefs.edit().putBoolean("shows_return_switch", value).apply()
-        }
-
-    override var sendsReturnAfterPaste: Boolean
-        get() = prefs.getBoolean("sends_return_after_paste", false)
-        set(value) {
-            prefs.edit().putBoolean("sends_return_after_paste", value).apply()
+            prefs.edit().putBoolean("long_press_sends_return", value).apply()
         }
 
     private val deviceID: String
