@@ -187,4 +187,24 @@ object CarrierCopy {
          */
         const val recordPasteFailed: String = "粘贴失败"
     }
+
+    object Shared {
+        /**
+         * 设置里“本机名称”一栏下方的说明。发送端和接收端都有这一栏。
+         * Key: shared.deviceName.footer
+         */
+        const val deviceNameFooter: String = "已配对的设备会看到这个名称。"
+
+        /**
+         * 系统没有给出用户起的设备名、且正在使用系统名称时，代替 deviceName.footer 显示。iPhone 未获批读取设备名时只能拿到“iPhone”；安卓读不到设备名时只能拿到型号。
+         * Key: shared.deviceName.genericSystemName
+         */
+        const val deviceNameGenericSystemName: String = "系统没有提供本机名称，建议改成好认的名字。"
+
+        /**
+         * 编辑本机名称时输入框下方的说明。
+         * Key: shared.deviceName.lengthHint
+         */
+        const val deviceNameLengthHint: String = "建议不超过 10 个汉字或 18 个英文字符，过长会省略显示。"
+    }
 }

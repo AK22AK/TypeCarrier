@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -192,6 +193,35 @@ class AndroidComposerViewModelTest {
 
         assertEquals(1, repository.connectAttempts)
         assertEquals(AndroidConnectionStatus.Idle, viewModel.uiState.value.connectionStatus)
+    }
+
+    @Test
+    fun renamingReconnectsQuietlyWithoutPairingAgain() = runBlocking {
+        val repository = FakeAndroidCarrierRepository().apply { hasTrustToken = true }
+        val viewModel = makeViewModel(repository = repository)
+        viewModel.selectMac(repository.mac)
+        viewModel.connect().join()
+        val statuses = recordStatuses(viewModel)
+
+        viewModel.updateSenderDisplayName(" 书房手机 ")
+        withTimeout(2_000) { while (repository.connectAttempts < 2) delay(10) }
+
+        assertEquals("书房手机", repository.senderDisplayName)
+        assertEquals(false, repository.lastConnectWasPairing)
+        assertEquals(listOf(AndroidConnectionStatus.Connected), statuses.distinct())
+    }
+
+    @Test
+    fun savingTheNameAlreadyInUseKeepsTheConnection() = runBlocking {
+        val repository = FakeAndroidCarrierRepository().apply { hasTrustToken = true }
+        val viewModel = makeViewModel(repository = repository)
+        viewModel.selectMac(repository.mac)
+        viewModel.connect().join()
+
+        viewModel.updateSenderDisplayName(repository.deviceName)
+
+        assertEquals(1, repository.connectAttempts)
+        assertEquals(listOf(repository.mac.id), repository.connectedServices.value.map { it.id })
     }
 
     @Test

@@ -127,6 +127,9 @@ final class CarrierV2Receiver: ObservableObject {
         }
     }
 
+    /// Phones learn this Mac's name when a session is set up, so established sessions are closed:
+    /// the phones reconnect quietly with the new name, as after any drop, and pairing stays.
+    /// A link still pairing or handshaking is left alone.
     func updateDisplayName(_ name: String) {
         guard name != displayName else { return }
         displayName = name
@@ -139,6 +142,9 @@ final class CarrierV2Receiver: ObservableObject {
             )
         }
         listener?.service = makeService()
+        let established = links.values.filter(\.isEstablished)
+        record("v2.displayName.updated", message: "Renamed; closing \(established.count) session(s) so phones reconnect.")
+        established.forEach { $0.close() }
     }
 
     /// The port a phone types in "手动添加设备" when discovery fails.

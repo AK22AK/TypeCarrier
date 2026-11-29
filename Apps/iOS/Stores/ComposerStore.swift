@@ -76,6 +76,8 @@ final class ComposerStore: ObservableObject {
     let debugDiagnosticLogFileURL: URL?
     private let recordStore: ComposerRecordStore?
     private let systemDeviceName: String
+    /// The system gave only the model name, not the one the person set.
+    let systemDeviceNameIsGeneric: Bool
     private let senderDeviceID: String
     @Published private(set) var targetSelection: ReceiverTargetSelection
     private let userDefaults: UserDefaults
@@ -98,7 +100,8 @@ final class ComposerStore: ObservableObject {
         backgroundDisconnectGraceSeconds: TimeInterval = 12,
         deliveryConfirmationTimeout: Duration = CarrierTiming.deliveryReceiptTimeout,
         userDefaults: UserDefaults = .standard,
-        systemDeviceName: String = UIDevice.current.name
+        systemDeviceName: String = UIDevice.current.name,
+        systemDeviceModel: String = UIDevice.current.model
     ) {
         let namePreference = DeviceNamePreference(defaults: userDefaults, key: ComposerPreferenceKeys.senderDisplayName)
         displayNamePreference = namePreference
@@ -107,6 +110,8 @@ final class ComposerStore: ObservableObject {
         deliveryConfirmationWait = DeliveryConfirmationWait(timeout: deliveryConfirmationTimeout)
         self.userDefaults = userDefaults
         self.systemDeviceName = systemDeviceName
+        // Without the user-assigned-device-name entitlement iOS reports only the model ("iPhone").
+        systemDeviceNameIsGeneric = systemDeviceName.trimmingCharacters(in: .whitespacesAndNewlines) == systemDeviceModel
         let deviceID = userDefaults.string(forKey: "senderStableDeviceID") ?? UUID().uuidString
         senderDeviceID = deviceID
         userDefaults.set(deviceID, forKey: "senderStableDeviceID")

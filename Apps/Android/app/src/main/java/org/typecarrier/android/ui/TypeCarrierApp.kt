@@ -89,6 +89,7 @@ import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Undo
+import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -170,7 +171,10 @@ import androidx.navigation.navArgument
 import java.io.File
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.foundation.text.KeyboardActions
 import org.typecarrier.android.copy.CarrierCopy
+import org.typecarrier.android.domain.DeviceNameEdit
 import org.typecarrier.android.BuildConfig
 import org.typecarrier.android.R
 import org.typecarrier.android.domain.AndroidCarrierRecord
@@ -1718,6 +1722,42 @@ private fun SectionCard(content: @Composable ColumnScope.() -> Unit) {
     }
 }
 
+/**
+ * A settings group laid out like the platform's own settings: an optional header above the card,
+ * list items edge to edge inside it (their own 16dp inset lines everything up), an optional footer below.
+ */
+@Composable
+private fun SettingsGroup(
+    title: String? = null,
+    footer: String? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
+        title?.let {
+            Text(
+                it,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(horizontal = 16.dp),
+            )
+        }
+        ElevatedCard(
+            colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surface),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(content = content)
+        }
+        footer?.let {
+            Text(
+                it,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 16.dp),
+            )
+        }
+    }
+}
+
 @Composable
 private fun SettingsListItem(
     headline: String,
@@ -1788,6 +1828,99 @@ private fun RecordDetailScreen(
     }
 }
 
+/**
+ * Edits this device's name: the same fields and actions as the iOS and Mac editors. The field starts
+ * with the name in use. "使用系统名称" (only while a custom name is set) only fills the field; like
+ * any edit, it takes effect on 保存, and 取消 keeps the old name.
+ * [onSave] gets the value to store ("" for the system name), or null when nothing changed.
+ */
+@Composable
+private fun DeviceNameDialog(
+    effectiveName: String,
+    customName: String,
+    systemName: String,
+    onSave: (String?) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var draft by remember { mutableStateOf(effectiveName) }
+    var systemSelected by remember { mutableStateOf(false) }
+    val pending = DeviceNameEdit.nameToSave(draft, customName, systemName, systemSelected)
+    val showsSystemName = systemSelected && draft.trim() == systemName.trim()
+    val focusRequester = remember { FocusRequester() }
+    LaunchedEffect(Unit) { focusRequester.requestFocus() }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("本机名称") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { draft = it },
+                    singleLine = true,
+                    placeholder = { Text(systemName) },
+                    trailingIcon = {
+                        if (draft.isNotEmpty()) {
+                            IconButton(onClick = { draft = "" }) {
+                                Icon(Icons.Filled.Close, contentDescription = "清空")
+                            }
+                        }
+                    },
+                    supportingText = { Text(CarrierCopy.Shared.deviceNameLengthHint) },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { if (pending != null) onSave(pending) }),
+                    modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
+                )
+                if (customName.isNotBlank()) {
+                    val enabled = !showsSystemName
+                    Surface(
+                        onClick = {
+                            draft = systemName
+                            systemSelected = true
+                        },
+                        enabled = enabled,
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                        ) {
+                            Icon(
+                                Icons.Filled.PhoneAndroid,
+                                contentDescription = null,
+                                tint = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
+                            )
+                            Column {
+                                Text(
+                                    "使用系统名称",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
+                                )
+                                Text(
+                                    systemName,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onSave(pending) }, enabled = pending != null) { Text("保存") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
+    )
+}
+
 @Composable
 private fun SettingsScreen(
     state: AndroidComposerUiState,
@@ -1796,33 +1929,42 @@ private fun SettingsScreen(
     onLaunchesIntoInputModeChange: (Boolean) -> Unit,
     onLongPressSendsReturnChange: (Boolean) -> Unit,
 ) {
-    var draftName by remember(state.senderDisplayName) { mutableStateOf(state.senderDisplayName) }
+    var editingName by remember { mutableStateOf(false) }
+    val effectiveName = state.senderDisplayName.ifBlank { state.deviceName }
+
+    if (editingName) {
+        DeviceNameDialog(
+            effectiveName = effectiveName,
+            customName = state.senderDisplayName,
+            systemName = state.deviceName,
+            onSave = { name ->
+                editingName = false
+                name?.let(onSenderDisplayNameChange)
+            },
+            onDismiss = { editingName = false },
+        )
+    }
 
     ScreenScaffold(title = "设置", onBack = onBack) {
-        SectionCard {
-            Text("发送端", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            OutlinedTextField(
-                value = draftName,
-                onValueChange = { draftName = it },
-                label = { Text("设备显示名称") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
+        SettingsGroup(
+            title = "本机名称",
+            footer = if (state.senderDisplayName.isBlank() && state.deviceNameIsGeneric) {
+                CarrierCopy.Shared.deviceNameGenericSystemName
+            } else {
+                CarrierCopy.Shared.deviceNameFooter
+            },
+        ) {
+            ListItem(
+                headlineContent = { Text(effectiveName, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                trailingContent = {
+                    Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                },
+                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                modifier = Modifier.clickable(enabled = !state.isBusy, onClickLabel = "编辑本机名称") { editingName = true },
             )
-            Text(
-                "设备会显示为 ${state.senderDisplayName.ifBlank { state.deviceName }}。留空时使用系统提供的设备名称。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Button(
-                onClick = { onSenderDisplayNameChange(draftName) },
-                enabled = draftName.trim() != state.senderDisplayName,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text("保存名称")
-            }
         }
 
-        SectionCard {
+        SettingsGroup {
             SettingsListItem(
                 headline = "启动时进入输入状态",
                 supporting = "打开应用后自动聚焦主输入框。",
@@ -1830,7 +1972,7 @@ private fun SettingsScreen(
                     Switch(checked = state.launchesIntoInputMode, onCheckedChange = onLaunchesIntoInputModeChange)
                 },
             )
-            HorizontalDivider()
+            HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
             SettingsListItem(
                 headline = "长按发送并回车",
                 supporting = "打开后，长按发送按钮到出现提示再松开，文本粘贴到 Mac 后会再按一次回车。",
