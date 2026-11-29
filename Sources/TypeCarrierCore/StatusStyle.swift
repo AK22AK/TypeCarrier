@@ -76,8 +76,9 @@ public extension CarrierRecord.Status {
         }
     }
 
-    /// The tag a sent record shows in a list, or nil when it needs none (delivered, draft).
-    var senderTagLevel: StatusLevel? {
+    /// The mark a sent record shows before its time in a list, or nil when it needs none
+    /// (delivered, draft).
+    var senderMarkLevel: StatusLevel? {
         switch self {
         case .queued, .sent: .inProgress
         case .failed: .warning
@@ -120,29 +121,6 @@ public struct StatusNote: View {
     }
 }
 
-/// A short status label on the trailing side of a list row: a small capsule in the level's color
-/// on a light tint of it. Rows that need no status (a delivered record) show none.
-public struct StatusTag: View {
-    let text: String
-    let level: StatusLevel
-
-    public init(_ text: String, level: StatusLevel) {
-        self.text = text
-        self.level = level
-    }
-
-    public var body: some View {
-        Text(text)
-            .font(.caption2.weight(.medium))
-            .foregroundStyle(level.color)
-            .lineLimit(1)
-            .fixedSize()
-            .padding(.horizontal, 7)
-            .padding(.vertical, 2)
-            .background(level.color.opacity(0.12), in: Capsule())
-    }
-}
-
 /// The note's background follows each platform's cards: tinted glass on iOS, where cards are
 /// glass; a flat tint on macOS, where management cards are flat fills.
 private struct Surface: ViewModifier {
@@ -158,7 +136,8 @@ private struct Surface: ViewModifier {
     }
 }
 
-/// The circle mark for a level that has one, in its color.
+/// The mark for a status, in its level's color: the filled circle symbol, or for in-progress a
+/// small dot (the same dot the header uses while connecting). Info has no mark.
 public struct StatusMark: View {
     let level: StatusLevel
     let size: CGFloat
@@ -173,6 +152,11 @@ public struct StatusMark: View {
             Image(systemName: symbolName)
                 .font(.system(size: size, weight: .semibold))
                 .foregroundStyle(level.color)
+        } else if level == .inProgress {
+            Circle()
+                .fill(level.color)
+                .frame(width: size * 0.5, height: size * 0.5)
+                .frame(width: size, height: size)
         }
     }
 }

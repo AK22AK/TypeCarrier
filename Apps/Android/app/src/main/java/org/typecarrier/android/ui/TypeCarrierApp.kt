@@ -1694,12 +1694,16 @@ private fun RecordRow(record: AndroidCarrierRecord, onOpen: () -> Unit, onDelete
                 Text(record.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
             },
             supportingContent = {
-                // Same as iOS: the time, and a status tag on the trailing side unless delivered.
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(record.updatedAt.toDisplayTime(), modifier = Modifier.weight(1f))
+                // Same as iOS: a mark before the time only when the record is not delivered.
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     record.status.listLevel?.let { level ->
-                        StatusTag(record.status.localizedText(), level)
+                        StatusMark(
+                            level,
+                            size = 14.dp,
+                            modifier = Modifier.semantics { contentDescription = record.status.localizedText() },
+                        )
                     }
+                    Text(record.updatedAt.toDisplayTime())
                 }
             },
             trailingContent = {
@@ -2240,7 +2244,7 @@ private fun AndroidRecordKind.localizedText(): String =
         AndroidRecordKind.Incoming -> "已接收"
     }
 
-/** The list's status tag level, or null when the record needs no tag (delivered, draft). */
+/** The list's status mark level, or null when the record needs none (delivered, draft). */
 private val AndroidRecordStatus.listLevel: StatusLevel?
     get() = when (this) {
         AndroidRecordStatus.Received,

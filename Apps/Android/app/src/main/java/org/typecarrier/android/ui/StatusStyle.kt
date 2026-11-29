@@ -14,7 +14,9 @@ import androidx.compose.material.icons.automirrored.filled.Help
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -66,11 +68,20 @@ val AndroidSelfCheckSeverity.statusLevel: StatusLevel
 val AndroidSelfCheckSeverity.icon: ImageVector
     get() = statusLevel.icon ?: Icons.AutoMirrored.Filled.Help
 
-/** The circle mark for a level that has one, in its color. */
+/**
+ * The mark for a status, in its level's color: the filled circle icon, or for in-progress a small
+ * dot (as on iOS and macOS). Info has no mark.
+ */
 @Composable
 fun StatusMark(level: StatusLevel, size: Dp = 18.dp, modifier: Modifier = Modifier) {
-    val icon = level.icon ?: return
-    Icon(icon, contentDescription = null, tint = level.color, modifier = modifier.size(size))
+    val icon = level.icon
+    if (icon != null) {
+        Icon(icon, contentDescription = null, tint = level.color, modifier = modifier.size(size))
+    } else if (level == StatusLevel.InProgress) {
+        Box(modifier = modifier.size(size), contentAlignment = Alignment.Center) {
+            Box(modifier = Modifier.size(size / 2).background(level.color, CircleShape))
+        }
+    }
 }
 
 /**
@@ -90,22 +101,5 @@ fun StatusNote(text: String, level: StatusLevel = StatusLevel.Warning, modifier:
             .fillMaxWidth()
             .background(level.color.copy(alpha = 0.12f), RoundedCornerShape(16.dp))
             .padding(horizontal = 14.dp, vertical = 10.dp),
-    )
-}
-
-/**
- * A short status label on the trailing side of a list row: a small capsule in the level's color
- * on a light tint of it, the same as StatusTag on iOS and macOS.
- */
-@Composable
-fun StatusTag(text: String, level: StatusLevel, modifier: Modifier = Modifier) {
-    Text(
-        text,
-        style = MaterialTheme.typography.labelSmall,
-        color = level.color,
-        maxLines = 1,
-        modifier = modifier
-            .background(level.color.copy(alpha = 0.12f), CircleShape)
-            .padding(horizontal = 7.dp, vertical = 2.dp),
     )
 }

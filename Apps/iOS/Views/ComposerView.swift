@@ -1666,16 +1666,19 @@ private struct CarrierRecordRow: View {
     /// The time, and on the trailing side a status tag unless the record was delivered.
     private var historyMetadataRow: some View {
         HStack(spacing: 7) {
+            // Same marks as the header: only a record that is not delivered gets one, and the
+            // detail page says what happened. The trailing side stays for the chevron.
+            if let level = record.status.senderMarkLevel {
+                StatusMark(level, size: 12)
+                    .accessibilityLabel(record.status.senderLabel)
+            }
+
             Text(updatedTimestampText)
                 .font(.caption)
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
 
             Spacer(minLength: 0)
-
-            if let level = record.status.senderTagLevel {
-                StatusTag(record.status.senderLabel, level: level)
-            }
         }
     }
 
