@@ -10,11 +10,11 @@ It uses your phone's existing keyboard and dictation tools, and handles local tr
 
 ## Current Status
 
-The current source version is **0.2.0 Beta**, with iPhone and Android senders and a macOS menu bar receiver:
+The current source version is **0.2.1 Beta**, with iPhone and Android senders and a macOS menu bar receiver:
 
-- All three platforms speak the same v2 transport: local TCP with Bonjour / mDNS discovery, end-to-end encrypted with a Noise handshake. The protocol core is written in Rust (`Core/carrier-core`) and shared by iOS, macOS and Android. Android can also connect by typing an address when discovery fails.
+- All three platforms speak the same v2 transport: local TCP with Bonjour / mDNS discovery, end-to-end encrypted with a Noise handshake. The protocol core is written in Rust (`Core/carrier-core`) and shared by iOS, macOS and Android. When discovery fails, either phone can add a device by its address and port.
 - The phone starts pairing on first connection: both screens show the same 4-digit code, and pairing completes once it is confirmed on the Mac; later connections reconnect automatically. Phones can connect to multiple Macs and select one send target. Mac accepts multiple phones and pastes their text through one arrival-order queue.
-- 0.2.0 is not protocol-compatible with 0.1.x: update all three apps together and pair once again.
+- 0.2.x is not protocol-compatible with 0.1.x: update all three apps together and pair once again.
 - Plain send and send-with-Return are supported. Automatic paste needs macOS Accessibility permission; results depend on the current focus and target app.
 - iOS provides drafts, send history, resend, and undo/redo. Drafts are stored independently; send history can be retained by count or age. Mac provides receive history (read first, edit on demand with explicit save) and a clipboard restoration toggle.
 - Connection state, self-checks, and diagnostic export are available. Foreground recovery and reconnect are implemented; reliability still needs device and network validation.
