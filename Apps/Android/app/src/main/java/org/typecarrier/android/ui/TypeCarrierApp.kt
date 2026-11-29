@@ -6,13 +6,10 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.os.SystemClock
 import android.view.HapticFeedbackConstants
 import android.widget.Toast
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -22,27 +19,16 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.selection.toggleable
-import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.ui.BiasAlignment
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.RoundRect
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.PathMeasure
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.customActions
@@ -168,6 +154,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.PopupProperties
@@ -308,8 +295,7 @@ fun TypeCarrierApp(viewModel: AndroidComposerViewModel) {
                 },
                 onClear = { viewModel.clearText() },
                 onSaveDraft = { viewModel.saveDraft() },
-                onSend = { viewModel.send() },
-                onSendReturnModeChange = viewModel::updateSendsReturnAfterPaste,
+                onSend = { pressesReturn -> viewModel.send(pressesReturn) },
                 )
             }
 
@@ -332,8 +318,7 @@ fun TypeCarrierApp(viewModel: AndroidComposerViewModel) {
                     onBack = { navController.popBackStack() },
                 onSenderDisplayNameChange = viewModel::updateSenderDisplayName,
                 onLaunchesIntoInputModeChange = viewModel::updateLaunchesIntoInputMode,
-                onSendsReturnAfterPasteChange = viewModel::updateSendsReturnAfterPaste,
-                onShowsReturnSwitchChange = viewModel::updateShowsReturnSwitch,
+                onLongPressSendsReturnChange = viewModel::updateLongPressSendsReturn,
                 )
             }
 
@@ -428,8 +413,7 @@ private fun HomeScreen(
     onCopy: () -> Unit,
     onClear: () -> Unit,
     onSaveDraft: () -> Unit,
-    onSend: () -> Unit,
-    onSendReturnModeChange: (Boolean) -> Unit,
+    onSend: (pressesReturn: Boolean) -> Unit,
 ) {
     val density = LocalDensity.current
     val focusManager = LocalFocusManager.current
@@ -504,7 +488,6 @@ private fun HomeScreen(
             state = state,
             onSaveDraft = onSaveDraft,
             onSend = onSend,
-            onSendReturnModeChange = onSendReturnModeChange,
         )
     }
 }
@@ -1389,12 +1372,9 @@ private fun EditorActionButton(
 private fun Footer(
     state: AndroidComposerUiState,
     onSaveDraft: () -> Unit,
-    onSend: () -> Unit,
-    onSendReturnModeChange: (Boolean) -> Unit,
+    onSend: (pressesReturn: Boolean) -> Unit,
 ) {
-    val view = LocalView.current
-
-    // Draft sits on its own at the start, apart from the send group (optional Return switch + Send).
+    // Draft sits on its own at the start, apart from Send.
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -1403,139 +1383,56 @@ private fun Footer(
             Icon(Icons.Default.Save, contentDescription = "保存草稿")
         }
         Spacer(modifier = Modifier.weight(1f))
-        if (state.showsReturnSwitch) {
-            ReturnSwitch(
-                checked = state.sendsReturnAfterPaste,
-                onCheckedChange = {
-                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                    onSendReturnModeChange(it)
-                },
-            )
-            Spacer(modifier = Modifier.width(16.dp))
-        }
-        SendModeButton(
+        SendButton(
             title = sendButtonText(state.sendState, state.text),
-            includesReturn = state.sendsReturnAfterPaste,
             enabled = state.canSend,
-            // With the separate switch shown, switching lives there and Send only sends.
-            opensModeMenuOnLongPress = !state.showsReturnSwitch,
+            longPressSendsReturn = state.longPressSendsReturn,
             onSend = onSend,
-            onSendReturnModeChange = onSendReturnModeChange,
         )
-    }
-}
-
-/**
- * Optional one-tap switch for the sticky send mode, as tall as the footer buttons. Off is a
- * small grey thumb on a plain track; on is a full white thumb carrying an accent Return on a
- * faintly tinted track, so position, size and icon all change together. The accent stays on the
- * small Return icon, like the send button's keycap. Mirrors `ReturnSwitch` on iOS.
- */
-@Composable
-private fun ReturnSwitch(
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-) {
-    val colors = MaterialTheme.colorScheme
-    val trackColor by animateColorAsState(
-        if (checked) colors.primary.copy(alpha = 0.15f) else colors.surfaceContainerHighest,
-        label = "returnSwitchTrack",
-    )
-    val thumbColor by animateColorAsState(
-        if (checked) colors.surface else colors.outline,
-        label = "returnSwitchThumb",
-    )
-    val thumbBias by animateFloatAsState(if (checked) 1f else -1f, label = "returnSwitchBias")
-    val thumbSize by animateDpAsState(if (checked) 32.dp else 18.dp, label = "returnSwitchThumbSize")
-    // Keeps the small thumb centred where the large one would sit.
-    val thumbInset by animateDpAsState(if (checked) 4.dp else 11.dp, label = "returnSwitchInset")
-
-    Box(
-        modifier = Modifier
-            .size(width = 64.dp, height = 40.dp)
-            .clip(CircleShape)
-            .background(trackColor)
-            .then(
-                if (checked) Modifier else Modifier.border(2.dp, colors.outline, CircleShape),
-            )
-            .toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange)
-            .semantics { contentDescription = "发送后回车" },
-    ) {
-        Box(
-            modifier = Modifier
-                .align(BiasAlignment(thumbBias, 0f))
-                .padding(horizontal = thumbInset)
-                .size(thumbSize)
-                .shadow(if (checked) 2.dp else 0.dp, CircleShape)
-                .background(thumbColor, CircleShape),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (checked) {
-                Icon(
-                    Icons.AutoMirrored.Filled.KeyboardReturn,
-                    contentDescription = null,
-                    tint = colors.primary,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
-        }
     }
 }
 
 private enum class SendPressPhase {
     Idle,
-    /** Finger down, still short enough that releasing sends. */
+    /** Finger down, still short enough that releasing sends without Return. */
     Pressing,
-    /** Past the safety threshold: the hold ring runs and releasing cancels. */
+    /** Past the safety threshold: the hold fill runs and releasing cancels. */
     Armed,
-    /** The menu opened or the finger left the button; releasing does nothing. */
-    Finished,
+    /** The ring completed and the bubble shows: releasing sends with Return. */
+    ReturnReady,
+    /** The finger left the button; releasing does nothing. */
+    Abandoned,
 }
 
-/** A touch that lands this soon after the menu closed only closed the menu; it never sends. */
-private const val SEND_MODE_MENU_DISMISS_GUARD_MILLIS = 400L
-
 /**
- * Sends on a short tap and shows whether this send ends with Return. A long press opens the
- * send-mode menu instead; see [SendButtonPressTiming] for why a press held past the safety
- * threshold can never send. Fixed width, so switching mode never shifts the layout.
+ * Sends on a tap. With "长按发送并回车" on, a long press sends and then presses Return on the
+ * Mac: past [SendButtonPressTiming.HOLD_ARMED_MILLIS] the hold fill runs and releasing cancels;
+ * at [SendButtonPressTiming.RETURN_READY_MILLIS] a bubble says that releasing sends with Return.
+ * Return is the weightier action (it can submit a chat or run a command), so it takes the
+ * deliberate gesture, and a long press that falls short sends nothing at all. With the setting
+ * off this is a plain button. Mirrors `SendButton` on iOS.
  */
 @Composable
-private fun SendModeButton(
+private fun SendButton(
     title: String,
-    includesReturn: Boolean,
     enabled: Boolean,
-    /** Off while the separate Return switch is shown: then Send only sends, however long the press. */
-    opensModeMenuOnLongPress: Boolean,
-    onSend: () -> Unit,
-    onSendReturnModeChange: (Boolean) -> Unit,
+    longPressSendsReturn: Boolean,
+    onSend: (pressesReturn: Boolean) -> Unit,
 ) {
     val view = LocalView.current
     val scope = rememberCoroutineScope()
     var phase by remember { mutableStateOf(SendPressPhase.Idle) }
-    var menuOpen by remember { mutableStateOf(false) }
-    var menuClosedAt by remember { mutableLongStateOf(0L) }
-    val ring = remember { Animatable(0f) }
+    val holdProgress = remember { Animatable(0f) }
     val currentEnabled by rememberUpdatedState(enabled)
+    val currentLongPressSendsReturn by rememberUpdatedState(longPressSendsReturn)
     val currentOnSend by rememberUpdatedState(onSend)
-    val currentOpensModeMenu by rememberUpdatedState(opensModeMenuOnLongPress)
-    val scale by animateFloatAsState(
-        targetValue = if (phase == SendPressPhase.Armed) 0.95f else 1f,
-        label = "sendPressScale",
-    )
+    val holding = phase == SendPressPhase.Armed || phase == SendPressPhase.ReturnReady
+    val scale by animateFloatAsState(if (holding) 0.95f else 1f, label = "sendPressScale")
 
     val colors = MaterialTheme.colorScheme
     val primary = colors.primary
-    // Same tonal surface as the other footer buttons in both modes; the mode shows only in the
-    // icon slot (paper plane, or an accent Return keycap), so the accent stays small. Disabled is
-    // the standard grey, and the icon still shows which mode is set.
     val containerColor = if (enabled) colors.secondaryContainer else colors.onSurface.copy(alpha = 0.12f)
     val contentColor = if (enabled) colors.onSecondaryContainer else colors.onSurface.copy(alpha = 0.38f)
-
-    fun closeMenu() {
-        menuOpen = false
-        menuClosedAt = SystemClock.uptimeMillis()
-    }
 
     Box {
         Surface(
@@ -1547,36 +1444,18 @@ private fun SendModeButton(
                     scaleX = scale
                     scaleY = scale
                 }
-                .drawWithContent {
-                    drawContent()
-                    val progress = ring.value
-                    if (phase == SendPressPhase.Armed && progress > 0f) {
-                        val outset = 4.dp.toPx()
-                        val rect = Rect(-outset, -outset, size.width + outset, size.height + outset)
-                        val radius = rect.height / 2
-                        val outline = Path().apply { addRoundRect(RoundRect(rect, CornerRadius(radius))) }
-                        val measure = PathMeasure().apply { setPath(outline, false) }
-                        val segment = Path()
-                        measure.getSegment(0f, measure.length * progress, segment, true)
-                        drawPath(
-                            segment,
-                            color = primary,
-                            style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round),
-                        )
-                    }
-                }
                 .size(width = 116.dp, height = 40.dp)
                 .semantics(mergeDescendants = true) {
                     role = Role.Button
-                    contentDescription = if (includesReturn) "发送并回车" else title
+                    contentDescription = title
                     onClick(label = "发送") {
-                        if (currentEnabled) currentOnSend()
+                        if (currentEnabled) currentOnSend(false)
                         true
                     }
-                    if (opensModeMenuOnLongPress) {
+                    if (longPressSendsReturn) {
                         customActions = listOf(
-                            CustomAccessibilityAction("发送方式") {
-                                menuOpen = true
+                            CustomAccessibilityAction("发送并回车") {
+                                if (currentEnabled) currentOnSend(true)
                                 true
                             },
                         )
@@ -1585,142 +1464,117 @@ private fun SendModeButton(
                 .pointerInput(Unit) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
-                        if (menuOpen ||
-                            SystemClock.uptimeMillis() - menuClosedAt < SEND_MODE_MENU_DISMISS_GUARD_MILLIS
-                        ) {
-                            // This touch closes the menu; let it finish without doing anything.
-                            do {
-                                val event = awaitPointerEvent()
-                            } while (event.changes.any { it.pressed })
-                            return@awaitEachGesture
-                        }
-
                         phase = SendPressPhase.Pressing
                         val timer = scope.launch {
-                            // Without the long-press menu this is a plain button: any release on it sends.
-                            if (!currentOpensModeMenu) return@launch
+                            // With the setting off, or nothing to send, this is a plain button.
+                            if (!currentLongPressSendsReturn || !currentEnabled) return@launch
                             delay(SendButtonPressTiming.HOLD_ARMED_MILLIS)
                             if (phase != SendPressPhase.Pressing) return@launch
                             phase = SendPressPhase.Armed
                             view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                            val ringMillis = SendButtonPressTiming.MENU_OPENS_MILLIS - SendButtonPressTiming.HOLD_ARMED_MILLIS
-                            ring.snapTo(0f)
-                            launch { ring.animateTo(1f, tween(ringMillis.toInt(), easing = LinearEasing)) }
-                            delay(ringMillis)
+                            val fillMillis = SendButtonPressTiming.RETURN_READY_MILLIS - SendButtonPressTiming.HOLD_ARMED_MILLIS
+                            holdProgress.snapTo(0f)
+                            launch { holdProgress.animateTo(1f, tween(fillMillis.toInt(), easing = LinearEasing)) }
+                            delay(fillMillis)
                             if (phase != SendPressPhase.Armed) return@launch
-                            phase = SendPressPhase.Finished
+                            phase = SendPressPhase.ReturnReady
                             view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                            menuOpen = true
                         }
 
-                        var sends = false
+                        var endedPhase = SendPressPhase.Idle
                         try {
                             val slop = 24.dp.toPx()
                             while (true) {
-                                val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id }
-                                if (change == null || !change.pressed) break
+                                val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                                // Checked on the release too: lifting outside the button cancels.
                                 val p = change.position
                                 val outside = p.x < -slop || p.y < -slop ||
                                     p.x > size.width + slop || p.y > size.height + slop
-                                if (outside && phase != SendPressPhase.Finished) {
-                                    phase = SendPressPhase.Finished
+                                if (outside && phase != SendPressPhase.Abandoned) {
+                                    phase = SendPressPhase.Abandoned
+                                    timer.cancel()
+                                    scope.launch { holdProgress.snapTo(0f) }
                                 }
+                                if (!change.pressed) break
                             }
-                            sends = phase == SendPressPhase.Pressing
+                            endedPhase = phase
                         } finally {
                             timer.cancel()
                             phase = SendPressPhase.Idle
-                            scope.launch { ring.snapTo(0f) }
+                            scope.launch { holdProgress.snapTo(0f) }
                         }
-                        if (sends && currentEnabled) currentOnSend()
+                        if (!currentEnabled) return@awaitEachGesture
+                        when (endedPhase) {
+                            SendPressPhase.Pressing -> currentOnSend(false)
+                            SendPressPhase.ReturnReady -> currentOnSend(true)
+                            else -> Unit
+                        }
                     }
                 },
         ) {
-            Row(
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (includesReturn) {
-                    Box(
-                        modifier = Modifier
-                            .size(22.dp)
-                            .background(
-                                if (enabled) primary else colors.onSurface.copy(alpha = 0.38f),
-                                RoundedCornerShape(6.dp),
-                            ),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.KeyboardReturn,
-                            contentDescription = null,
-                            tint = colors.onPrimary,
-                            modifier = Modifier.size(15.dp),
-                        )
-                    }
-                } else {
+            // Hold progress fills the capsule from the leading edge, inside its clip.
+            Box(contentAlignment = Alignment.CenterStart) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .fillMaxWidth(holdProgress.value)
+                        .background(primary.copy(alpha = 0.18f)),
+                )
+                Row(
+                    modifier = Modifier.fillMaxSize(),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(20.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(title, style = MaterialTheme.typography.labelLarge)
                 }
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(title, style = MaterialTheme.typography.labelLarge)
             }
         }
-        DropdownMenu(
-            expanded = menuOpen,
-            onDismissRequest = { closeMenu() },
-            modifier = Modifier.widthIn(min = 200.dp),
-            properties = PopupProperties(focusable = false),
-        ) {
-            SendModeMenuItem(
-                text = "只发送",
-                icon = Icons.AutoMirrored.Filled.Send,
-                selected = !includesReturn,
-                onClick = {
-                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                    onSendReturnModeChange(false)
-                    closeMenu()
-                },
-            )
-            SendModeMenuItem(
-                text = "发送并回车",
-                icon = Icons.AutoMirrored.Filled.KeyboardReturn,
-                selected = includesReturn,
-                onClick = {
-                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                    onSendReturnModeChange(true)
-                    closeMenu()
-                },
+        if (phase == SendPressPhase.ReturnReady) {
+            ReleaseToSendWithReturnBubble(
+                // Right-aligned with the button, 14dp above it, without taking layout space.
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .layout { measurable, constraints ->
+                        val placeable = measurable.measure(
+                            constraints.copy(minWidth = 0, minHeight = 0, maxWidth = Constraints.Infinity),
+                        )
+                        layout(0, 0) {
+                            placeable.place(-placeable.width, -placeable.height - 14.dp.roundToPx())
+                        }
+                    },
             )
         }
     }
 }
 
+/** Shown above the send button once a long press is ready to send with Return. */
 @Composable
-private fun SendModeMenuItem(
-    text: String,
-    icon: ImageVector,
-    selected: Boolean,
-    onClick: () -> Unit,
-) {
-    DropdownMenuItem(
-        text = { Text(text, style = MaterialTheme.typography.bodyLarge) },
-        leadingIcon = {
-            if (selected) {
-                Icon(
-                    Icons.Default.Check,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(20.dp),
-                )
-            } else {
-                Spacer(modifier = Modifier.size(20.dp))
-            }
-        },
-        trailingIcon = {
-            Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        },
-        onClick = onClick,
-        modifier = Modifier.semantics { this.selected = selected },
-    )
+private fun ReleaseToSendWithReturnBubble(modifier: Modifier = Modifier) {
+    // A light card bubble like the iOS one: accent only on the Return icon.
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        shadowElevation = 6.dp,
+        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = modifier,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                Icons.AutoMirrored.Filled.KeyboardReturn,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(16.dp),
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("松开即发送并回车", style = MaterialTheme.typography.labelLarge)
+        }
+    }
 }
 
 
@@ -1940,8 +1794,7 @@ private fun SettingsScreen(
     onBack: () -> Unit,
     onSenderDisplayNameChange: (String) -> Unit,
     onLaunchesIntoInputModeChange: (Boolean) -> Unit,
-    onSendsReturnAfterPasteChange: (Boolean) -> Unit,
-    onShowsReturnSwitchChange: (Boolean) -> Unit,
+    onLongPressSendsReturnChange: (Boolean) -> Unit,
 ) {
     var draftName by remember(state.senderDisplayName) { mutableStateOf(state.senderDisplayName) }
 
@@ -1979,23 +1832,12 @@ private fun SettingsScreen(
             )
             HorizontalDivider()
             SettingsListItem(
-                headline = "发送后回车",
-                supporting = "文本粘贴到 Mac 后再按一次回车。平时长按发送按钮切换。",
+                headline = "长按发送并回车",
+                supporting = "打开后，长按发送按钮到出现提示再松开，文本粘贴到 Mac 后会再按一次回车。",
                 trailing = {
                     Switch(
-                        checked = state.sendsReturnAfterPaste,
-                        onCheckedChange = onSendsReturnAfterPasteChange,
-                    )
-                },
-            )
-            HorizontalDivider()
-            SettingsListItem(
-                headline = "显示独立回车开关",
-                supporting = "打开后改用发送按钮旁的开关切换，长按发送按钮不再弹出菜单。",
-                trailing = {
-                    Switch(
-                        checked = state.showsReturnSwitch,
-                        onCheckedChange = onShowsReturnSwitchChange,
+                        checked = state.longPressSendsReturn,
+                        onCheckedChange = onLongPressSendsReturnChange,
                     )
                 },
             )

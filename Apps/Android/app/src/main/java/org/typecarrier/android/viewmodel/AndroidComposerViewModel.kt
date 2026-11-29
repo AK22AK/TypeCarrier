@@ -70,8 +70,7 @@ data class AndroidComposerUiState(
     val pairingPrompt: AndroidPairingPrompt? = null,
     val senderDisplayName: String = "",
     val launchesIntoInputMode: Boolean = true,
-    val showsReturnSwitch: Boolean = false,
-    val sendsReturnAfterPaste: Boolean = false,
+    val longPressSendsReturn: Boolean = false,
     val deviceName: String = "Android",
     val canConnect: Boolean = false,
     val isBusy: Boolean = false,
@@ -192,8 +191,7 @@ class AndroidComposerViewModel(
             manualPort = repository.manualPort,
             senderDisplayName = repository.senderDisplayName,
             launchesIntoInputMode = repository.launchesIntoInputMode,
-            showsReturnSwitch = repository.showsReturnSwitch,
-            sendsReturnAfterPaste = repository.sendsReturnAfterPaste,
+            longPressSendsReturn = repository.longPressSendsReturn,
             deviceName = repository.deviceName,
             records = recordStore.records,
             drafts = recordStore.drafts,
@@ -675,15 +673,10 @@ class AndroidComposerViewModel(
         recordDiagnostic("settings.launchesIntoInputMode.updated", "launchesIntoInputMode=$value")
     }
 
-    fun updateShowsReturnSwitch(value: Boolean) {
-        repository.showsReturnSwitch = value
-        _uiState.update { it.copy(showsReturnSwitch = value).withDerivedValues(repository) }
-        recordDiagnostic("settings.showsReturnSwitch.updated", "showsReturnSwitch=$value")
-    }
-
-    fun updateSendsReturnAfterPaste(value: Boolean) {
-        repository.sendsReturnAfterPaste = value
-        _uiState.update { it.copy(sendsReturnAfterPaste = value).withDerivedValues(repository) }
+    fun updateLongPressSendsReturn(value: Boolean) {
+        repository.longPressSendsReturn = value
+        _uiState.update { it.copy(longPressSendsReturn = value).withDerivedValues(repository) }
+        recordDiagnostic("settings.longPressSendsReturn.updated", "longPressSendsReturn=$value")
     }
 
     fun updateText(value: String) {
@@ -1005,7 +998,8 @@ class AndroidComposerViewModel(
         repository.discoveryPrecondition.value == AndroidDiscoveryPrecondition.Available
 
 
-    fun send(): Job = scope.launch {
+    /** Sends the editor text; with [pressesReturn] the Mac presses Return after pasting. */
+    fun send(pressesReturn: Boolean = false): Job = scope.launch {
         val state = _uiState.value
         if (!state.canSend) {
             failSend(CarrierCopy.Sender.sendEmpty)
@@ -1036,7 +1030,7 @@ class AndroidComposerViewModel(
                 target = target ?: throw CarrierUserFacingException(CarrierCopy.Sender.sendTargetRequired),
                 text = textToSend,
                 senderDisplayName = state.senderDisplayName.ifBlank { state.deviceName },
-                postPasteAction = if (state.sendsReturnAfterPaste) {
+                postPasteAction = if (pressesReturn) {
                     CarrierPostPasteAction.PressReturn
                 } else {
                     null
