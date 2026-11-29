@@ -1,6 +1,7 @@
 import AppKit
 import Darwin
 import SwiftUI
+import TypeCarrierCore
 
 @main
 struct TypeCarrierMacApp: App {
@@ -82,12 +83,14 @@ private struct MenuBarStatusIcon: View {
 
     /// The label re-renders on every store change; draw each of the three icons once.
     @MainActor private static let icons: [MenuBarStatusIconState: NSImage] = Dictionary(
-        uniqueKeysWithValues: [MenuBarStatusIconState.idle, .connected, .warning].map { ($0, NSImage.typeCarrierMenuBarStatusIcon(state: $0)) }
+        uniqueKeysWithValues: [MenuBarStatusIconState.idle, .connected, .warning, .error].map { ($0, NSImage.typeCarrierMenuBarStatusIcon(state: $0)) }
     )
 
     private var state: MenuBarStatusIconState {
-        if ReceiverManagementPresentation(summary: store.receiverStatusSummary, accessibilityTrusted: store.accessibilityTrusted).needsAttention {
-            return .warning
+        switch ReceiverManagementPresentation(summary: store.receiverStatusSummary, accessibilityTrusted: store.accessibilityTrusted).level {
+        case .error: return .error
+        case .warning: return .warning
+        default: break
         }
 
         return store.receiverDisplayConnectionState.isConnected ? .connected : .idle
@@ -106,6 +109,7 @@ private enum MenuBarStatusIconState {
     case idle
     case connected
     case warning
+    case error
 }
 
 private extension NSImage {
@@ -219,10 +223,14 @@ private extension MenuBarStatusIconState {
         switch self {
         case .idle:
             return nil
+        // The menu bar icon stays a single-color template, as the system expects; the badge
+        // shape carries the level.
         case .connected:
-            return "checkmark.circle.fill"
+            return StatusLevel.ok.symbolName
         case .warning:
-            return "exclamationmark.triangle.fill"
+            return StatusLevel.warning.symbolName
+        case .error:
+            return StatusLevel.error.symbolName
         }
     }
 }

@@ -6,9 +6,16 @@ struct ReceiverManagementPresentation {
     let accessibilityTrusted: Bool
     var canReceive: Bool { summary.hasUsableEndpoint && !summary.requiresGlobalAttention }
     var needsAttention: Bool { !canReceive || summary.overallHealth != .ok || !accessibilityTrusted }
+    /// Cannot receive is an error; partly working or no paste permission is a warning.
+    var level: StatusLevel {
+        if !canReceive { return .error }
+        if summary.overallHealth != .ok || !accessibilityTrusted { return .warning }
+        return .ok
+    }
     var title: String {
         if !canReceive { return "暂时无法接收" }
         if summary.overallHealth == .degraded { return "部分入口异常" }
+        if !accessibilityTrusted { return "可以接收 · 粘贴需授权" }
         return summary.connectedDevices.isEmpty ? "正在等待设备" : "可以接收"
     }
     var detail: String {

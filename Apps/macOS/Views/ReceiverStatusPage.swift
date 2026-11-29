@@ -21,8 +21,7 @@ struct ReceiverStatusPage: View {
                     VStack(alignment: .leading, spacing: 3) {
                         Text("接收器").font(.system(size: 13, weight: .medium))
                         HStack(spacing: 5) {
-                            Circle().fill(presentation.canReceive ? (summary.overallHealth == .degraded ? Color.orange : Color.green) : Color.orange)
-                                .frame(width: 6, height: 6)
+                            StatusMark(presentation.level, size: 12)
                             Text(presentation.title).font(.system(size: 12)).foregroundStyle(.secondary)
                         }
                     }
@@ -35,26 +34,13 @@ struct ReceiverStatusPage: View {
                 .frame(minHeight: 60, alignment: .leading)
             }
 
-            if !store.accessibilityTrusted {
-                MacManagementGroup {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Label(presentation.canReceive ? "可以接收文本；自动粘贴需要辅助功能授权。" : "自动粘贴需要辅助功能授权。", systemImage: "lock.open")
-                            .foregroundStyle(.secondary)
-                        Button("处理自动粘贴权限", action: showDiagnostics)
-                    }.padding(16)
-                }
-            }
-            if !summary.issues.isEmpty || !presentation.canReceive {
-                MacManagementGroup {
-                    VStack(alignment: .leading, spacing: 12) {
-                        ForEach(Array(summary.issues.enumerated()), id: \.offset) { _, issue in
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(issue.message.localizedDiagnosticMessageText)
-                                Text(issue.impact.localizedManagementText).font(.system(size: 12)).foregroundStyle(.secondary)
-                            }
-                        }
-                        Button("前往诊断与测试", action: showDiagnostics)
-                    }.padding(16)
+            // What is wrong, one line each. The status row above carries the mark and the only
+            // "处理问题" button; paste permission is already in its title.
+            if !summary.issues.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(Array(summary.issues.enumerated()), id: \.offset) { _, issue in
+                        StatusNote(issue.message.localizedDiagnosticMessageText, level: presentation.level, cornerRadius: 10)
+                    }
                 }
             }
             if !summary.connectedDevices.isEmpty {
@@ -105,7 +91,7 @@ struct ReceiverStatusPage: View {
                         LabeledContent("服务标识", value: CarrierV2Receiver.serviceType)
                         LabeledContent("接收入口", value: v2Availability)
                         LabeledContent("已配对设备", value: store.v2Receiver.pairedDevices.map(\.deviceName).joined(separator: "、"))
-                        Text(store.v2Receiver.manualConnectionHints).textSelection(.enabled).foregroundStyle(.secondary)
+                        manualAddInfo
                         if let error = store.v2Receiver.lastErrorMessage { Text(error).textSelection(.enabled) }
                         Button("重启接收器") { store.restartFromUserAction() }
                         Text("会中断当前连接，手机可能需要重新连接。")
@@ -133,6 +119,30 @@ struct ReceiverStatusPage: View {
         .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
     }
 
+    /// What a phone types in "手动添加设备" when it does not find this Mac nearby.
+    private var manualAddInfo: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            LabeledContent("手动添加地址") {
+                let addresses = store.v2Receiver.manualConnectionAddresses
+                if addresses.isEmpty {
+                    Text("未连接局域网").foregroundStyle(.secondary)
+                } else {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(addresses, id: \.address) { item in
+                            Text(item.address) + Text(item.isVPN ? "（VPN）" : "").foregroundStyle(.secondary)
+                        }
+                    }
+                    .textSelection(.enabled)
+                }
+            }
+            LabeledContent("端口") {
+                Text(store.v2Receiver.manualConnectionPort).textSelection(.enabled)
+            }
+            Text("手机找不到这台 Mac 时，在手机设备页点“手动添加设备”，填写这里的地址和端口。")
+                .font(.system(size: 12)).foregroundStyle(.secondary)
+        }
+    }
+
     private var v2Availability: String {
         switch store.v2Receiver.state {
         case .stopped: "未启动"
@@ -142,14 +152,6 @@ struct ReceiverStatusPage: View {
     }
 }
 
-private extension ReceiverIssueImpact {
-    var localizedManagementText: String {
-        switch self {
-        case .allDevices: "影响所有设备"
-        case .receiver: "影响所有手机的连接"
-        }
-    }
-}
 
 
 /// Network-style page: adaptive width, anchored to the detail leading edge.

@@ -21,7 +21,8 @@ public enum CarrierV2PairingState: Equatable, Sendable {
 ///
 /// Searching is bounded: when nothing connects within `searchTimeout`, it stops browsing and
 /// dialing and reports `searchTimedOut` until the person retries. A search hold (the Mac list)
-/// keeps it searching for as long as the hold lasts.
+/// keeps it searching for as long as the hold lasts. In the background the app suspends the
+/// search (`suspendSearch()`): established sessions stay, nothing is browsed or dialed.
 @MainActor
 public final class CarrierV2Client: ObservableObject {
     public typealias EnvelopeHandler = (CarrierEnvelope, CarrierPeer) -> Void
@@ -29,17 +30,22 @@ public final class CarrierV2Client: ObservableObject {
     public static let serviceType = "_typecarrier-v2._tcp"
     public static let deviceIDTXTKey = "id"
     /// A cached address that does not answer this fast is probably stale; fall back to Bonjour.
-    static let cachedEndpointTimeout: Duration = .milliseconds(1_200)
-    static let retryDelays: [Duration] = [.milliseconds(300), .seconds(1), .seconds(2), .seconds(4)]
-    public nonisolated static let defaultSearchTimeout: Duration = .seconds(15)
-    public nonisolated static let searchTimedOutMessage = "未找到设备"
+    static let cachedEndpointTimeout: Duration = CarrierTiming.cachedAddressConnectTimeout
+    /// Wait before each redial of a receiver; the last value repeats (Configs/timing.toml).
+    static let retryDelays: [Duration] = CarrierTiming.reconnectBackoff
+    public nonisolated static let defaultSearchTimeout: Duration = CarrierTiming.searchTimeout
+    public nonisolated static let searchTimedOutMessage = CarrierCopy.Sender.searchTimedOutTitle
     private static let endpointCacheKey = "CarrierV2LastEndpoints"
+    private static let disconnectedKey = "CarrierV2DisconnectedReceivers"
 
     @Published public private(set) var connectionState: ConnectionState = .idle
     @Published public private(set) var connectedPeers: [CarrierPeer] = []
     @Published public private(set) var connectingPeers: [CarrierPeer] = []
     @Published public private(set) var availableReceivers: [CarrierV2DiscoveredReceiver] = []
     @Published public private(set) var pairedReceivers: [CarrierV2PairedDevice] = []
+    /// Paired receivers the person disconnected. They stay paired but are not dialed until the
+    /// person connects again; this survives relaunches.
+    @Published public private(set) var disconnectedReceiverIDs: Set<String> = []
     @Published public private(set) var pairing: CarrierV2PairingState?
     @Published public private(set) var diagnostics: CarrierDiagnostics
     /// True after a search ran out without connecting; browsing and dialing are stopped.
@@ -65,9 +71,10 @@ public final class CarrierV2Client: ObservableObject {
     private var pairingLink: CarrierV2Link?
     private var events: [CarrierDiagnosticEvent] = []
     private let searchTimeout: Duration
-    private var nextSearchTimeout: Duration?
     private var searchTimeoutTask: Task<Void, Never>?
     private var searchHolds = 0
+    /// The app is in the background: keep established sessions, but do not browse or dial.
+    private var isSearchSuspended = false
 
     public init(
         displayName: String,
@@ -87,6 +94,7 @@ public final class CarrierV2Client: ObservableObject {
         diagnosticLogStore = diagnosticLogFileURL.flatMap { try? CarrierDiagnosticLogStore(fileURL: $0) }
         diagnostics = CarrierDiagnostics(role: "sender.v2", localPeerName: displayName, serviceType: Self.serviceType)
         pairedReceivers = (try? trustStore.pairedDevices()) ?? []
+        disconnectedReceiverIDs = Set(defaults.stringArray(forKey: Self.disconnectedKey) ?? [])
     }
 
     // MARK: - Lifecycle
@@ -102,8 +110,8 @@ public final class CarrierV2Client: ObservableObject {
     public func stop() {
         guard isRunning else { return }
         isRunning = false
+        isSearchSuspended = false
         cancelSearchTimeout()
-        nextSearchTimeout = nil
         searchTimedOut = false
         browser?.cancel()
         browser = nil
@@ -117,16 +125,6 @@ public final class CarrierV2Client: ObservableObject {
         availableReceivers = []
         refreshState()
         recordDiagnosticMarker("service.stop", message: "Stopped v2 sender.")
-    }
-
-    /// Gives the search that is running now (or the next one) a longer deadline, used when the app
-    /// comes back from the background and the network may still be waking up.
-    public func extendCurrentSearchTimeoutForResumeRecovery(to timeout: Duration) {
-        guard connectedPeers.isEmpty, !searchTimedOut else { return }
-        nextSearchTimeout = timeout
-        if searchTimeoutTask != nil {
-            scheduleSearchTimeout()
-        }
     }
 
     // MARK: - Search lifetime
@@ -147,7 +145,7 @@ public final class CarrierV2Client: ObservableObject {
     public func beginSearchHold() {
         searchHolds += 1
         cancelSearchTimeout()
-        if isRunning, searchTimedOut {
+        if isRunning, searchTimedOut, !isSearchSuspended {
             recordDiagnosticMarker("v2.search.retry", message: "Searching again for the Mac list.")
             beginSearch()
         }
@@ -156,6 +154,53 @@ public final class CarrierV2Client: ObservableObject {
     public func endSearchHold() {
         searchHolds = max(0, searchHolds - 1)
         refreshState()
+    }
+
+    /// Stops browsing and dialing right away and keeps established sessions (the app went to the
+    /// background). A session that drops meanwhile is redialed by `resumeSearch()`.
+    public func suspendSearch() {
+        guard isRunning, !isSearchSuspended else { return }
+        isSearchSuspended = true
+        cancelSearchTimeout()
+        browser?.cancel()
+        browser = nil
+        attemptTasks.values.forEach { $0.cancel() }
+        attemptTasks = [:]
+        let unfinished = links.filter { !$0.value.isEstablished }
+        unfinished.keys.forEach { links[$0] = nil }
+        unfinished.values.forEach { $0.close() }
+        recordDiagnosticMarker("v2.search.suspended", message: "Suspended searching; kept \(links.count) session(s).")
+        refreshState()
+    }
+
+    /// Closes established sessions that have heard nothing from the receiver for longer than
+    /// `silence` and redials them, as a drop. Heartbeats arrive every 10 s, so a longer silence
+    /// means the session went stale while the app was in the background, even though the 25 s
+    /// heartbeat timeout has not fired yet. Returns how many sessions it closed.
+    @discardableResult
+    public func reconnectSilentSessions(olderThan silence: Duration = CarrierTiming.staleConnection) -> Int {
+        let now = ContinuousClock.now
+        let stale = links.filter { _, link in
+            guard link.isEstablished, let last = link.lastReceivedAt else { return false }
+            return now - last > silence
+        }
+        for (receiverID, link) in stale {
+            recordDiagnosticMarker(
+                "v2.session.stale",
+                message: "Heard nothing for over \(silence); reconnecting.",
+                peerName: receiverName(receiverID)
+            )
+            link.close()
+        }
+        return stale.count
+    }
+
+    /// Searches and dials again after `suspendSearch()`, with a fresh search deadline.
+    public func resumeSearch() {
+        guard isRunning, isSearchSuspended else { return }
+        isSearchSuspended = false
+        recordDiagnosticMarker("v2.search.resumed", message: "Resumed searching.")
+        beginSearch()
     }
 
     private func beginSearch() {
@@ -172,7 +217,7 @@ public final class CarrierV2Client: ObservableObject {
 
     private func scheduleSearchTimeout() {
         searchTimeoutTask?.cancel()
-        let timeout = nextSearchTimeout ?? searchTimeout
+        let timeout = searchTimeout
         searchTimeoutTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: timeout)
             guard !Task.isCancelled else { return }
@@ -190,7 +235,6 @@ public final class CarrierV2Client: ObservableObject {
         // Something is dialing, pairing, or holding the search open: refreshState() arms a new
         // deadline once the client is back to plain searching.
         guard isRunning, links.isEmpty, pairingLink == nil, searchHolds == 0 else { return }
-        nextSearchTimeout = nil
         searchTimedOut = true
         browser?.cancel()
         browser = nil
@@ -219,16 +263,35 @@ public final class CarrierV2Client: ObservableObject {
 
     public func pair(with receiver: CarrierV2DiscoveredReceiver) {
         guard let endpoint = browsedEndpoints[receiver.id]?.endpoint else {
-            pairing = .failed("找不到 \(receiver.name)，请确认它上面的 TypeCarrier 已打开。")
+            pairing = .failed(CarrierCopy.Sender.pairingNotFound(device: receiver.name))
             return
         }
+        startPairing(endpoint: endpoint, receiverName: receiver.name, isManual: false)
+    }
+
+    /// Pairs with a receiver at an address typed by the person, for when Bonjour does not find it.
+    /// The receiver shows its address and port in its advanced information.
+    public func pair(host: String, port: UInt16) {
+        let host = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !host.isEmpty, let endpointPort = NWEndpoint.Port(rawValue: port), port > 0 else {
+            pairing = .failed(CarrierCopy.Sender.connectManualUnreachable)
+            return
+        }
+        startPairing(
+            endpoint: .hostPort(host: NWEndpoint.Host(host), port: endpointPort),
+            receiverName: "\(host):\(port)",
+            isManual: true
+        )
+    }
+
+    private func startPairing(endpoint: NWEndpoint, receiverName: String, isManual: Bool) {
         cancelPairing()
-        pairing = .connecting(receiverName: receiver.name)
+        pairing = .connecting(receiverName: receiverName)
         let link = makeLink(endpoint: endpoint, role: .initiator(.pair, remoteStaticKey: nil)) { [weak self] link, event in
-            self?.handlePairing(event, link: link, receiverName: receiver.name)
+            self?.handlePairing(event, link: link, receiverName: receiverName, isManual: isManual)
         }
         pairingLink = link
-        recordDiagnosticMarker("v2.pairing.start", message: "Pairing with \(endpoint).", peerName: receiver.name)
+        recordDiagnosticMarker("v2.pairing.start", message: "Pairing with \(endpoint)\(isManual ? " (typed address)" : "").", peerName: receiverName)
         link?.start()
     }
 
@@ -244,7 +307,41 @@ public final class CarrierV2Client: ObservableObject {
         pairing = nil
     }
 
+    /// Closes the session to a paired receiver and stops dialing it until `reconnect(deviceID:)`.
+    public func disconnect(deviceID: String) {
+        setDisconnected(true, deviceID: deviceID)
+        attemptTasks.removeValue(forKey: deviceID)?.cancel()
+        links.removeValue(forKey: deviceID)?.close()
+        recordDiagnosticMarker("v2.disconnect", message: "Disconnected by the person.", peerName: receiverName(deviceID))
+        refreshState()
+    }
+
+    /// Dials a receiver the person disconnected earlier, right away.
+    public func reconnect(deviceID: String) {
+        setDisconnected(false, deviceID: deviceID)
+        failureCounts[deviceID] = nil
+        recordDiagnosticMarker("v2.reconnect", message: "Connecting again at the person's request.", peerName: receiverName(deviceID))
+        if isRunning, searchTimedOut {
+            beginSearch()
+        } else {
+            connect(to: deviceID)
+        }
+    }
+
+    private func setDisconnected(_ disconnected: Bool, deviceID: String) {
+        var ids = disconnectedReceiverIDs
+        if disconnected { ids.insert(deviceID) } else { ids.remove(deviceID) }
+        guard ids != disconnectedReceiverIDs else { return }
+        disconnectedReceiverIDs = ids
+        defaults.set(ids.sorted(), forKey: Self.disconnectedKey)
+    }
+
+    private func receiverName(_ deviceID: String) -> String? {
+        pairedReceivers.first { $0.deviceID == deviceID }?.deviceName
+    }
+
     public func unpair(deviceID: String) {
+        setDisconnected(false, deviceID: deviceID)
         try? trustStore.unpair(deviceID: deviceID)
         pairedReceivers = (try? trustStore.pairedDevices()) ?? []
         attemptTasks.removeValue(forKey: deviceID)?.cancel()
@@ -254,7 +351,7 @@ public final class CarrierV2Client: ObservableObject {
         refreshState()
     }
 
-    private func handlePairing(_ event: CarrierV2Link.Event, link: CarrierV2Link, receiverName: String) {
+    private func handlePairing(_ event: CarrierV2Link.Event, link: CarrierV2Link, receiverName: String, isManual: Bool) {
         guard link === pairingLink else { return }
         switch event {
         case .tcpReady:
@@ -270,6 +367,7 @@ public final class CarrierV2Client: ObservableObject {
                 lastConnectedAt: Date()
             ))
             pairedReceivers = (try? trustStore.pairedDevices()) ?? []
+            setDisconnected(false, deviceID: peer.info.deviceID)
             cacheEndpoint(of: link, for: peer.info.deviceID)
             recordDiagnosticMarker("v2.pairing.confirmed", message: "Paired.", peerName: peer.info.deviceName)
             pairing = nil
@@ -283,14 +381,25 @@ public final class CarrierV2Client: ObservableObject {
             pairingLink = nil
             let message: String
             switch reason {
-            case .pairingRejected: message = "设备拒绝了配对，可以重新发起。"
-            case .pairingNotOpen: message = "设备正在处理另一个配对请求，请稍后重试。"
-            case .unsupportedVersion: message = "设备上的 TypeCarrier 版本不兼容，请把两边都更新到最新版。"
-            case .handshakeFailed: message = "设备未响应或配对失败，请重试。"
-            default: message = networkError == nil ? "配对已取消。" : "连接失败。确认对方的 TypeCarrier 已打开，然后重试。"
+            case .pairingRejected: message = CarrierCopy.Sender.pairingRejected(device: receiverName)
+            case .pairingNotOpen: message = CarrierCopy.Sender.pairingBusy(device: receiverName)
+            case .unsupportedVersion: message = CarrierCopy.Sender.pairingVersionIncompatible
+            case .handshakeFailed: message = CarrierCopy.Sender.pairingUnfinished
+            default:
+                if networkError == nil {
+                    message = CarrierCopy.Sender.pairingUnfinished
+                } else if isManual {
+                    message = CarrierCopy.Sender.connectManualUnreachable
+                } else {
+                    message = CarrierCopy.Sender.connectUnreachable(device: receiverName)
+                }
             }
             pairing = .failed(message)
-            recordDiagnosticMarker("v2.pairing.failed", message: message, peerName: receiverName)
+            recordDiagnosticMarker(
+                "v2.pairing.failed",
+                message: "reason=\(reason.map(\.rawValue) ?? "none") network=\(networkError ?? "none")",
+                peerName: receiverName
+            )
             refreshState()
         }
     }
@@ -298,7 +407,8 @@ public final class CarrierV2Client: ObservableObject {
     // MARK: - Connecting to paired receivers
 
     private func connect(to receiverID: String) {
-        guard isRunning, links[receiverID] == nil, attemptTasks[receiverID] == nil,
+        guard isRunning, !isSearchSuspended, links[receiverID] == nil, attemptTasks[receiverID] == nil,
+              !disconnectedReceiverIDs.contains(receiverID),
               let receiver = pairedReceivers.first(where: { $0.deviceID == receiverID }) else { return }
         let delayIndex = failureCounts[receiverID].map { min($0 - 1, Self.retryDelays.count - 1) }
         attemptTasks[receiverID] = Task { @MainActor [weak self] in
@@ -312,14 +422,14 @@ public final class CarrierV2Client: ObservableObject {
     }
 
     private func dial(_ receiver: CarrierV2PairedDevice) async {
-        guard isRunning, links[receiver.deviceID] == nil else { return }
+        guard isRunning, !isSearchSuspended, links[receiver.deviceID] == nil else { return }
         // Fast path: the last address that worked. Only Bonjour can tell us about a new one.
         if let cached = cachedEndpoint(for: receiver.deviceID) {
             if await attempt(receiver, endpoint: cached, source: "cache", tcpTimeout: Self.cachedEndpointTimeout) {
                 return
             }
         }
-        guard isRunning, links[receiver.deviceID] == nil else { return }
+        guard isRunning, !isSearchSuspended, links[receiver.deviceID] == nil else { return }
         if let browsed = browsedEndpoints[receiver.deviceID]?.endpoint {
             _ = await attempt(receiver, endpoint: browsed, source: "bonjour", tcpTimeout: nil)
             return
@@ -430,7 +540,7 @@ public final class CarrierV2Client: ObservableObject {
         onEvent: @escaping (CarrierV2Link, CarrierV2Link.Event) -> Void
     ) -> CarrierV2Link? {
         guard let staticKey = try? trustStore.identityKey() else {
-            connectionState = .failed("无法读取钥匙串中的设备密钥")
+            connectionState = .failed(CarrierCopy.Sender.connectIdentityUnavailable)
             return nil
         }
         let parameters = NWParameters.tcp
@@ -570,14 +680,13 @@ public final class CarrierV2Client: ObservableObject {
 
         if !established.isEmpty {
             cancelSearchTimeout()
-            nextSearchTimeout = nil
             if searchTimedOut, isRunning {
                 // Paired from the last results after a timeout: keep browsing so a later drop
                 // can find the receiver again.
                 searchTimedOut = false
                 if browser == nil { startBrowser() }
             }
-        } else if state == .searching, searchTimeoutTask == nil, searchHolds == 0, pairingLink == nil {
+        } else if state == .searching, searchTimeoutTask == nil, searchHolds == 0, pairingLink == nil, !isSearchSuspended {
             scheduleSearchTimeout()
         }
         if connectionState != state { connectionState = state }

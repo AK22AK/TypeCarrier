@@ -7,13 +7,17 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import org.typecarrier.android.copy.CarrierCopy
 import org.typecarrier.android.diagnostics.AndroidDiagnosticLogStore
 import org.typecarrier.android.protocol.CarrierDeliveryReceipt
 import org.typecarrier.android.protocol.CarrierPostPasteAction
@@ -21,9 +25,12 @@ import org.typecarrier.android.storage.AndroidRecordStore
 import org.typecarrier.android.transport.AndroidCarrierRepository
 import org.typecarrier.android.transport.AndroidConnectResult
 import org.typecarrier.android.transport.AndroidPairingPrompt
+import org.typecarrier.android.transport.AndroidV2CarrierClient
+import org.typecarrier.android.transport.CarrierConnectionClosedException
 import org.typecarrier.android.transport.AndroidDiscoveryPrecondition
 import org.typecarrier.android.transport.MacService
 import org.typecarrier.android.ui.connectionDisplayText
+import uniffi.carrier_core.CoreCloseReason
 
 class AndroidComposerViewModelTest {
     @get:Rule
@@ -57,37 +64,21 @@ class AndroidComposerViewModelTest {
     }
 
     @Test
-    fun sendWithReturnModePassesPostPasteActionToRepository() = runBlocking {
+    fun sendWithReturnPassesPostPasteActionToRepository() = runBlocking {
         val repository = FakeAndroidCarrierRepository()
         val viewModel = makeViewModel(repository = repository)
         viewModel.selectMac(repository.mac)
         viewModel.connect().join()
 
-        viewModel.updateEnablesSendReturnGesture(true)
-        viewModel.updateSendsReturnAfterPaste(true)
         viewModel.updateText("hello")
-        viewModel.send().join()
+        viewModel.send(pressesReturn = true).join()
 
         assertEquals(CarrierPostPasteAction.PressReturn, repository.lastPostPasteAction)
     }
 
     @Test
-    fun disablingSendReturnModeResetsSelectedSendBehavior() {
-        val viewModel = makeViewModel()
-
-        viewModel.updateEnablesSendReturnGesture(true)
-        viewModel.updateSendsReturnAfterPaste(true)
-        viewModel.updateEnablesSendReturnGesture(false)
-
-        assertFalse(viewModel.uiState.value.enablesSendReturnGesture)
-        assertFalse(viewModel.uiState.value.sendsReturnAfterPaste)
-    }
-
-    @Test
-    fun sendRefreshesTrustedConnectionBeforeWritingText() = runBlocking {
-        val repository = FakeAndroidCarrierRepository().apply {
-            requiresReconnectBeforeSend = true
-        }
+    fun plainSendSendsNoReturn() = runBlocking {
+        val repository = FakeAndroidCarrierRepository()
         val viewModel = makeViewModel(repository = repository)
         viewModel.selectMac(repository.mac)
         viewModel.connect().join()
@@ -95,10 +86,189 @@ class AndroidComposerViewModelTest {
         viewModel.updateText("hello")
         viewModel.send().join()
 
-        assertEquals(2, repository.connectAttempts)
+        assertNull(repository.lastPostPasteAction)
+    }
+
+    @Test
+    fun longPressSendsReturnIsOffByDefaultAndPersisted() {
+        val repository = FakeAndroidCarrierRepository()
+        val viewModel = makeViewModel(repository = repository)
+        assertFalse(viewModel.uiState.value.longPressSendsReturn)
+
+        viewModel.updateLongPressSendsReturn(true)
+
+        assertTrue(viewModel.uiState.value.longPressSendsReturn)
+        assertTrue(repository.longPressSendsReturn)
+    }
+
+    @Test
+    fun longPressSendsReturnIsRestoredOnLaunch() {
+        val repository = FakeAndroidCarrierRepository().apply { longPressSendsReturn = true }
+
+        assertTrue(makeViewModel(repository = repository).uiState.value.longPressSendsReturn)
+    }
+
+    @Test
+    fun sendingWhileConnectedUsesTheLiveConnectionAndKeepsTheStatus() = runBlocking {
+        val repository = FakeAndroidCarrierRepository().apply { hasTrustToken = true }
+        val viewModel = makeViewModel(repository = repository)
+        viewModel.selectMac(repository.mac)
+        viewModel.connect().join()
+        val statuses = recordStatuses(viewModel)
+
+        viewModel.updateText("hello")
+        viewModel.send().join()
+
+        assertEquals(1, repository.connectAttempts)
         assertEquals(1, repository.sendAttempts)
         assertEquals("", viewModel.uiState.value.text)
+        assertEquals(listOf(AndroidConnectionStatus.Connected), statuses.distinct())
+    }
+
+    @Test
+    fun sendThatFindsTheConnectionClosedReconnectsQuietlyAndSendsAgain() = runBlocking {
+        val repository = FakeAndroidCarrierRepository().apply {
+            hasTrustToken = true
+            closedSendsBeforeSuccess = 1
+        }
+        val viewModel = makeViewModel(repository = repository)
+        viewModel.selectMac(repository.mac)
+        viewModel.connect().join()
+        val statuses = recordStatuses(viewModel)
+
+        viewModel.updateText("hello")
+        viewModel.send().join()
+
+        assertEquals(2, repository.connectAttempts)
+        assertEquals(2, repository.sendAttempts)
+        assertEquals("", viewModel.uiState.value.text)
+        assertEquals(listOf(AndroidConnectionStatus.Connected), statuses.distinct())
+    }
+
+    @Test
+    fun droppedConnectionIsRepairedWithoutLeavingConnected() = runBlocking {
+        val repository = FakeAndroidCarrierRepository().apply { hasTrustToken = true }
+        val viewModel = makeViewModel(repository = repository)
+        viewModel.selectMac(repository.mac)
+        viewModel.connect().join()
+        val statuses = recordStatuses(viewModel)
+
+        repository.publishConnectedServices(emptyList())
+
+        assertEquals(2, repository.connectAttempts)
+        assertEquals(listOf(AndroidConnectionStatus.Connected), statuses.distinct())
+        assertEquals(repository.mac.name, connectionDisplayText(viewModel.uiState.value))
+    }
+
+    @Test
+    fun slowRepairShowsReconnectingOnlyAfterTheGraceAndFailureShowsDisconnected() = runBlocking {
+        val repository = FakeAndroidCarrierRepository().apply { hasTrustToken = true }
+        val viewModel = makeViewModel(repository = repository, silentReconnectGraceMillis = 20)
+        viewModel.selectMac(repository.mac)
+        viewModel.connect().join()
+        val gate = CompletableDeferred<Unit>()
+        repository.connectGateBeforeResponse = gate
+
+        repository.publishConnectedServices(emptyList())
         assertEquals(AndroidConnectionStatus.Connected, viewModel.uiState.value.connectionStatus)
+        delay(200)
+        assertEquals(AndroidConnectionStatus.Connecting, viewModel.uiState.value.connectionStatus)
+        assertEquals(CarrierCopy.Sender.connectReconnecting("Test Mac"), viewModel.uiState.value.headerStatusText)
+
+        repository.unreachableAttempts = Int.MAX_VALUE
+        gate.complete(Unit)
+        delay(200)
+        assertEquals(AndroidConnectionStatus.Idle, viewModel.uiState.value.connectionStatus)
+        assertEquals(CarrierCopy.Sender.connectUnreachable("Test Mac"), viewModel.uiState.value.connectionFailureMessage)
+    }
+
+    @Test
+    fun disconnectingOnPurposeIsNotRepaired() = runBlocking {
+        val repository = FakeAndroidCarrierRepository().apply { hasTrustToken = true }
+        val viewModel = makeViewModel(repository = repository)
+        viewModel.selectMac(repository.mac)
+        viewModel.connect().join()
+
+        viewModel.disconnectSelectedMac()
+
+        assertEquals(1, repository.connectAttempts)
+        assertEquals(AndroidConnectionStatus.Idle, viewModel.uiState.value.connectionStatus)
+    }
+
+    @Test
+    fun renamingReconnectsQuietlyWithoutPairingAgain() = runBlocking {
+        val repository = FakeAndroidCarrierRepository().apply { hasTrustToken = true }
+        val viewModel = makeViewModel(repository = repository)
+        viewModel.selectMac(repository.mac)
+        viewModel.connect().join()
+        val statuses = recordStatuses(viewModel)
+
+        viewModel.updateSenderDisplayName(" 书房手机 ")
+        withTimeout(2_000) { while (repository.connectAttempts < 2) delay(10) }
+
+        assertEquals("书房手机", repository.senderDisplayName)
+        assertEquals(false, repository.lastConnectWasPairing)
+        assertEquals(listOf(AndroidConnectionStatus.Connected), statuses.distinct())
+    }
+
+    @Test
+    fun savingTheNameAlreadyInUseKeepsTheConnection() = runBlocking {
+        val repository = FakeAndroidCarrierRepository().apply { hasTrustToken = true }
+        val viewModel = makeViewModel(repository = repository)
+        viewModel.selectMac(repository.mac)
+        viewModel.connect().join()
+
+        viewModel.updateSenderDisplayName(repository.deviceName)
+
+        assertEquals(1, repository.connectAttempts)
+        assertEquals(listOf(repository.mac.id), repository.connectedServices.value.map { it.id })
+    }
+
+    @Test
+    fun dropInTheBackgroundIsRepairedQuietlyOnReturn() = runBlocking {
+        val repository = FakeAndroidCarrierRepository().apply { hasTrustToken = true }
+        val viewModel = makeViewModel(repository = repository)
+        viewModel.selectMac(repository.mac)
+        viewModel.connect().join()
+        viewModel.handleAppEnteredBackground()
+
+        repository.publishConnectedServices(emptyList())
+        assertEquals(1, repository.connectAttempts)
+        assertEquals(AndroidConnectionStatus.Connected, viewModel.uiState.value.connectionStatus)
+
+        val statuses = recordStatuses(viewModel)
+        viewModel.handleAppBecameActive()
+
+        assertEquals(2, repository.connectAttempts)
+        assertEquals(listOf(AndroidConnectionStatus.Connected), statuses.distinct())
+    }
+
+    @Test
+    fun returningWithAStaleConnectionRepairsItAndAFreshOneIsLeftAlone() = runBlocking {
+        val repository = FakeAndroidCarrierRepository().apply { hasTrustToken = true }
+        val viewModel = makeViewModel(repository = repository)
+        viewModel.selectMac(repository.mac)
+        viewModel.connect().join()
+
+        repository.lastHeard = System.currentTimeMillis()
+        viewModel.handleAppEnteredBackground()
+        viewModel.handleAppBecameActive()
+        assertEquals(1, repository.connectAttempts)
+
+        repository.lastHeard = System.currentTimeMillis() - 60_000
+        viewModel.handleAppEnteredBackground()
+        val statuses = recordStatuses(viewModel)
+        viewModel.handleAppBecameActive()
+        assertEquals(2, repository.connectAttempts)
+        assertEquals(listOf(AndroidConnectionStatus.Connected), statuses.distinct())
+    }
+
+    /** Every connection status shown from now on, starting with the current one. */
+    private fun recordStatuses(viewModel: AndroidComposerViewModel): List<AndroidConnectionStatus> {
+        val statuses = mutableListOf<AndroidConnectionStatus>()
+        // A scope of its own, so runBlocking does not wait for this endless collector.
+        CoroutineScope(Dispatchers.Unconfined).launch { viewModel.uiState.collect { statuses += it.connectionStatus } }
+        return statuses
     }
 
     @Test
@@ -115,7 +285,8 @@ class AndroidComposerViewModelTest {
 
         assertEquals("keep me", viewModel.uiState.value.text)
         assertTrue(viewModel.uiState.value.sendState is AndroidSendState.Failed)
-        assertEquals("offline", viewModel.uiState.value.connectionFailureMessage)
+        assertEquals(CarrierCopy.Sender.sendFailed, viewModel.uiState.value.connectionFailureMessage)
+        assertTrue(viewModel.exportDiagnosticsText().contains("offline"))
     }
 
     @Test
@@ -182,7 +353,7 @@ class AndroidComposerViewModelTest {
 
         assertEquals("连接失败", viewModel.uiState.value.headerStatusText)
         assertEquals(
-            "无法连接到手动输入的设备。请确认连接管理里的设备地址是当前这台设备的局域网地址。",
+            CarrierCopy.Sender.connectManualUnreachable,
             viewModel.uiState.value.connectionFailureMessage,
         )
         assertTrue(viewModel.exportDiagnosticsText().contains(rawFailure))
@@ -191,9 +362,10 @@ class AndroidComposerViewModelTest {
     @Test
     fun discoveredComputerConnectionFailureHidesTheRawNetworkError() = runBlocking {
         val rawFailure = "failed to connect to /192.0.2.10 (port 54331) from /198.51.100.20 (port 41044) after 5000ms"
-        val repository = FakeAndroidCarrierRepository().apply {
+        val repository = FakeAndroidCarrierRepository(emptyList()).apply {
             hasTrustToken = true
             connectFailure = IllegalStateException(rawFailure)
+            servicesAfterRefresh = listOf(mac)
         }
         val viewModel = makeViewModel(repository = repository)
         viewModel.selectMac(repository.mac)
@@ -201,9 +373,216 @@ class AndroidComposerViewModelTest {
         viewModel.connect().join()
 
         val message = viewModel.uiState.value.connectionFailureMessage.orEmpty()
-        assertTrue(message.startsWith("连接 Test Mac 失败"))
+        assertEquals(CarrierCopy.Sender.connectUnreachable("Test Mac"), message)
         assertFalse(message.contains("port"))
         assertTrue(viewModel.exportDiagnosticsText().contains(rawFailure))
+    }
+
+    @Test
+    fun unreachableComputerShowsAReadableMessageAfterRetries() = runBlocking {
+        val rawFailure = "failed to connect to /192.168.31.183 (port 64795) from /192.168.31.55 (port 60064) after 5000ms: isConnected failed: ECONNREFUSED (Connection refused)"
+        val repository = FakeAndroidCarrierRepository(emptyList()).apply {
+            hasTrustToken = true
+            unreachableAttempts = Int.MAX_VALUE
+            unreachableDetail = rawFailure
+            // Discovery still finds it: on the network, but not accepting connections.
+            servicesAfterRefresh = listOf(mac)
+        }
+        val viewModel = makeViewModel(repository = repository, reconnectWindowMillis = 200)
+        viewModel.selectMac(repository.mac)
+
+        viewModel.connect().join()
+
+        val state = viewModel.uiState.value
+        // Dialed again after every backoff pause until the window ran out, re-searching only once.
+        assertTrue("attempts=${repository.connectAttempts}", repository.connectAttempts in 3..25)
+        assertEquals(1, repository.refreshDiscoveryAttempts)
+        assertEquals("连接失败", state.headerStatusText)
+        assertEquals(CarrierCopy.Sender.connectUnreachable("Test Mac"), state.connectionFailureMessage)
+        assertFalse(state.connectionFailureMessage.orEmpty().contains("port"))
+        assertTrue(viewModel.exportDiagnosticsText().contains(rawFailure))
+    }
+
+    @Test
+    fun receiverClosingTheSessionShowsCopyForItsReason() = runBlocking {
+        val cases = mapOf(
+            CoreCloseReason.PAIRING_REJECTED to CarrierCopy.Sender.pairingRejected("Test Mac"),
+            CoreCloseReason.PAIRING_NOT_OPEN to CarrierCopy.Sender.pairingBusy("Test Mac"),
+            CoreCloseReason.UNSUPPORTED_VERSION to CarrierCopy.Sender.pairingVersionIncompatible,
+            CoreCloseReason.HEARTBEAT_TIMEOUT to CarrierCopy.Sender.connectUnreachable("Test Mac"),
+        )
+        for ((reason, expected) in cases) {
+            val repository = FakeAndroidCarrierRepository(emptyList()).apply {
+                nextConnectResult = AndroidConnectResult.Rejected(reason)
+            }
+            val viewModel = makeViewModel(repository = repository)
+            viewModel.selectMac(repository.mac)
+
+            viewModel.connect().join()
+
+            assertEquals(expected, viewModel.uiState.value.connectionFailureMessage)
+            assertTrue(viewModel.exportDiagnosticsText().contains("reason=$reason"))
+            viewModel.close()
+            // makeViewModel creates these files by name; clear them for the next case.
+            listOf("records.json", "diagnostics.jsonl").forEach { File(temporaryFolder.root, it).delete() }
+        }
+    }
+
+    @Test
+    fun pairingThatTimesOutAfterTheCodeShowsPairingUnfinished() = runBlocking {
+        val repository = FakeAndroidCarrierRepository(emptyList()).apply {
+            nextConnectResult = AndroidConnectResult.PairingUnfinished("Handshake timed out after 70000 ms")
+        }
+        val viewModel = makeViewModel(repository = repository)
+        viewModel.selectMac(repository.mac)
+
+        viewModel.connect().join()
+
+        assertEquals(CarrierCopy.Sender.pairingUnfinished, viewModel.uiState.value.connectionFailureMessage)
+        assertTrue(viewModel.exportDiagnosticsText().contains("Handshake timed out"))
+    }
+
+    @Test
+    fun deliveryRecordShowsCopyRatherThanTheReceiverDetail() = runBlocking {
+        val repository = FakeAndroidCarrierRepository().apply { hasTrustToken = true }
+        val viewModel = makeViewModel(repository = repository)
+        viewModel.selectMac(repository.mac)
+        viewModel.connect().join()
+
+        viewModel.updateText("hello")
+        viewModel.send().join()
+
+        assertEquals(CarrierCopy.Sender.deliveryReceived, viewModel.uiState.value.outgoingHistory.first().detail)
+        assertTrue(viewModel.exportDiagnosticsText().contains("设备已插入"))
+    }
+
+    @Test
+    fun receiverMissingFromTheNetworkShowsNotFoundRatherThanUnreachable() = runBlocking {
+        val repository = FakeAndroidCarrierRepository(emptyList()).apply {
+            hasTrustToken = true
+            unreachableAttempts = Int.MAX_VALUE
+            servicesAfterRefresh = emptyList()
+        }
+        val viewModel = makeViewModel(repository = repository)
+        viewModel.selectMac(repository.mac)
+
+        viewModel.connect().join()
+
+        val state = viewModel.uiState.value
+        assertEquals(AndroidConnectionFailureKind.NotFound, state.connectionFailureKind)
+        assertEquals(CarrierCopy.Sender.connectNotFound("Test Mac"), state.connectionFailureMessage)
+        assertEquals(CarrierCopy.Sender.searchTimedOutTitle, connectionDisplayText(state))
+    }
+
+    @Test
+    fun repairOffTheLanSaysSearchingNotReconnectingAndStopsEarly() = runBlocking {
+        val repository = FakeAndroidCarrierRepository().apply { hasTrustToken = true }
+        val viewModel = makeViewModel(
+            repository = repository,
+            reconnectWindowMillis = 300,
+            silentReconnectGraceMillis = 20,
+        )
+        viewModel.selectMac(repository.mac)
+        viewModel.connect().join()
+
+        repository.unreachableAttempts = Int.MAX_VALUE
+        repository.servicesAfterRefresh = emptyList()
+        repository.publishDiscoveryPrecondition(AndroidDiscoveryPrecondition.NotLocalNetwork)
+        repository.publishConnectedServices(emptyList())
+        delay(100)
+
+        // Past the grace period, but the Mac cannot be seen: the phone is looking for it.
+        assertEquals(AndroidConnectionStatus.Connecting, viewModel.uiState.value.connectionStatus)
+        assertEquals(CarrierCopy.Sender.searchSearching, viewModel.uiState.value.headerStatusText)
+
+        delay(400)
+        // One failed attempt, a re-search, then no more dialing the old address off the LAN.
+        assertEquals(2, repository.connectAttempts)
+        assertEquals(AndroidConnectionFailureKind.NotFound, viewModel.uiState.value.connectionFailureKind)
+    }
+
+    @Test
+    fun losingTheLanShowsNotFoundAndReconnectsWhenTheNetworkReturns() = runBlocking {
+        val repository = FakeAndroidCarrierRepository().apply { hasTrustToken = true }
+        val viewModel = makeViewModel(repository = repository)
+        viewModel.selectMac(repository.mac)
+        viewModel.connect().join()
+
+        repository.unreachableAttempts = Int.MAX_VALUE
+        repository.servicesAfterRefresh = emptyList()
+        repository.publishDiscoveryPrecondition(AndroidDiscoveryPrecondition.NotLocalNetwork)
+        repository.publishConnectedServices(emptyList())
+        delay(200)
+
+        val offline = viewModel.uiState.value
+        assertEquals(AndroidConnectionStatus.Idle, offline.connectionStatus)
+        assertEquals(AndroidConnectionFailureKind.NotFound, offline.connectionFailureKind)
+        assertEquals(CarrierCopy.Sender.connectNotFound("Test Mac"), offline.connectionFailureMessage)
+        assertEquals(CarrierCopy.Sender.searchTimedOutTitle, connectionDisplayText(offline))
+
+        repository.unreachableAttempts = repository.connectAttempts
+        repository.servicesAfterRefresh = listOf(repository.mac)
+        repository.publishDiscoveryPrecondition(AndroidDiscoveryPrecondition.Available)
+        delay(200)
+
+        assertEquals(AndroidConnectionStatus.Connected, viewModel.uiState.value.connectionStatus)
+        assertEquals(null, viewModel.uiState.value.connectionFailureKind)
+    }
+
+    @Test
+    fun reconnectAfterTheComputerMovedPortsReResolvesAndRetriesAtTheNewAddress() = runBlocking {
+        // Discovery still lists the old port: Android does not re-resolve a receiver that
+        // re-advertised on a new port until discovery restarts.
+        val stale = MacService(name = "Test Mac", host = "192.0.2.10", port = 64861, macID = "mac-1")
+        val moved = stale.copy(port = 64862)
+        val repository = FakeAndroidCarrierRepository(emptyList()).apply {
+            hasTrustToken = true
+            unreachableAttempts = 1
+            servicesAfterRefresh = listOf(moved)
+        }
+        val viewModel = makeViewModel(repository = repository, reconnectWindowMillis = 5_000)
+        viewModel.selectMac(stale)
+
+        viewModel.connect().join()
+
+        assertEquals(2, repository.connectAttempts)
+        assertEquals(1, repository.refreshDiscoveryAttempts)
+        assertEquals(64862, repository.lastConnectedService?.port)
+        assertEquals(AndroidConnectionStatus.Connected, viewModel.uiState.value.connectionStatus)
+        assertEquals(null, viewModel.uiState.value.connectionFailureMessage)
+    }
+
+    @Test
+    fun firstAttemptAtAPairedReceiverUsesTheShortTimeout() = runBlocking {
+        val repository = FakeAndroidCarrierRepository(emptyList()).apply {
+            hasTrustToken = true
+            unreachableAttempts = 1
+        }
+        val viewModel = makeViewModel(repository = repository)
+        viewModel.selectMac(repository.mac)
+
+        viewModel.connect().join()
+
+        assertEquals(
+            listOf(AndroidComposerViewModel.CACHED_ADDRESS_CONNECT_TIMEOUT_MILLIS, AndroidV2CarrierClient.CONNECT_TIMEOUT_MS),
+            repository.connectTimeouts,
+        )
+        assertEquals(AndroidConnectionStatus.Connected, viewModel.uiState.value.connectionStatus)
+    }
+
+    @Test
+    fun rejectedConnectionIsNotRetried() = runBlocking {
+        val repository = FakeAndroidCarrierRepository(emptyList()).apply {
+            hasTrustToken = true
+            nextConnectResult = AndroidConnectResult.Rejected(CoreCloseReason.PAIRING_REJECTED)
+        }
+        val viewModel = makeViewModel(repository = repository)
+        viewModel.selectMac(repository.mac)
+
+        viewModel.connect().join()
+
+        assertEquals(1, repository.connectAttempts)
+        assertEquals(0, repository.refreshDiscoveryAttempts)
     }
 
     @Test
@@ -222,7 +601,7 @@ class AndroidComposerViewModelTest {
     fun invalidSavedTrustTokenClearsTrustedMacAndAllowsRepairing() = runBlocking {
         val repository = FakeAndroidCarrierRepository(emptyList()).apply {
             hasTrustToken = true
-            nextConnectResult = AndroidConnectResult.Rejected("Invalid pairing code or trust token.", pairingRemoved = true)
+            nextConnectResult = AndroidConnectResult.Rejected(CoreCloseReason.NOT_PAIRED, pairingRemoved = true)
         }
         val viewModel = makeViewModel(repository = repository)
         viewModel.selectMac(repository.mac)
@@ -233,7 +612,7 @@ class AndroidComposerViewModelTest {
         assertFalse(repository.hasTrustToken)
         assertFalse(rejectedState.trustedMacs.any { it.id == repository.mac.id })
         assertTrue(rejectedState.canConnect)
-        assertEquals("配对已失效，请重新配对。", rejectedState.connectionFailureMessage)
+        assertEquals(CarrierCopy.Sender.pairingInvalid("Test Mac"), rejectedState.connectionFailureMessage)
 
         repository.nextConnectResult = AndroidConnectResult.Connected
         viewModel.connect().join()
@@ -302,7 +681,7 @@ class AndroidComposerViewModelTest {
     }
 
     @Test
-    fun multipleDiscoveredTrustedMacsDoNotConnectAutomatically() {
+    fun everyDiscoveredTrustedMacConnectsAndTheFirstBecomesTheTarget() {
         val secondMac = MacService(name = "Other Mac", host = "127.0.0.2", port = 17641, macID = "mac-2")
         val repository = FakeAndroidCarrierRepository(emptyList()).apply {
             hasTrustToken = true
@@ -311,9 +690,65 @@ class AndroidComposerViewModelTest {
 
         repository.publishServices(listOf(repository.mac, secondMac))
 
-        assertEquals(0, repository.connectAttempts)
+        assertEquals(2, repository.connectAttempts)
+        assertEquals(2, viewModel.uiState.value.connectedMacs.size)
+        assertEquals(repository.mac.id, viewModel.uiState.value.selectedMac?.id)
+        assertEquals(AndroidConnectionStatus.Connected, viewModel.uiState.value.connectionStatus)
+    }
+
+    @Test
+    fun disconnectedMacStaysDisconnectedUntilReconnected() {
+        val secondMac = MacService(name = "Other Mac", host = "127.0.0.2", port = 17641, macID = "mac-2")
+        val repository = FakeAndroidCarrierRepository(emptyList()).apply { hasTrustToken = true }
+        val viewModel = makeViewModel(repository = repository)
+        repository.publishServices(listOf(repository.mac, secondMac))
+
+        viewModel.disconnect(secondMac)
+        repository.publishServices(listOf(repository.mac, secondMac.copy(port = 17650)))
+        viewModel.beginSearchHold()
+
+        assertEquals(setOf("mac-2"), repository.disconnectedMacIDs)
+        assertEquals(listOf(repository.mac.id), viewModel.uiState.value.connectedMacs.map { it.id })
+        assertEquals(repository.mac.id, viewModel.uiState.value.selectedMac?.id)
+
+        viewModel.reconnect(secondMac)
+
+        assertEquals(emptySet<String>(), repository.disconnectedMacIDs)
+        assertEquals(2, viewModel.uiState.value.connectedMacs.size)
+        // Connecting it again does not take over the target.
+        assertEquals(repository.mac.id, viewModel.uiState.value.selectedMac?.id)
+    }
+
+    @Test
+    fun disconnectingTheTargetSwitchesToAnotherConnectedMac() {
+        val secondMac = MacService(name = "Other Mac", host = "127.0.0.2", port = 17641, macID = "mac-2")
+        val firstMac = MacService(name = "First Mac", host = "127.0.0.3", port = 17641, macID = "mac-1")
+        val repository = FakeAndroidCarrierRepository(emptyList()).apply { hasTrustToken = true }
+        val viewModel = makeViewModel(repository = repository)
+        repository.publishServices(listOf(firstMac, secondMac))
+        assertEquals(firstMac.id, viewModel.uiState.value.selectedMac?.id)
+
+        viewModel.disconnect(firstMac)
+
+        assertEquals(secondMac.id, viewModel.uiState.value.selectedMac?.id)
+        assertEquals(AndroidConnectionStatus.Connected, viewModel.uiState.value.connectionStatus)
+        assertEquals(listOf(secondMac.id), viewModel.uiState.value.connectedMacs.map { it.id })
+    }
+
+    @Test
+    fun forgettingAPairedEntryClosesTheConnectionOfTheDiscoveredVariant() {
+        // A paired entry carries no app variant, so its ID differs from the discovered service's.
+        val discovered = MacService(name = "Debug Mac", host = "127.0.0.2", port = 17641, macID = "mac-2", appVariant = "debug")
+        val pairedEntry = MacService(name = "Debug Mac", host = "127.0.0.2", port = 17641, macID = "mac-2")
+        val repository = FakeAndroidCarrierRepository(emptyList()).apply { hasTrustToken = true }
+        val viewModel = makeViewModel(repository = repository)
+        repository.publishServices(listOf(discovered))
+        assertEquals(listOf(discovered.id), viewModel.uiState.value.connectedMacs.map { it.id })
+
+        viewModel.forgetMac(pairedEntry)
+
+        assertEquals(emptyList<MacService>(), viewModel.uiState.value.connectedMacs)
         assertEquals(null, viewModel.uiState.value.selectedMac)
-        assertEquals(AndroidConnectionStatus.Searching, viewModel.uiState.value.connectionStatus)
     }
 
     @Test
@@ -406,7 +841,7 @@ class AndroidComposerViewModelTest {
     fun automaticInvalidSavedTrustTokenShowsRepairingState() = runBlocking {
         val repository = FakeAndroidCarrierRepository(emptyList()).apply {
             hasTrustToken = true
-            nextConnectResult = AndroidConnectResult.Rejected("Invalid pairing code or trust token.", pairingRemoved = true)
+            nextConnectResult = AndroidConnectResult.Rejected(CoreCloseReason.NOT_PAIRED, pairingRemoved = true)
         }
         val viewModel = makeViewModel(repository = repository)
 
@@ -416,7 +851,7 @@ class AndroidComposerViewModelTest {
         assertFalse(repository.hasTrustToken)
         assertEquals(AndroidConnectionStatus.Idle, viewModel.uiState.value.connectionStatus)
         assertEquals("连接失败", viewModel.uiState.value.headerStatusText)
-        assertEquals("配对已失效，请重新配对。", viewModel.uiState.value.connectionFailureMessage)
+        assertEquals(CarrierCopy.Sender.pairingInvalid("Test Mac"), viewModel.uiState.value.connectionFailureMessage)
     }
 
     @Test
@@ -447,7 +882,7 @@ class AndroidComposerViewModelTest {
 
         assertEquals(AndroidDiscoveryPrecondition.NotLocalNetwork, viewModel.uiState.value.discoveryPrecondition)
         assertEquals(
-            "当前网络无法发现局域网设备",
+            "未检测到局域网",
             AndroidConnectionSelfCheck.findings(viewModel.uiState.value).first().title,
         )
     }
@@ -502,7 +937,7 @@ class AndroidComposerViewModelTest {
         assertTrue(viewModel.uiState.value.canSend)
         val second = MacService("Other Mac", "127.0.0.2", 17641, macID = "second")
         viewModel.selectMac(second)
-        repository.nextConnectResult = AndroidConnectResult.Rejected("invalid")
+        repository.nextConnectResult = AndroidConnectResult.Rejected(CoreCloseReason.PAIRING_REJECTED)
         viewModel.connect().join()
         assertEquals(listOf(repository.mac), viewModel.uiState.value.connectedMacs)
         assertEquals(second, viewModel.uiState.value.selectedMac)
@@ -644,9 +1079,88 @@ class AndroidComposerViewModelTest {
         viewModel.close()
     }
 
+    @Test
+    fun reconnectWaitsTheSharedBackoffBetweenAttempts() = runBlocking {
+        val repository = FakeAndroidCarrierRepository(emptyList()).apply {
+            hasTrustToken = true
+            unreachableAttempts = 3
+        }
+        val viewModel = makeViewModel(
+            repository = repository,
+            reconnectWindowMillis = 5_000,
+            reconnectBackoffMillis = listOf(50, 150),
+        )
+        viewModel.selectMac(repository.mac)
+
+        val started = System.nanoTime()
+        viewModel.connect().join()
+        val elapsedMillis = (System.nanoTime() - started) / 1_000_000
+
+        // Three failures, then pauses of 50, 150 and 150 ms (the last value repeats).
+        assertEquals(4, repository.connectAttempts)
+        assertTrue("elapsed=$elapsedMillis", elapsedMillis >= 350)
+        assertEquals(AndroidConnectionStatus.Connected, viewModel.uiState.value.connectionStatus)
+    }
+
+    @Test
+    fun anotherPairedComputerThatDropsIsRedialedOnTheBackoff() = runBlocking {
+        val secondMac = MacService(name = "Other Mac", host = "127.0.0.2", port = 17641, macID = "mac-2")
+        val repository = FakeAndroidCarrierRepository(emptyList()).apply { hasTrustToken = true }
+        val viewModel = makeViewModel(repository = repository, reconnectWindowMillis = 2_000, reconnectBackoffMillis = listOf(30))
+        repository.publishServices(listOf(repository.mac, secondMac))
+        assertEquals(2, viewModel.uiState.value.connectedMacs.size)
+
+        repository.unreachableAttempts = repository.connectAttempts + 2
+        repository.publishConnectedServices(listOf(repository.mac))
+        delay(400)
+
+        assertEquals(5, repository.connectAttempts)
+        assertEquals(2, viewModel.uiState.value.connectedMacs.size)
+    }
+
+    @Test
+    fun connectionsCloseAfterTheBackgroundGraceAndReconnectQuietlyOnReturn() = runBlocking {
+        val repository = FakeAndroidCarrierRepository().apply { hasTrustToken = true }
+        val viewModel = makeViewModel(repository = repository, backgroundDisconnectGraceMillis = 50)
+        viewModel.selectMac(repository.mac)
+        viewModel.connect().join()
+
+        viewModel.handleAppEnteredBackground()
+        delay(150)
+        assertTrue(repository.connectedServices.value.isEmpty())
+        assertEquals(AndroidConnectionStatus.Connected, viewModel.uiState.value.connectionStatus)
+
+        val statuses = recordStatuses(viewModel)
+        viewModel.handleAppBecameActive()
+
+        assertEquals(2, repository.connectAttempts)
+        assertEquals(listOf(AndroidConnectionStatus.Connected), statuses.distinct())
+    }
+
+    @Test
+    fun returningWithinTheBackgroundGraceKeepsTheConnection() = runBlocking {
+        val repository = FakeAndroidCarrierRepository().apply { hasTrustToken = true }
+        val viewModel = makeViewModel(repository = repository, backgroundDisconnectGraceMillis = 300)
+        viewModel.selectMac(repository.mac)
+        viewModel.connect().join()
+        repository.lastHeard = System.currentTimeMillis()
+
+        viewModel.handleAppEnteredBackground()
+        delay(50)
+        viewModel.handleAppBecameActive()
+        delay(400)
+
+        assertEquals(1, repository.connectAttempts)
+        assertEquals(listOf(repository.mac.id), repository.connectedServices.value.map { it.id })
+    }
+
     private fun makeViewModel(
         repository: FakeAndroidCarrierRepository = FakeAndroidCarrierRepository(),
         searchTimeoutMillis: Long = AndroidComposerViewModel.SEARCH_TIMEOUT_MILLIS,
+        reconnectWindowMillis: Long = 10,
+        reconnectBackoffMillis: List<Long> = listOf(10),
+        silentReconnectGraceMillis: Long = AndroidComposerViewModel.SILENT_RECONNECT_GRACE_MILLIS,
+        backgroundDisconnectGraceMillis: Long = AndroidComposerViewModel.BACKGROUND_DISCONNECT_GRACE_MILLIS,
     ): AndroidComposerViewModel {
         val recordsFile = temporaryFolder.newFile("records.json").also(File::delete)
         val diagnosticsFile = temporaryFolder.newFile("diagnostics.jsonl").also(File::delete)
@@ -656,7 +1170,10 @@ class AndroidComposerViewModelTest {
             diagnosticLogStore = AndroidDiagnosticLogStore(file = diagnosticsFile),
             scope = CoroutineScope(Dispatchers.Unconfined),
             searchTimeoutMillis = searchTimeoutMillis,
-            resumeSearchTimeoutMillis = searchTimeoutMillis,
+            reconnectWindowMillis = reconnectWindowMillis,
+            reconnectBackoffMillis = reconnectBackoffMillis,
+            silentReconnectGraceMillis = silentReconnectGraceMillis,
+            backgroundDisconnectGraceMillis = backgroundDisconnectGraceMillis,
         )
     }
 }
@@ -680,12 +1197,15 @@ private class FakeAndroidCarrierRepository(
     override var manualPort: String = "17641"
     override var senderDisplayName: String = ""
     override var launchesIntoInputMode: Boolean = true
-    override var enablesSendReturnGesture: Boolean = false
+    override var longPressSendsReturn: Boolean = false
+    override var disconnectedMacIDs: Set<String> = emptySet()
     var hasTrustToken = false
     var trustedServices: List<MacService>? = null
     var sendFailure: Throwable? = null
     var connectFailure: Throwable? = null
-    var requiresReconnectBeforeSend = false
+    /** The first this-many sends find the connection already closed, before writing anything. */
+    var closedSendsBeforeSuccess = 0
+    var lastHeard: Long? = null
     var lastPostPasteAction: CarrierPostPasteAction? = null
     var lastSendTarget: MacService? = null
     var lastConnectedService: MacService? = null
@@ -697,6 +1217,13 @@ private class FakeAndroidCarrierRepository(
     var refreshDiscoveryAttempts = 0
     var connectGateBeforeResponse: CompletableDeferred<Unit>? = null
     var nextConnectResult: AndroidConnectResult = AndroidConnectResult.Connected
+    /** The first this-many connects fail as if the network refused them. */
+    var unreachableAttempts = 0
+    var unreachableDetail = "failed to connect"
+    var onUnreachable: () -> Unit = {}
+    /** What discovery lists once it is restarted, as if every receiver was resolved again. */
+    var servicesAfterRefresh: List<MacService>? = null
+    val connectTimeouts = mutableListOf<Int>()
 
     fun publishServices(services: List<MacService>) {
         mutableServices.value = services
@@ -722,6 +1249,7 @@ private class FakeAndroidCarrierRepository(
     }
     override fun refreshDiscovery() {
         refreshDiscoveryAttempts += 1
+        servicesAfterRefresh?.let { mutableServices.value = it }
     }
     override fun isPaired(service: MacService): Boolean =
         trustedServices?.any { it.id == service.id } ?: hasTrustToken
@@ -729,18 +1257,24 @@ private class FakeAndroidCarrierRepository(
         hasTrustToken = false
     }
 
-    override suspend fun connect(service: MacService): AndroidConnectResult {
+    override suspend fun connect(service: MacService, connectTimeoutMillis: Int): AndroidConnectResult {
         connectFailure?.let { throw it }
         connectAttempts += 1
+        connectTimeouts += connectTimeoutMillis
         lastConnectedService = service
         lastConnectWasPairing = !isPaired(service)
         connectGateBeforeResponse?.await()
+        if (connectAttempts <= unreachableAttempts) {
+            onUnreachable()
+            return AndroidConnectResult.Unreachable(unreachableDetail)
+        }
         when (val result = nextConnectResult) {
             AndroidConnectResult.Connected -> {
                 hasTrustToken = true
                 mutableConnectedServices.value = (mutableConnectedServices.value + service).distinctBy { it.id }
             }
             is AndroidConnectResult.Rejected -> if (result.pairingRemoved) hasTrustToken = false
+            is AndroidConnectResult.Unreachable, is AndroidConnectResult.PairingUnfinished -> Unit
         }
         return nextConnectResult
     }
@@ -754,8 +1288,8 @@ private class FakeAndroidCarrierRepository(
         sendAttempts += 1
         lastSendTarget = service
         lastPostPasteAction = postPasteAction
-        if (requiresReconnectBeforeSend && connectAttempts < 2) {
-            throw IllegalStateException("stale socket")
+        if (sendAttempts <= closedSendsBeforeSuccess) {
+            throw CarrierConnectionClosedException()
         }
         sendFailure?.let { throw it }
         return CarrierDeliveryReceipt(
@@ -765,6 +1299,9 @@ private class FakeAndroidCarrierRepository(
             detail = "设备已插入",
         )
     }
+
+    override fun lastHeardFrom(service: MacService): Long? =
+        lastHeard?.takeIf { mutableConnectedServices.value.any { it.id == service.id } }
 
     override fun closeConnection(service: MacService?) {
         mutableConnectedServices.value = if (service == null) emptyList() else mutableConnectedServices.value.filter { it.id != service.id }

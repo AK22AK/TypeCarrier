@@ -36,7 +36,7 @@ struct ReceivedRecordsListPane: View {
                             .tag(ManagementSelection(value: record.id, revision: selectionRevision))
                     }
                     .onDelete { offsets in
-                        pendingDeletion = offsets.map { group.records[$0] }
+                        requestDeletion(offsets.map { group.records[$0] })
                     }
                 } header: {
                     Text(group.title)
@@ -70,6 +70,17 @@ struct ReceivedRecordsListPane: View {
         } message: {
             Text(pendingDeletion.contains(where: { $0.id == editor.recordID }) && editor.hasChanges
                  ? "记录和未保存的修改都会删除，无法恢复。" : "删除后无法恢复。")
+        }
+    }
+
+    /// Same rule on every app: one record is deleted at once; several, or one with unsaved edits,
+    /// ask first.
+    private func requestDeletion(_ records: [CarrierRecord]) {
+        let losesEdits = records.contains(where: { $0.id == editor.recordID }) && editor.hasChanges
+        if records.count == 1, !losesEdits {
+            onDelete(records)
+        } else {
+            pendingDeletion = records
         }
     }
 
@@ -139,10 +150,19 @@ private struct ReceivedRecordRow: View {
                 .font(.system(size: 13))
                 .lineLimit(2)
 
-            Text(recordMetadataText)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .monospacedDigit()
+            // Same rule as the phones' history: a mark before the time only when something went
+            // wrong (here: the paste failed); the detail pane says what.
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
+                if record.status == .pasteFailed {
+                    StatusMark(.warning, size: 11)
+                        .accessibilityLabel(CarrierCopy.Receiver.recordPasteFailed)
+                }
+                Text(recordMetadataText)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                Spacer(minLength: 0)
+            }
         }
         .padding(.vertical, 6)
         .padding(.horizontal, 4)
@@ -165,7 +185,6 @@ struct ReceivedRecordDetail: View {
     @ObservedObject private var editor: ReceivedRecordEditor
     let showsSourceIdentity: Bool
     @FocusState private var editorFocused: Bool
-    @State private var showsDeleteConfirmation = false
 
     init(record: CarrierRecord, store: MacCarrierStore, coordinator: MacAppCoordinator, showsSourceIdentity: Bool) {
         self.record = record
@@ -209,10 +228,6 @@ struct ReceivedRecordDetail: View {
             }
             .sharedBackgroundVisibility(.visible)
         }
-        .alert("删除接收记录？", isPresented: $showsDeleteConfirmation) {
-            Button("取消", role: .cancel) {}
-            Button("删除", role: .destructive) { coordinator.deleteConfirmedRecords([record]) }
-        } message: { Text("删除后无法恢复。") }
     }
 
     private var readingContent: some View {
@@ -226,8 +241,7 @@ struct ReceivedRecordDetail: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityIdentifier("receivedRecordBody")
                 if let detail = PasteFailureGuidance.userFacingRecordDetail(status: record.status, detail: record.detail) {
-                    Label(detail, systemImage: "lightbulb")
-                        .foregroundStyle(.secondary)
+                    StatusNote(detail, level: .warning, cornerRadius: 10)
                         .textSelection(.enabled)
                 }
                 Spacer(minLength: 0)
@@ -256,7 +270,7 @@ struct ReceivedRecordDetail: View {
             if let error = editor.saveError {
                 Text(error)
                     .font(.caption)
-                    .foregroundStyle(.red)
+                    .foregroundStyle(StatusLevel.error.color)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("recordEditSaveError")
             }
@@ -274,7 +288,8 @@ struct ReceivedRecordDetail: View {
             .labelStyle(.iconOnly)
             .help("编辑")
             .accessibilityIdentifier("editReceivedRecord")
-        Button(role: .destructive) { showsDeleteConfirmation = true } label: { Label("删除", systemImage: "trash") }
+        // One record, not being edited (this button only shows outside editing): no confirmation.
+        Button(role: .destructive) { coordinator.deleteConfirmedRecords([record]) } label: { Label("删除", systemImage: "trash") }
             .labelStyle(.iconOnly)
             .help("删除")
     }

@@ -5,67 +5,31 @@ import TypeCarrierCore
 struct SettingsReceivingPage: View {
     @ObservedObject var store: MacCarrierStore
 
-    @State private var nameEditor = DeviceNameEditState()
-    @State private var showsNameGuidance = false
-    private let nameGuidance = "建议中文 10 字、英文 18 字符；过长会省略显示。"
+    @State private var editingName = false
 
     var body: some View {
         MacManagementForm {
-            Section("设备") {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 6) {
-                        Text("本机名称")
-                        Button {
-                            showsNameGuidance.toggle()
-                        } label: {
-                            Image(systemName: "info.circle")
-                        }
-                        .buttonStyle(.plain)
-                        .help(nameGuidance)
-                        .accessibilityLabel("名称长度建议")
-                        .accessibilityIdentifier("receiverNameHelp")
-                        .popover(isPresented: $showsNameGuidance) {
-                            Text(nameGuidance)
-                                .frame(width: 300, alignment: .leading)
-                                .padding(16)
-                        }
-                    }
-                    if nameEditor.isEditing {
-                        TextField("例如：书房 Mac", text: $nameEditor.draft)
-                            .textFieldStyle(.roundedBorder)
-                            .accessibilityLabel("本机显示名称")
-                            .accessibilityIdentifier("receiverNameDraft")
-                        HStack {
-                            Button("取消") { nameEditor.cancel() }
-                            Button("保存") {
-                                if let name = nameEditor.savedName() { store.setCustomReceiverDisplayName(name) }
-                            }
-                            .disabled(!nameEditor.canSave)
-                            Button("使用系统名称") {
-                                nameEditor.selectSystemName(store.systemReceiverDisplayName)
-                            }
-                            .disabled(store.customReceiverDisplayName.isEmpty || nameEditor.pendingSource == .system)
-                        }
-                    } else {
-                        HStack(alignment: .top) {
-                            Text(store.receiverDisplayName)
-                                .font(.system(size: 15, weight: .semibold))
-                                .textSelection(.enabled)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .layoutPriority(1)
-                                .accessibilityIdentifier("receiverEffectiveName")
-                            Spacer(minLength: 8)
-                            Button("编辑") {
-                                nameEditor.begin(effectiveName: store.receiverDisplayName, hasCustomName: !store.customReceiverDisplayName.isEmpty)
-                            }
-                            .fixedSize()
-                        }
-                        Text(store.customReceiverDisplayName.isEmpty ? "系统名称" : "自定义名称")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
+            Section {
+                LabeledContent {
+                    Button("编辑…") { editingName = true }
+                } label: {
+                    Text(store.receiverDisplayName)
+                        .textSelection(.enabled)
+                        .lineLimit(2)
+                        .accessibilityIdentifier("receiverEffectiveName")
                 }
-
+            } header: {
+                Text("本机名称")
+            } footer: {
+                Text(CarrierCopy.Shared.deviceNameFooter)
+            }
+            .sheet(isPresented: $editingName) {
+                MacDeviceNameEditor(
+                    effectiveName: store.receiverDisplayName,
+                    customName: store.customReceiverDisplayName,
+                    systemName: store.systemReceiverDisplayName,
+                    onSave: store.setCustomReceiverDisplayName
+                )
             }
             Section {
                 Toggle("恢复原剪贴板", isOn: Binding(
@@ -73,15 +37,75 @@ struct SettingsReceivingPage: View {
                     set: { store.setRestoresClipboardAfterAutomaticPaste($0) }
                 ))
             } header: { Text("自动粘贴") } footer: {
-                Text("开启后，自动粘贴会尝试恢复原剪贴板内容。")
+                Text("开启后，自动粘贴完成会把剪贴板恢复成原来的内容。收到的文字可以在接收历史里再复制。")
             }
         }
-        .onDisappear { nameEditor.cancel() }
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { notification in
-            if let window = notification.object as? NSWindow, window.identifier?.rawValue == MacAppCoordinator.mainWindowID {
-                nameEditor.cancel()
+    }
+}
+
+/// Edits this device's name: the same fields and actions as the iOS and Android editors. The field
+/// starts with the name in use. "使用系统名称" (only while a custom name is set) only fills the field;
+/// like any edit, it takes effect on 保存, and 取消 keeps the old name.
+private struct MacDeviceNameEditor: View {
+    let effectiveName: String
+    let customName: String
+    let systemName: String
+    let onSave: (String) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var editor = DeviceNameEditState()
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("本机名称").font(.headline)
+            VStack(alignment: .leading, spacing: 6) {
+                TextField(systemName, text: $editor.draft)
+                    .textFieldStyle(.roundedBorder)
+                    .focused($isFocused)
+                    .onSubmit(save)
+                    .accessibilityLabel("本机名称")
+                    .accessibilityIdentifier("receiverNameDraft")
+                Text(CarrierCopy.Shared.deviceNameLengthHint)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                if !customName.isEmpty {
+                    Text("系统名称：\(systemName)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+            }
+            // Mac dialogs keep the buttons that close the sheet at the trailing end; a helper that only
+            // changes the field sits at the leading end of the same row.
+            HStack {
+                if !customName.isEmpty {
+                    Button("使用系统名称") {
+                        editor.selectSystemName(systemName)
+                    }
+                    .disabled(editor.pendingSource == .system)
+                }
+                Spacer()
+                Button("取消") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button("保存", action: save)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!editor.canSave)
             }
         }
+        .padding(20)
+        .frame(width: 380)
+        .onAppear {
+            editor.begin(effectiveName: effectiveName, hasCustomName: !customName.isEmpty)
+            isFocused = true
+        }
+    }
+
+    private func save() {
+        guard let name = editor.savedName() else { return }
+        onSave(name)
+        dismiss()
     }
 }
 
@@ -101,7 +125,7 @@ struct SettingsDiagnosticsPage: View {
         MacManagementPageContent {
             MacManagementHeader(title: diagnosticTitle,
                                 detail: "出现连接或粘贴问题时，可以在这里检查。",
-                                symbol: "stethoscope", tint: presentation.needsAttention ? .orange : .green)
+                                symbol: "stethoscope", tint: presentation.level.color)
                 .padding(.bottom, 4)
             MacManagementGroup {
                 ForEach(Array(selfCheckFindings.enumerated()), id: \.element.id) { index, finding in
@@ -120,7 +144,7 @@ struct SettingsDiagnosticsPage: View {
                     Divider().padding(.horizontal, 16)
                     MacManagementActionRow(title: "导出诊断", symbol: "square.and.arrow.up") { store.exportConnectionDiagnosticsToFinder() }
                 }
-                if let error = store.lastDiagnosticExportErrorMessage { Text(error).font(.system(size: 12)).foregroundStyle(.orange) }
+                if let error = store.lastDiagnosticExportErrorMessage { Text(error).font(.system(size: 12)).foregroundStyle(StatusLevel.error.color) }
                 else if let url = store.lastDiagnosticExportURL {
                     Text("最近导出：\(url.path)").font(.system(size: 12)).foregroundStyle(.secondary).textSelection(.enabled)
                 }
@@ -283,29 +307,6 @@ private extension SelfCheckFinding {
         severity == .warning || severity == .blocking
     }
 
-    var systemImageName: String {
-        switch severity {
-        case .ok:
-            "checkmark.circle.fill"
-        case .warning:
-            "exclamationmark.triangle.fill"
-        case .blocking:
-            "xmark.octagon.fill"
-        case .unknown:
-            "questionmark.circle.fill"
-        }
-    }
-
-    var tint: Color {
-        switch severity {
-        case .ok:
-            .green
-        case .warning:
-            .orange
-        case .blocking:
-            .red
-        case .unknown:
-            .secondary
-        }
-    }
+    var systemImageName: String { severity.symbolName }
+    var tint: Color { severity.statusLevel.color }
 }

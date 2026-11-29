@@ -12,6 +12,10 @@ public struct ForegroundConnectionRecovery: Equatable, Sendable {
         case resumeFreshRetry(message: String)
     }
 
+    /// How long established sessions survive in the background (Configs/timing.toml).
+    public static let defaultBackgroundDisconnectGraceSeconds: TimeInterval =
+        CarrierTiming.backgroundDisconnectGrace / .seconds(1)
+
     private let backgroundDisconnectGraceSeconds: TimeInterval
     private var backgroundEnteredAt: Date?
     private var wasStoppedForBackground = false
@@ -19,7 +23,7 @@ public struct ForegroundConnectionRecovery: Equatable, Sendable {
     private var resumeRecoveryFreshRestartRemaining = 0
     private var resumeRecoveryRestartIdleEventsToIgnore = 0
 
-    public init(backgroundDisconnectGraceSeconds: TimeInterval) {
+    public init(backgroundDisconnectGraceSeconds: TimeInterval = ForegroundConnectionRecovery.defaultBackgroundDisconnectGraceSeconds) {
         self.backgroundDisconnectGraceSeconds = backgroundDisconnectGraceSeconds
     }
 

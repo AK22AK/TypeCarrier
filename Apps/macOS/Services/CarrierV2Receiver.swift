@@ -47,7 +47,12 @@ final class CarrierV2Receiver: ObservableObject {
     private var links: [ObjectIdentifier: CarrierV2Link] = [:]
     private var envelopeHandler: EnvelopeHandler?
     private var restartTask: Task<Void, Never>?
-    private var usesFallbackPort = false
+    /// The port the next listener binds. Each start tries `defaultPort` first.
+    private var listenerPort: NWEndpoint.Port = defaultPort
+    /// How many times this start found `defaultPort` busy.
+    private var defaultPortBusyCount = 0
+    /// The system-assigned port last used when `defaultPort` stayed busy, tried before a new one.
+    private var fallbackPort: NWEndpoint.Port?
     /// Held while listening so App Nap does not delay accepting a phone's connection.
     private var appNapActivity: NSObjectProtocol?
 
@@ -78,6 +83,8 @@ final class CarrierV2Receiver: ObservableObject {
             fail("无法读取钥匙串中的设备密钥：\(error.localizedDescription)")
             return
         }
+        listenerPort = Self.defaultPort
+        defaultPortBusyCount = 0
         if appNapActivity == nil {
             appNapActivity = ProcessInfo.processInfo.beginActivity(
                 options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical],
@@ -120,6 +127,9 @@ final class CarrierV2Receiver: ObservableObject {
         }
     }
 
+    /// Phones learn this Mac's name when a session is set up, so established sessions are closed:
+    /// the phones reconnect quietly with the new name, as after any drop, and pairing stays.
+    /// A link still pairing or handshaking is left alone.
     func updateDisplayName(_ name: String) {
         guard name != displayName else { return }
         displayName = name
@@ -132,19 +142,23 @@ final class CarrierV2Receiver: ObservableObject {
             )
         }
         listener?.service = makeService()
+        let established = links.values.filter(\.isEstablished)
+        record("v2.displayName.updated", message: "Renamed; closing \(established.count) session(s) so phones reconnect.")
+        established.forEach { $0.close() }
     }
 
-    /// This Mac's LAN addresses with the listening port, for typing into a phone when discovery fails.
-    var manualConnectionHints: String {
-        let port: String
+    /// The port a phone types in "手动添加设备" when discovery fails.
+    var manualConnectionPort: String {
         if case .listening(let listeningPort?) = state {
-            port = String(listeningPort)
-        } else {
-            port = String(Self.defaultPort.rawValue)
+            return String(listeningPort)
         }
-        let addresses = Self.localIPv4Addresses()
-        guard !addresses.isEmpty else { return "端口 \(port)" }
-        return addresses.map { "\($0.address):\(port)（\($0.interfaceName)）" }.joined(separator: "\n")
+        return String(Self.defaultPort.rawValue)
+    }
+
+    /// This Mac's IPv4 addresses for "手动添加设备", local network first. A VPN tunnel address only
+    /// works when the phone is on the same VPN, so it is marked.
+    var manualConnectionAddresses: [(address: String, isVPN: Bool)] {
+        Self.localIPv4Addresses().map { ($0.address, $0.isTunnel) }
     }
 
     private static func localIPv4Addresses() -> [LocalIPv4Address] {
@@ -218,7 +232,7 @@ final class CarrierV2Receiver: ObservableObject {
         let parameters = NWParameters.tcp
         parameters.includePeerToPeer = true
         parameters.allowLocalEndpointReuse = true
-        let port = usesFallbackPort ? NWEndpoint.Port.any : Self.defaultPort
+        let port = listenerPort
         let listener: NWListener
         do {
             listener = try NWListener(using: parameters, on: port)
@@ -246,15 +260,13 @@ final class CarrierV2Receiver: ObservableObject {
         case .ready:
             lastErrorMessage = nil
             state = .listening(port: listener.port?.rawValue)
+            if listenerPort != Self.defaultPort { fallbackPort = listener.port }
             record("v2.listener.ready", message: "Listening on port \(listener.port.map { String($0.rawValue) } ?? "?").")
         case .failed(let error):
             self.listener = nil
             listener.cancel()
-            if case .posix(let code) = error, code == .EADDRINUSE, !usesFallbackPort {
-                // Another process holds the usual port; any port works because Bonjour advertises it.
-                usesFallbackPort = true
-                record("v2.listener.portInUse", message: "Port \(Self.defaultPort) in use; falling back to a system-assigned port.")
-                startListener()
+            if case .posix(let code) = error, code == .EADDRINUSE {
+                handlePortInUse()
                 return
             }
             fail(error.localizedDescription)
@@ -263,6 +275,39 @@ final class CarrierV2Receiver: ObservableObject {
             break
         }
     }
+
+    /// Picks the next port after the current one was busy. On restart (such as after wake) the
+    /// listener just cancelled can still hold `defaultPort` for a moment, so wait and try it again
+    /// before giving up on it; phones keep reaching a receiver whose port does not change.
+    private func handlePortInUse() {
+        let busyPort = listenerPort
+        if busyPort == Self.defaultPort, defaultPortBusyCount < Self.defaultPortBusyRetries {
+            defaultPortBusyCount += 1
+            record(
+                "v2.listener.portInUse",
+                message: "Port \(busyPort) in use; retrying it (\(defaultPortBusyCount)/\(Self.defaultPortBusyRetries))."
+            )
+            restartTask?.cancel()
+            restartTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: Self.defaultPortBusyDelay)
+                guard !Task.isCancelled, let self, self.listener == nil, self.envelopeHandler != nil else { return }
+                self.startListener()
+            }
+            return
+        }
+        // Another process holds the usual port; any port works because Bonjour advertises it.
+        // Prefer the system-assigned port used last time so a remembered address stays valid.
+        if busyPort == Self.defaultPort, let fallbackPort {
+            listenerPort = fallbackPort
+        } else {
+            listenerPort = .any
+        }
+        record("v2.listener.portInUse", message: "Port \(busyPort) in use; trying port \(listenerPort).")
+        startListener()
+    }
+
+    private static let defaultPortBusyRetries = 5
+    private static let defaultPortBusyDelay: Duration = .milliseconds(200)
 
     private func scheduleRestart() {
         restartTask?.cancel()
@@ -431,6 +476,10 @@ private struct LocalIPv4Address: Comparable {
             return lhs.interfaceName < rhs.interfaceName
         }
         return lhs.address < rhs.address
+    }
+
+    var isTunnel: Bool {
+        interfaceName.hasPrefix("utun") || interfaceName.hasPrefix("ipsec") || interfaceName.hasPrefix("ppp")
     }
 
     private var priority: Int {

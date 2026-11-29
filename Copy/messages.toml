@@ -1,0 +1,167 @@
+# TypeCarrier 用户可见提示文案的唯一来源。
+#
+# 每条文案是一个表：[分组.区域.名称]
+#   note  何时显示、由哪些原因映射而来（写给开发者，不会显示）
+#   text  显示给用户的文字；{device} 这类占位符在调用时填入
+#   only  可选。只有某个平台会出现这种情况时填写，并在 note 里说明原因
+#
+# 文案只区分发送端（sender）和接收端（receiver），不区分平台；两端都会出现的放在 shared。
+# 修改后运行 script/generate_copy.py，重新生成：
+#   Sources/TypeCarrierCore/Generated/CarrierCopy.swift（iOS、Mac 共用）
+#   Apps/Android/app/src/main/java/org/typecarrier/android/copy/CarrierCopy.kt
+# 原始错误（socket 错误、系统错误描述）不进文案，只写诊断日志。
+#
+# 写法：言简意赅，一句说清现象，必要时再给一个动作。网络相关只说“局域网”，
+# 不说 Wi-Fi（手机热点、有线网也都是局域网），也不逐条罗列排查项。
+# 每条尽量不超过手机上两行（约 40 字，{device} 按 10 字计）；确有必要才更长。
+# script/generate_copy.py 会列出超出的条目作为提醒，不会因此失败。
+
+# ---------------------------------------------------------------- 发送端：查找设备
+
+[sender.search.searching]
+note = "正在局域网里查找接收端时的状态（包括重连时对方暂时找不到的阶段：此时不说“正在重新连接 某设备”，因为还看不到它）。"
+text = "正在查找设备"
+
+[sender.search.timedOutTitle]
+note = "搜索超时、没有找到任何接收端时的状态标题。"
+text = "未找到设备"
+
+[sender.search.timedOut]
+note = "搜索超时、没有找到任何接收端时，状态行下方的说明。状态行已显示 search.timedOutTitle（未找到设备），这里只说该检查什么，不重复现象；重试用状态行旁的按钮。iPhone 离得近时不在同一局域网也能连，但统一按局域网提示，简单直接。"
+text = "请确认与接收端处于同一局域网，然后重试。"
+
+# ---------------------------------------------------------------- 发送端：连接
+
+[sender.connect.unreachable]
+note = "在局域网里找到了接收端，但连接被拒绝、超时或握手前断开。自动重试后仍失败才显示。"
+text = "无法连接 {device}，请稍后重试。"
+
+[sender.connect.notFound]
+note = "连接失败后重新搜索，局域网内仍找不到这台接收端：手机或接收端不在同一局域网，或接收端没在运行。和 connect.unreachable（找到了但连不上）区分。"
+text = "局域网内找不到 {device}，请确认与它处于同一局域网。"
+
+[sender.connect.manualUnreachable]
+note = "连不上手动输入的地址（设备页“手动添加设备”）。这是自动发现失败时的兜底入口，iPhone 和 Android 都提供。"
+text = "无法连接该地址，请核对地址和端口。"
+
+[sender.connect.identityUnavailable]
+note = "读不到本机的配对密钥（iOS 钥匙串、Android Keystore 不可用），无法发起任何连接。"
+text = "无法读取本机配对密钥，请重启 TypeCarrier。"
+
+[sender.connect.reconnecting]
+note = "已连接的接收端断开后正在自动重连，并且超过了静默重连的宽限时间（重连很快完成时不显示，保持已连接的样子）。"
+text = "正在重新连接 {device}"
+
+# ---------------------------------------------------------------- 发送端：配对
+
+[sender.pairing.invalid]
+note = "已配对的接收端不再认这台手机：对方移除了配对，或对方的身份密钥已重置（握手失败）。本机的配对记录随之删除。"
+text = "{device} 已解除配对，请重新配对。"
+
+[sender.pairing.rejected]
+note = "配对时对方点了拒绝。"
+text = "{device} 拒绝了配对。"
+
+[sender.pairing.busy]
+note = "配对时对方正在处理另一台设备的配对请求。"
+text = "{device} 正在处理其他配对，请稍后重试。"
+
+[sender.pairing.notFound]
+note = "要配对的接收端已经从搜索结果里消失。"
+text = "找不到 {device}，请确认与它处于同一局域网。"
+
+[sender.pairing.unfinished]
+note = "配对超时、对方没有响应，或配对被取消。"
+text = "配对未完成，请重试。"
+
+[sender.pairing.versionIncompatible]
+note = "两边的协议版本不兼容。"
+text = "版本不兼容，请将两端更新到最新版。"
+
+# ---------------------------------------------------------------- 发送端：发送
+
+[sender.send.empty]
+note = "输入框为空（只有空白也算）时点了发送或保存草稿。"
+text = "文本为空"
+
+[sender.send.tooLong]
+note = "文本超过协议允许的长度。"
+text = "文本过长，请删减后发送。"
+
+[sender.send.noConnection]
+note = "点发送时没有任何已连接的接收端。"
+text = "未连接接收端。"
+
+[sender.send.targetRequired]
+note = "连着多台接收端，但没有选定发送目标。"
+text = "请选择发送目标。"
+
+[sender.send.noReceipt]
+note = "文本已发出，但在等待时间内没有收到对方的确认回执。文本可能已送达，也可能没有，所以不自动重发。"
+text = "未收到接收端确认，文本可能未送达。"
+
+[sender.send.failed]
+note = "其他发送失败（连接在发送中途断开、写入失败等）。"
+text = "发送失败，请重试。"
+
+# ---------------------------------------------------------------- 发送端：发送记录状态
+
+[sender.delivery.queued]
+note = "发送记录：已保存，正在发出。"
+text = "等待发送"
+
+[sender.delivery.sent]
+note = "发送记录：已发出，还没收到对方的确认回执。"
+text = "已发出，等待确认"
+
+[sender.delivery.received]
+note = "发送记录：对方回执确认已收到并保存，粘贴由对方处理。只看回执里的状态码，不显示对方附带的说明文字。"
+text = "已送达"
+
+# ---------------------------------------------------------------- 发送端：记录状态标签
+
+[sender.record.sending]
+note = "记录列表和详情里的状态标签：已保存正在发出，或已发出还在等回执。两者都只持续几秒，合成一个。"
+text = "发送中"
+
+[sender.record.failed]
+note = "记录列表和详情里的状态标签：发送失败，或等不到回执（可能已送达，也可能没有）。可以再次发送。"
+text = "未送达"
+
+# ---------------------------------------------------------------- 接收端：自动粘贴
+
+[receiver.paste.needsAccessibility]
+note = "文本已收到，但没有辅助功能权限，无法自动粘贴。显示在接收记录详情里。"
+text = "自动粘贴需要辅助功能权限，请在系统设置中开启。"
+
+[receiver.paste.notAccepted]
+note = "已发送 Command-V，但当前焦点不是可验证的文本输入框，或目标 App 没有接受模拟粘贴。"
+text = "目标位置不接受自动粘贴，请手动粘贴。"
+
+[receiver.paste.clipboardFailed]
+note = "写入系统剪贴板失败，自动粘贴没有进行。"
+text = "写入剪贴板失败，请重试。"
+
+[receiver.paste.failed]
+note = "其他自动粘贴失败。文本已经到达，记录里可以复制。"
+text = "自动粘贴失败，请手动粘贴。"
+
+# ---------------------------------------------------------------- 两端共用：本机名称
+
+[shared.deviceName.footer]
+note = "设置里“本机名称”一栏下方的说明。发送端和接收端都有这一栏。"
+text = "已配对的设备会看到这个名称。"
+
+[shared.deviceName.genericSystemName]
+note = "系统没有给出用户起的设备名、且正在使用系统名称时，代替 deviceName.footer 显示。iPhone 未获批读取设备名时只能拿到“iPhone”；安卓读不到设备名时只能拿到型号。"
+text = "系统没有提供本机名称，建议改成好认的名字。"
+
+[shared.deviceName.lengthHint]
+note = "编辑本机名称时输入框下方的说明。"
+text = "建议不超过 10 个汉字或 18 个英文字符，过长会省略显示。"
+
+# ---------------------------------------------------------------- 接收端：记录状态标签
+
+[receiver.record.pasteFailed]
+note = "接收列表里的状态标签：文本已收到，但自动粘贴失败。粘贴结果只在接收端可见，不回传给手机。"
+text = "粘贴失败"

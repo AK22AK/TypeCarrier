@@ -51,8 +51,8 @@ android {
         applicationId = "org.typecarrier.android"
         minSdk = 26
         targetSdk = 36
-        versionCode = 6
-        versionName = "0.2.0"
+        versionCode = 7
+        versionName = "0.2.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // The ABIs script/build_carrier_core_android.sh builds the Rust core for.
@@ -71,6 +71,12 @@ android {
     }
 
     buildTypes {
+        // A separate app id lets the debug build sit beside the installed release build:
+        // its own data, identity and pairings, named "TypeCarrier Debug" (src/debug/res).
+        debug {
+            applicationIdSuffix = ".debug"
+            versionNameSuffix = "-debug"
+        }
         release {
             if (hasReleaseSigningConfig) {
                 signingConfig = signingConfigs.getByName("release")
@@ -90,6 +96,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 }
 

@@ -61,8 +61,7 @@ struct FunctionTestPage: View {
                                 .lineLimit(3)
                         }
                     } icon: {
-                        Image(systemName: didPassPasteSelfTest ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                            .foregroundStyle(didPassPasteSelfTest ? .green : .orange)
+                        StatusMark(didPassPasteSelfTest ? .ok : .warning, size: 13)
                     }
                 }
 

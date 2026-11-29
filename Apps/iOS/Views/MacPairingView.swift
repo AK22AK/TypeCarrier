@@ -1,74 +1,184 @@
 import SwiftUI
 import TypeCarrierCore
 
-/// Lists paired Macs and Macs nearby that can be paired, and runs the pairing code comparison.
+/// The devices list, the same on Android: paired computers with their connection status; computers
+/// nearby that can be paired, only while there are any; and adding a computer by address.
 struct MacPairingView: View {
     @ObservedObject var client: CarrierV2Client
+    @State private var managedDevice: CarrierV2PairedDevice?
+    /// Removing deletes the pairing, unlike disconnecting, so it waits for a confirmation.
+    @State private var removalCandidate: CarrierV2PairedDevice?
+    @State private var showsManualAdd = false
+    @State private var manualHost = ""
+    @State private var manualPort = "17642"
 
     var body: some View {
         List {
-            if let pairing = client.pairing {
+            if case .failed(let message) = client.pairing {
+                // A failed pairing reads like the composer's warning note, with no button: it
+                // clears when the person pairs again or leaves the page.
+                Section {
+                    StatusNote(message, level: .warning)
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.clear)
+                }
+            } else if let pairing = client.pairing {
                 Section {
                     pairingStatus(pairing)
                 }
             }
 
-            Section {
-                if client.availableReceivers.isEmpty, !client.pairedReceivers.isEmpty {
-                    // Paired Macs are listed below, so an empty list here is the expected state.
-                    Text("附近没有其他可配对的设备").foregroundStyle(.secondary)
-                } else if client.availableReceivers.isEmpty {
-                    HStack(spacing: 10) {
-                        ProgressView()
-                        Text("正在查找附近的设备…").foregroundStyle(.secondary)
-                    }
-                } else {
-                    ForEach(client.availableReceivers) { receiver in
-                        Button {
-                            client.pair(with: receiver)
-                        } label: {
-                            HStack {
-                                Label(receiver.name, systemImage: "desktopcomputer")
-                                Spacer()
-                                Text("配对").foregroundStyle(.tint)
-                            }
-                        }
-                        .disabled(client.pairing.map(Self.isInProgress) ?? false)
+            if !client.pairedReceivers.isEmpty {
+                Section("我的设备") {
+                    ForEach(client.pairedReceivers) { device in
+                        pairedRow(device)
                     }
                 }
-            } header: {
-                Text("附近的设备")
-            } footer: {
-                Text("确保设备上的 TypeCarrier 已打开。点“配对”后，设备上会弹出请求，核对数字后点“允许”。")
             }
 
-            if !client.pairedReceivers.isEmpty {
-                Section("已配对") {
-                    ForEach(client.pairedReceivers) { device in
-                        HStack {
-                            Label(device.deviceName, systemImage: "desktopcomputer")
-                            Spacer()
-                            Text(client.connectedPeers.contains { $0.id == CarrierV2Client.peerID(forDeviceID: device.deviceID) } ? "已连接" : "未连接")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
+            // New computers only matter when there are some, or when nothing is paired yet.
+            if !client.availableReceivers.isEmpty || client.pairedReceivers.isEmpty {
+                Section {
+                    if client.availableReceivers.isEmpty {
+                        HStack(spacing: 10) {
+                            ProgressView()
+                            Text("正在查找附近的设备…").foregroundStyle(.secondary)
                         }
-                        .swipeActions {
-                            Button("移除", role: .destructive) {
-                                client.unpair(deviceID: device.deviceID)
+                    } else {
+                        ForEach(client.availableReceivers) { receiver in
+                            Button {
+                                client.pair(with: receiver)
+                            } label: {
+                                HStack {
+                                    Label(receiver.name, systemImage: "desktopcomputer")
+                                        .foregroundStyle(.primary)
+                                    Spacer()
+                                    Text("配对").foregroundStyle(.tint)
+                                }
                             }
+                            .disabled(client.pairing.map(Self.isInProgress) ?? false)
                         }
                     }
+                } header: {
+                    Text("可配对的设备")
+                } footer: {
+                    Text("确保设备上的 TypeCarrier 已打开。点“配对”后，设备上会弹出请求，核对数字后点“允许”。")
                 }
+            }
+
+            Section {
+                Button { showsManualAdd = true } label: {
+                    Text("手动添加设备").frame(maxWidth: .infinity)
+                }
+                    .disabled(client.pairing.map(Self.isInProgress) ?? false)
             }
         }
         .softTopScrollEdge()
         .navigationTitle("设备")
         .navigationBarTitleDisplayMode(.inline)
+        .confirmationDialog(
+            managedDevice?.deviceName ?? "",
+            isPresented: Binding(get: { managedDevice != nil }, set: { if !$0 { managedDevice = nil } }),
+            titleVisibility: .visible,
+            presenting: managedDevice
+        ) { device in
+            if isDisconnected(device) {
+                Button("连接") { client.reconnect(deviceID: device.deviceID) }
+            } else {
+                Button("断开") { client.disconnect(deviceID: device.deviceID) }
+            }
+            Button("移除", role: .destructive) { removalCandidate = device }
+        }
+        .alert(
+            "移除 \(removalCandidate?.deviceName ?? "")？",
+            isPresented: Binding(get: { removalCandidate != nil }, set: { if !$0 { removalCandidate = nil } }),
+            presenting: removalCandidate
+        ) { device in
+            Button("取消", role: .cancel) {}
+            Button("移除", role: .destructive) { client.unpair(deviceID: device.deviceID) }
+        } message: { _ in
+            Text("移除后需要重新配对才能连接。")
+        }
+        .alert("手动添加设备", isPresented: $showsManualAdd) {
+            TextField("地址", text: $manualHost)
+                .keyboardType(.numbersAndPunctuation)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            TextField("端口", text: $manualPort)
+                .keyboardType(.numberPad)
+            Button("取消", role: .cancel) {}
+            Button("连接") {
+                client.pair(host: manualHost, port: UInt16(manualPort) ?? 0)
+            }
+            .disabled(manualHost.trimmingCharacters(in: .whitespaces).isEmpty)
+        } message: {
+            Text("附近找不到设备时，输入电脑端 TypeCarrier“高级信息”里的地址和端口。")
+        }
         // Keep searching while the list is open, and search again if the last search timed out.
         .onAppear { client.beginSearchHold() }
         .onDisappear {
             client.endSearchHold()
             if case .failed = client.pairing { client.dismissPairingResult() }
+        }
+    }
+
+    /// A paired computer. Its status mark is the header's; tap or swipe to manage it.
+    private func pairedRow(_ device: CarrierV2PairedDevice) -> some View {
+        let disconnected = isDisconnected(device)
+        let status = rowStatus(device)
+        return Button {
+            managedDevice = device
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "desktopcomputer")
+                    .foregroundStyle(.tint)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(device.deviceName)
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    if disconnected {
+                        Text("已断开")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+                ConnectionStatusIndicator(status: status)
+                    .id(status)
+            }
+        }
+        .accessibilityValue(accessibilityStatus(status, disconnected: disconnected))
+        .swipeActions {
+            // Not role .destructive: that would animate the row away before the confirmation.
+            Button("移除") { removalCandidate = device }
+                .tint(.red)
+            if disconnected {
+                Button("连接") { client.reconnect(deviceID: device.deviceID) }
+                    .tint(.accentColor)
+            } else {
+                Button("断开") { client.disconnect(deviceID: device.deviceID) }
+                    .tint(.gray)
+            }
+        }
+    }
+
+    private func isDisconnected(_ device: CarrierV2PairedDevice) -> Bool {
+        client.disconnectedReceiverIDs.contains(device.deviceID)
+    }
+
+    private func rowStatus(_ device: CarrierV2PairedDevice) -> ComposerStore.ConnectionStatus {
+        let peerID = CarrierV2Client.peerID(forDeviceID: device.deviceID)
+        if client.connectedPeers.contains(where: { $0.id == peerID }) { return .connected }
+        if client.connectingPeers.contains(where: { $0.id == peerID }) { return .connecting }
+        return .idle
+    }
+
+    private func accessibilityStatus(_ status: ComposerStore.ConnectionStatus, disconnected: Bool) -> String {
+        if disconnected { return "已断开" }
+        switch status {
+        case .connected: return "已连接"
+        case .connecting: return "正在连接"
+        default: return "未连接"
         }
     }
 
@@ -94,13 +204,8 @@ struct MacPairingView: View {
                 Button("取消") { client.cancelPairing() }.buttonStyle(.borderless)
             }
             .padding(.vertical, 6)
-        case .failed(let message):
-            HStack(alignment: .top, spacing: 10) {
-                Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.red)
-                Text(message)
-                Spacer()
-                Button("好") { client.dismissPairingResult() }.buttonStyle(.borderless)
-            }
+        case .failed:
+            EmptyView()
         }
     }
 

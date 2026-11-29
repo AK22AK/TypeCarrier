@@ -1,5 +1,6 @@
 package org.typecarrier.android.viewmodel
 
+import org.typecarrier.android.copy.CarrierCopy
 import org.typecarrier.android.transport.AndroidDiscoveryPrecondition
 
 enum class AndroidSelfCheckSeverity {
@@ -20,28 +21,31 @@ data class AndroidSelfCheckFinding(
 
 object AndroidConnectionSelfCheck {
     fun findings(state: AndroidComposerUiState): List<AndroidSelfCheckFinding> {
-        when (state.discoveryPrecondition) {
+        // A phone sharing its own hotspot has no Wi-Fi or wired network yet is on a LAN, so a
+        // working connection wins over what the network check says.
+        val connected = state.connectionStatus == AndroidConnectionStatus.Connected
+        when (state.discoveryPrecondition.takeUnless { connected }) {
             AndroidDiscoveryPrecondition.NoNetwork -> return listOf(
                 AndroidSelfCheckFinding(
                     id = "network.noNetwork",
                     severity = AndroidSelfCheckSeverity.Blocking,
-                    title = "当前没有网络连接",
-                    detail = "Android 需要连接到与设备相同的局域网，才能自动发现设备接收端。",
-                    actionTitle = "连接 Wi-Fi 后重试",
+                    title = "未连接网络",
+                    detail = "请确认与接收端处于同一局域网。",
+                    actionTitle = "连接网络后重试",
                     relatedEventName = "network.precondition",
                 ),
             )
             AndroidDiscoveryPrecondition.NotLocalNetwork -> return listOf(
                 AndroidSelfCheckFinding(
                     id = "network.notLocal",
-                    severity = AndroidSelfCheckSeverity.Blocking,
-                    title = "当前网络无法发现局域网设备",
-                    detail = "请让 Android 和设备连接到同一个 Wi-Fi；仅使用移动网络时无法发现局域网内的设备。",
-                    actionTitle = "切换到与设备相同的 Wi-Fi",
+                    severity = AndroidSelfCheckSeverity.Warning,
+                    title = "未检测到局域网",
+                    detail = "请确认与接收端处于同一局域网。",
+                    actionTitle = "连接局域网后重试",
                     relatedEventName = "network.precondition",
                 ),
             )
-            AndroidDiscoveryPrecondition.Available -> Unit
+            AndroidDiscoveryPrecondition.Available, null -> Unit
         }
 
         val latestDiscoveryError = state.diagnostics.lastOrNull { it.name == "discovery.error" }
@@ -50,22 +54,24 @@ object AndroidConnectionSelfCheck {
                 AndroidSelfCheckFinding(
                     id = "discovery.error",
                     severity = AndroidSelfCheckSeverity.Warning,
-                    title = "自动发现异常",
-                    detail = latestDiscoveryError.message,
+                    title = "设备搜索出错",
+                    // The raw discovery error stays in the diagnostics list.
+                    detail = "请刷新重试，或使用高级连接。",
                     actionTitle = "刷新查找或使用高级连接",
                     relatedEventName = latestDiscoveryError.name,
                 ),
             )
         }
 
-        if (state.connectionFailureMessage?.contains("配对已失效") == true) {
+        val pairingInvalidMessage = state.selectedMac?.let { CarrierCopy.Sender.pairingInvalid(it.name) }
+        if (pairingInvalidMessage != null && state.connectionFailureMessage == pairingInvalidMessage) {
             return listOf(
                 AndroidSelfCheckFinding(
                     id = "connection.invalidPairing",
                     severity = AndroidSelfCheckSeverity.Blocking,
                     title = "配对已失效",
                     detail = state.connectionFailureMessage,
-                    actionTitle = "重新输入设备匹配码",
+                    actionTitle = "重新配对",
                     relatedEventName = "connection.rejected",
                 ),
             )
@@ -76,9 +82,9 @@ object AndroidConnectionSelfCheck {
                 AndroidSelfCheckFinding(
                     id = "connection.failed",
                     severity = AndroidSelfCheckSeverity.Warning,
-                    title = "连接失败",
+                    title = AndroidComposerViewModel.connectionFailureTitle(state.connectionFailureKind),
                     detail = state.connectionFailureMessage,
-                    actionTitle = if (state.canConnect) "重试连接" else "检查连接信息后重试",
+                    actionTitle = "重试连接",
                     relatedEventName = state.diagnostics.lastOrNull { it.name.startsWith("connection.") }?.name,
                 ),
             )
@@ -101,9 +107,9 @@ object AndroidConnectionSelfCheck {
                 AndroidSelfCheckFinding(
                     id = "discovery.noMac",
                     severity = AndroidSelfCheckSeverity.Warning,
-                    title = "没有发现设备",
-                    detail = "请确认设备端 TypeCarrier 正在运行，手机和设备在同一局域网，并允许网络发现。",
-                    actionTitle = "检查局域网和设备接收器",
+                    title = "未发现设备",
+                    detail = "请确认局域网内有可连接的接收端。",
+                    actionTitle = "刷新查找",
                     relatedEventName = "discovery.services",
                 ),
             )
@@ -114,9 +120,9 @@ object AndroidConnectionSelfCheck {
                 AndroidSelfCheckFinding(
                     id = "connection.needsPairingCode",
                     severity = AndroidSelfCheckSeverity.Warning,
-                    title = "需要匹配码",
-                    detail = "首次连接这台设备需要输入设备上显示的匹配码。",
-                    actionTitle = "输入设备匹配码",
+                    title = "需要配对",
+                    detail = "首次连接需要先配对。",
+                    actionTitle = "去配对",
                 ),
             )
         }
@@ -126,7 +132,7 @@ object AndroidConnectionSelfCheck {
                 id = "connection.pending",
                 severity = AndroidSelfCheckSeverity.Unknown,
                 title = "正在确认连接状态",
-                detail = "继续等待自动发现，或查看最近调试事件。",
+                detail = "正在查找设备，请稍候。",
             ),
         )
     }

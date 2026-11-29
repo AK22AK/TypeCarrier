@@ -31,6 +31,20 @@ data class MacService(
     }
 }
 
+/** Same computer: compared by its ID, or by address when either side has no ID (a manual address). */
+fun MacService.matchesReceiver(other: MacService): Boolean {
+    val macID = macID?.takeIf { it.isNotBlank() }
+    val otherMacID = other.macID?.takeIf { it.isNotBlank() }
+    return when {
+        macID != null && otherMacID != null -> macID == otherMacID
+        else -> host == other.host && port == other.port
+    }
+}
+
+/** Key for remembering that the person disconnected this computer. */
+val MacService.disconnectKey: String
+    get() = macID?.trim()?.takeIf { it.isNotEmpty() } ?: id
+
 class MacDiscovery(
     context: Context,
     private val onServicesChanged: (List<MacService>) -> Unit,

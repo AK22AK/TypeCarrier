@@ -94,7 +94,7 @@ public enum ConnectionSelfCheck {
                 id: "ios.localNetworkPermission",
                 severity: .blocking,
                 title: "需要本地网络权限",
-                detail: "iOS 需要允许 TypeCarrier 访问本地网络，才能发现同一局域网或附近的设备。",
+                detail: "需要允许 TypeCarrier 访问本地网络，才能发现设备。",
                 actionTitle: "在系统设置中允许本地网络",
                 relatedEventName: localNetworkFailureEvent.name
             ))
@@ -123,8 +123,8 @@ public enum ConnectionSelfCheck {
             findings.append(SelfCheckFinding(
                 id: "discovery.noMac",
                 severity: .warning,
-                title: "没有发现 Mac",
-                detail: "请确认 Mac 端 TypeCarrier 正在运行，两端在同一局域网；iOS 还需要允许本地网络访问。",
+                title: "未发现设备",
+                detail: "请确认局域网内有可连接的接收端，并已允许本地网络访问。",
                 actionTitle: "检查局域网和 Mac 接收器",
                 relatedEventName: "search.timeout"
             ))
@@ -170,7 +170,9 @@ public enum ConnectionSelfCheck {
         return [
             SelfCheckFinding(
                 id: "mac.accessibility",
-                severity: .blocking,
+                // Receiving still works; only paste is affected, so it is a warning (the
+                // receiver status says the same).
+                severity: .warning,
                 title: "需要辅助功能权限",
                 detail: "Mac 已经可以接收文本，但自动粘贴需要在系统设置中为 TypeCarrier 授权辅助功能。",
                 actionTitle: "主动诊断；必要时用 + 重新添加当前 App",
