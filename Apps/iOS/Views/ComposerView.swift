@@ -1084,67 +1084,29 @@ private struct ComposerSettingsView: View {
     @ObservedObject var store: ComposerStore
     @AppStorage(ComposerPreferenceKeys.launchesIntoInputMode) private var launchesIntoInputMode = true
     @AppStorage(ComposerPreferenceKeys.longPressSendsReturn) private var longPressSendsReturn = false
-    @State private var nameEditor = DeviceNameEditState()
-    @State private var showsNameGuidance = false
 
     var body: some View {
         List {
             Section {
-                if nameEditor.isEditing {
-                    TextField("设备显示名称", text: $nameEditor.draft)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .accessibilityIdentifier("senderNameDraft")
-                    HStack {
-                        Button("取消") { nameEditor.cancel() }
-                        Button("保存") {
-                            guard store.sendState != .sending else { return }
-                            if let name = nameEditor.savedName() { store.setCustomSenderDisplayName(name) }
-                        }
-                        .disabled(store.sendState == .sending || !nameEditor.canSave)
-                        Button("使用系统名称") {
-                            guard store.sendState != .sending else { return }
-                            nameEditor.selectSystemName(store.systemSenderDisplayName)
-                        }
-                        .disabled(store.sendState == .sending || store.customSenderDisplayName.isEmpty || nameEditor.pendingSource == .system)
-                    }
-                    .buttonStyle(.borderless)
-                } else {
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack(alignment: .top) {
-                            Text(store.senderDisplayName)
-                                .font(.headline)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .layoutPriority(1)
-                                .accessibilityIdentifier("senderEffectiveName")
-                            Spacer(minLength: 8)
-                            Button("编辑") {
-                                nameEditor.begin(effectiveName: store.senderDisplayName, hasCustomName: !store.customSenderDisplayName.isEmpty)
-                            }
-                            .buttonStyle(.borderless)
-                            .fixedSize()
-                            .disabled(store.sendState == .sending)
-                        }
-                        Text(store.customSenderDisplayName.isEmpty ? "系统名称" : "自定义名称")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
+                NavigationLink {
+                    DeviceNameEditorView(
+                        effectiveName: store.senderDisplayName,
+                        customName: store.customSenderDisplayName,
+                        systemName: store.systemSenderDisplayName,
+                        onSave: store.setCustomSenderDisplayName
+                    )
+                } label: {
+                    Text(store.senderDisplayName)
+                        .lineLimit(2)
+                        .accessibilityIdentifier("senderEffectiveName")
                 }
+                .disabled(store.sendState == .sending)
             } header: {
-                HStack {
-                    Text("发送端名称")
-                    Button { showsNameGuidance = true } label: {
-                        Image(systemName: "info.circle")
-                    }
-                    .buttonStyle(.borderless)
-                    .accessibilityLabel("名称长度建议")
-                    .accessibilityIdentifier("senderNameHelp")
-                }
-            }
-            .alert("设备显示名称", isPresented: $showsNameGuidance) {
-                Button("好", role: .cancel) {}
-            } message: {
-                Text("建议中文 10 字、英文 18 字符；过长会省略显示。")
+                Text("本机名称")
+            } footer: {
+                Text(store.customSenderDisplayName.isEmpty && store.systemDeviceNameIsGeneric
+                     ? CarrierCopy.Shared.deviceNameGenericSystemName
+                     : CarrierCopy.Shared.deviceNameFooter)
             }
 
             Section {
@@ -1198,7 +1160,6 @@ private struct ComposerSettingsView: View {
                 Text("打开后，长按发送按钮到出现提示再松开，文本粘贴到 Mac 后会再按一次回车。")
             }
         }
-        .onDisappear { nameEditor.cancel() }
         .softTopScrollEdge()
         .navigationTitle("设置")
         .navigationBarTitleDisplayMode(.inline)
@@ -1963,4 +1924,73 @@ private extension CarrierRecord.Kind {
 
 #Preview {
     ComposerView()
+}
+
+/// Edits this device's name: the same fields and actions as the Mac and Android editors. The field
+/// starts with the name in use. "使用系统名称" (only while a custom name is set) only fills the field;
+/// like any edit, it takes effect on 保存, and leaving the page keeps the old name.
+private struct DeviceNameEditorView: View {
+    let effectiveName: String
+    let customName: String
+    let systemName: String
+    let onSave: (String) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var editor = DeviceNameEditState()
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        Form {
+            Section {
+                HStack {
+                    TextField(systemName, text: $editor.draft)
+                        .focused($isFocused)
+                        .submitLabel(.done)
+                        .onSubmit(save)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .accessibilityIdentifier("senderNameDraft")
+                    if !editor.draft.isEmpty {
+                        Button {
+                            editor.draft = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("清空")
+                    }
+                }
+            } footer: {
+                Text(CarrierCopy.Shared.deviceNameLengthHint)
+            }
+
+            if !customName.isEmpty {
+                Section {
+                    Button("使用系统名称") {
+                        editor.selectSystemName(systemName)
+                    }
+                    .disabled(editor.pendingSource == .system)
+                } footer: {
+                    Text("系统名称：\(systemName)")
+                }
+            }
+        }
+        .navigationTitle("本机名称")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("保存", action: save).disabled(!editor.canSave)
+            }
+        }
+        .onAppear {
+            editor.begin(effectiveName: effectiveName, hasCustomName: !customName.isEmpty)
+            isFocused = true
+        }
+    }
+
+    private func save() {
+        guard let name = editor.savedName() else { return }
+        onSave(name)
+        dismiss()
+    }
 }

@@ -2,6 +2,7 @@ package org.typecarrier.android.transport
 
 import android.content.Context
 import android.os.Build
+import android.provider.Settings
 import java.io.Closeable
 import java.util.Locale
 import java.util.UUID
@@ -47,7 +48,10 @@ interface AndroidCarrierRepository : Closeable {
     val services: StateFlow<List<MacService>>
     val discoveryError: StateFlow<String?>
     val discoveryPrecondition: StateFlow<AndroidDiscoveryPrecondition>
+    /** The name the system gives this phone; the fallback when no custom name is set. */
     val deviceName: String
+    /** True when the system gave no user-assigned name, so [deviceName] is only the model. */
+    val deviceNameIsGeneric: Boolean get() = false
     val trustedMacs: List<MacService>
     val pairingPrompt: StateFlow<AndroidPairingPrompt?>
     var manualHost: String
@@ -128,7 +132,9 @@ class AndroidCarrierRepositoryImpl(
     override val discoveryError: StateFlow<String?> = _discoveryError
     override val discoveryPrecondition: StateFlow<AndroidDiscoveryPrecondition> = _discoveryPrecondition
 
-    override val deviceName: String = localDeviceName()
+    private val systemDeviceName: SystemDeviceName = SystemDeviceName.read(appContext)
+    override val deviceName: String = systemDeviceName.name
+    override val deviceNameIsGeneric: Boolean = systemDeviceName.isGeneric
 
     override val trustedMacs: List<MacService>
         get() = trustStore.pairedMacs().mapNotNull { mac ->
@@ -308,13 +314,29 @@ fun manualService(host: String, port: String): MacService? {
 
 private const val defaultCarrierPort = 17642
 
-fun localDeviceName(): String {
-    val manufacturer = Build.MANUFACTURER.orEmpty()
-    val model = Build.MODEL.orEmpty()
-    val name = if (model.lowercase(Locale.getDefault()).startsWith(manufacturer.lowercase(Locale.getDefault()))) {
-        model
-    } else {
-        "$manufacturer $model"
+/**
+ * This phone's name as the system gives it: the one the person set under About phone, or the
+ * maker and model when the system has none (then [isGeneric] is true).
+ */
+data class SystemDeviceName(val name: String, val isGeneric: Boolean) {
+    companion object {
+        fun read(context: Context): SystemDeviceName {
+            val assigned = runCatching {
+                Settings.Global.getString(context.contentResolver, Settings.Global.DEVICE_NAME)
+            }.getOrNull()?.trim().orEmpty()
+            return if (assigned.isNotEmpty()) SystemDeviceName(assigned, isGeneric = false)
+            else SystemDeviceName(modelName(), isGeneric = true)
+        }
+
+        fun modelName(): String {
+            val manufacturer = Build.MANUFACTURER.orEmpty()
+            val model = Build.MODEL.orEmpty()
+            val name = if (model.lowercase(Locale.getDefault()).startsWith(manufacturer.lowercase(Locale.getDefault()))) {
+                model
+            } else {
+                "$manufacturer $model"
+            }
+            return name.trim().ifBlank { "Android" }
+        }
     }
-    return name.trim().ifBlank { "Android" }
 }

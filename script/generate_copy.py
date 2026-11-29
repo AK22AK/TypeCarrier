@@ -62,8 +62,8 @@ def load() -> dict[str, list[Entry]]:
     data = tomllib.loads(SOURCE.read_text(encoding="utf-8"))
     groups: dict[str, list[Entry]] = {}
     for group, areas in data.items():
-        if group not in {"sender", "receiver"}:
-            raise SystemExit(f"Top-level group must be sender or receiver, not '{group}'")
+        if group not in {"sender", "receiver", "shared"}:
+            raise SystemExit(f"Top-level group must be sender, receiver or shared, not '{group}'")
         entries: list[Entry] = []
         walk(group, [], areas, entries)
         names = [entry.name for entry in entries]

@@ -72,6 +72,8 @@ data class AndroidComposerUiState(
     val launchesIntoInputMode: Boolean = true,
     val longPressSendsReturn: Boolean = false,
     val deviceName: String = "Android",
+    /** The system gave no user-assigned name, so [deviceName] is only the model. */
+    val deviceNameIsGeneric: Boolean = false,
     val canConnect: Boolean = false,
     val isBusy: Boolean = false,
     val discoveryPrecondition: AndroidDiscoveryPrecondition = AndroidDiscoveryPrecondition.Available,
@@ -193,6 +195,7 @@ class AndroidComposerViewModel(
             launchesIntoInputMode = repository.launchesIntoInputMode,
             longPressSendsReturn = repository.longPressSendsReturn,
             deviceName = repository.deviceName,
+            deviceNameIsGeneric = repository.deviceNameIsGeneric,
             records = recordStore.records,
             drafts = recordStore.drafts,
             outgoingHistory = recordStore.outgoingHistory,
@@ -661,10 +664,21 @@ class AndroidComposerViewModel(
         }
     }
 
+    /**
+     * Saves the custom name; blank goes back to the system name. Paired computers learn the name
+     * when a connection is set up, so live connections are closed and reconnect quietly (the same
+     * repair as a dropped connection; pairing stays). Like iOS, not while a send is running.
+     */
     fun updateSenderDisplayName(value: String) {
-        repository.senderDisplayName = value
+        if (_uiState.value.isBusy) return
+        val before = repository.senderDisplayName.ifBlank { repository.deviceName }
+        repository.senderDisplayName = value.trim()
         _uiState.update { it.copy(senderDisplayName = repository.senderDisplayName).withDerivedValues(repository) }
-        recordDiagnostic("settings.senderName.updated", "Updated sender display name.")
+        val after = repository.senderDisplayName.ifBlank { repository.deviceName }
+        if (after == before) return
+        val live = repository.connectedServices.value
+        recordDiagnostic("settings.senderName.updated", "Updated sender display name; reconnecting ${live.size} computer(s).")
+        live.forEach(repository::closeConnection)
     }
 
     fun updateLaunchesIntoInputMode(value: Boolean) {
