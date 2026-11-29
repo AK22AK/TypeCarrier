@@ -15,16 +15,31 @@ enum DebugScreenCapture {
     static let notification = Notification.Name("org.typecarrier.debug.capture")
     private static var observer: NSObjectProtocol?
 
-    /// Object "allow" or "reject": answers the pending pairing request, for scripted pairing.
+    /// Object "allow" or "reject" answers the pending pairing request; "list:<path>" writes the
+    /// paired devices (id, name, last connection) as JSON; "unpair:<deviceID>" removes one pairing,
+    /// the same as its "移除" button.
     static let pairingNotification = Notification.Name("org.typecarrier.debug.pairing")
     private static var pairingObserver: NSObjectProtocol?
 
     static func install(coordinator: MacAppCoordinator) {
         pairingObserver = DistributedNotificationCenter.default().addObserver(forName: pairingNotification, object: nil, queue: .main) { note in
-            let allow = (note.object as? String) == "allow"
+            let command = note.object as? String ?? ""
             MainActor.assumeIsolated {
                 let receiver = coordinator.store.v2Receiver
-                if allow { receiver.confirmPendingPairing() } else { receiver.rejectPendingPairing() }
+                if command == "allow" {
+                    receiver.confirmPendingPairing()
+                } else if command.hasPrefix("list:") {
+                    let rows = receiver.pairedDevices.map { device in
+                        ["id": device.deviceID, "name": device.deviceName,
+                         "lastConnected": device.lastConnectedAt.map { ISO8601DateFormatter().string(from: $0) } ?? ""]
+                    }
+                    let data = try? JSONSerialization.data(withJSONObject: rows, options: [.prettyPrinted])
+                    try? data?.write(to: URL(fileURLWithPath: String(command.dropFirst(5))))
+                } else if command.hasPrefix("unpair:") {
+                    receiver.unpair(deviceID: String(command.dropFirst(7)))
+                } else {
+                    receiver.rejectPendingPairing()
+                }
             }
         }
         observer = DistributedNotificationCenter.default().addObserver(forName: notification, object: nil, queue: .main) { note in
