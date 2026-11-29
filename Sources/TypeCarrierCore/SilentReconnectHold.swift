@@ -42,6 +42,12 @@ public final class SilentReconnectHold: ObservableObject {
         previouslyConnected = connected
     }
 
+    /// Holds receivers that were lost while nobody was watching (the app was in the background or
+    /// restarted its connection): they look connected through the grace like any other drop.
+    public func hold(_ peers: [CarrierPeer]) {
+        for peer in peers { hold(peer) }
+    }
+
     public func reset() {
         timers.values.forEach { $0.cancel() }
         timers.removeAll()

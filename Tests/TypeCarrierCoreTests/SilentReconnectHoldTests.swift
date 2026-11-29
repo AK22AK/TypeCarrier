@@ -52,4 +52,16 @@ struct SilentReconnectHoldTests {
         #expect(hold.heldPeers.isEmpty)
         #expect(hold.reconnectingIDs.isEmpty)
     }
+
+    @Test("Receivers lost while nobody watched are held like a drop, and released on reconnect")
+    func explicitHoldBehavesLikeADrop() async throws {
+        let hold = SilentReconnectHold(grace: .milliseconds(50))
+        hold.hold([mac, mac])
+        #expect(hold.heldPeers == [mac])
+
+        hold.update(connected: [mac])
+        #expect(hold.heldPeers.isEmpty)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(hold.reconnectingIDs.isEmpty)
+    }
 }

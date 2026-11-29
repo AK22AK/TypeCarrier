@@ -88,6 +88,12 @@ final class ComposerStore: ObservableObject {
     private var hasStarted = false
     private let backgroundDisconnectGraceSeconds: TimeInterval
     private var backgroundStopTask: Task<Void, Never>?
+    /// Keeps the app running through the background grace so the disconnect at its end happens on
+    /// time and the receiver sees it at once. Without it iOS suspends the app within seconds.
+    private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
+    /// Receivers connected when the app went to the background; any of them gone on return is
+    /// reconnected silently, the same as a drop while the app is open.
+    private var receiversAtBackground: [CarrierPeer] = []
     private var foregroundRecovery: ForegroundConnectionRecovery
     private var textHistory = TextEditHistory()
     private var shouldRecordTextChange = true
@@ -97,7 +103,7 @@ final class ComposerStore: ObservableObject {
     private let reconnectHold = SilentReconnectHold()
 
     init(
-        backgroundDisconnectGraceSeconds: TimeInterval = 12,
+        backgroundDisconnectGraceSeconds: TimeInterval = ForegroundConnectionRecovery.defaultBackgroundDisconnectGraceSeconds,
         deliveryConfirmationTimeout: Duration = CarrierTiming.deliveryReceiptTimeout,
         userDefaults: UserDefaults = .standard,
         systemDeviceName: String = UIDevice.current.name,
@@ -533,24 +539,37 @@ final class ComposerStore: ObservableObject {
         start()
     }
 
+    /// Same rule as Android: stop searching at once, keep established sessions for the background
+    /// grace, then disconnect them all.
     private func handleAppDidEnterBackground() {
         cancelBackgroundStop()
         foregroundRecovery.didEnterBackground(at: Date())
+        receiversAtBackground = connectedReceivers
 
         guard hasStarted, sendState != .sending else {
             return
         }
 
+        carrierService.suspendSearch()
         carrierService.recordDiagnosticMarker(
             "app.backgroundGraceStarted",
-            message: "Will disconnect after \(backgroundDisconnectGraceSeconds) seconds in background."
+            message: "Stopped searching; will disconnect after \(backgroundDisconnectGraceSeconds) seconds in background."
         )
 
+        backgroundTaskID = UIApplication.shared.beginBackgroundTask(withName: "TypeCarrier.backgroundGrace") { [weak self] in
+            // The system is out of background time before the grace ended: disconnect now.
+            MainActor.assumeIsolated {
+                self?.disconnectAfterBackgroundGrace()
+                self?.endBackgroundTask()
+            }
+        }
         let graceSeconds = backgroundDisconnectGraceSeconds
         backgroundStopTask = Task { @MainActor [weak self] in
             let nanoseconds = UInt64(max(0, graceSeconds) * 1_000_000_000)
             try? await Task.sleep(nanoseconds: nanoseconds)
+            guard !Task.isCancelled else { return }
             self?.disconnectAfterBackgroundGrace()
+            self?.endBackgroundTask()
         }
     }
 
@@ -559,12 +578,27 @@ final class ComposerStore: ObservableObject {
     /// usual recovery decision and finds the sender already started.
     private func handleAppWillEnterForeground() {
         cancelBackgroundStop()
-        guard !hasStarted, sendState != .sending else { return }
-        start()
-        carrierService.recordDiagnosticMarker(
-            "app.earlyForegroundStart",
-            message: "Started connecting on willEnterForeground."
-        )
+        guard sendState != .sending else { return }
+        if hasStarted {
+            carrierService.resumeSearch()
+        } else {
+            start()
+            carrierService.recordDiagnosticMarker(
+                "app.earlyForegroundStart",
+                message: "Started connecting on willEnterForeground."
+            )
+        }
+        holdReceiversLostInBackground()
+    }
+
+    /// Receivers lost while in the background keep looking connected through the silent-reconnect
+    /// grace, as on Android, instead of flashing "searching" on return.
+    private func holdReceiversLostInBackground() {
+        let connectedIDs = Set(connectedReceivers.map(\.id))
+        let intended = Set(carrierService.disconnectedReceiverIDs.map(CarrierV2Client.peerID(forDeviceID:)))
+        let lost = receiversAtBackground.filter { !connectedIDs.contains($0.id) && !intended.contains($0.id) }
+        receiversAtBackground = []
+        reconnectHold.hold(lost)
     }
 
     private func handleAppDidBecomeActive() {
@@ -585,6 +619,9 @@ final class ComposerStore: ObservableObject {
                 "app.resumeFastPath",
                 message: message
             )
+            // Same check as Android: a session silent past the heartbeat is repaired quietly now
+            // rather than failing the first send.
+            carrierService.reconnectSilentSessions()
             return
         case .resumeFreshConnect(let restartsExistingService, let message):
             carrierService.recordDiagnosticMarker(
@@ -624,6 +661,11 @@ final class ComposerStore: ObservableObject {
             restartsExistingService: restartsExistingService,
             keepsRetryBudget: keepsRetryBudget
         )
+        // A reconnect the person did not ask for: whoever looked connected stays so through the grace.
+        var stillShown = connectedReceivers
+        for peer in reconnectHold.heldPeers where !stillShown.contains(where: { $0.id == peer.id }) {
+            stillShown.append(peer)
+        }
         if restartsExistingService, hasStarted {
             stopCarrierService()
             hasStarted = false
@@ -631,10 +673,12 @@ final class ComposerStore: ObservableObject {
 
         sendState = .idle
         start()
+        reconnectHold.hold(stillShown)
     }
 
     private func handleAppWillTerminate() {
         cancelBackgroundStop()
+        endBackgroundTask()
         foregroundRecovery.didTerminate()
 
         guard hasStarted else {
@@ -666,6 +710,13 @@ final class ComposerStore: ObservableObject {
     private func cancelBackgroundStop() {
         backgroundStopTask?.cancel()
         backgroundStopTask = nil
+        endBackgroundTask()
+    }
+
+    private func endBackgroundTask() {
+        guard backgroundTaskID != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(backgroundTaskID)
+        backgroundTaskID = .invalid
     }
 
     func send(

@@ -23,6 +23,8 @@ public final class CarrierV2Link {
     public let connection: NWConnection
     public private(set) var session: CarrierV2Session
     public private(set) var peer: CarrierV2Peer?
+    /// When the last bytes arrived from the peer; heartbeats count. Keeps running while the app is suspended.
+    public private(set) var lastReceivedAt: ContinuousClock.Instant?
     public var endpoint: NWEndpoint { connection.endpoint }
 
     /// Replaceable so a session that finished pairing can be handed to the code that owns live sessions.
@@ -97,6 +99,7 @@ public final class CarrierV2Link {
             Task { @MainActor in
                 guard let self, !self.isFinished else { return }
                 if let data, !data.isEmpty {
+                    self.lastReceivedAt = .now
                     self.apply(self.session.receive(data))
                 }
                 guard !self.isFinished else { return }

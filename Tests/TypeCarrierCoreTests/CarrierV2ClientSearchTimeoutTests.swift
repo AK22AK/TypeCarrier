@@ -104,4 +104,33 @@ final class CarrierV2ClientSearchTimeoutTests: XCTestCase {
         XCTAssertEqual(client.connectionState, .searching)
         client.stop()
     }
+
+    func testSuspendedSearchNeverTimesOutAndResumeStartsAFreshSearch() async {
+        let client = makeClient()
+        client.start()
+        client.suspendSearch()
+
+        await wait(.milliseconds(500))
+        XCTAssertFalse(client.searchTimedOut)
+
+        client.resumeSearch()
+        XCTAssertEqual(client.connectionState, .searching)
+        await wait(.milliseconds(500))
+        XCTAssertTrue(client.searchTimedOut)
+        client.stop()
+    }
+
+    func testReconnectBackoffAndBackgroundGraceComeFromSharedTiming() {
+        XCTAssertEqual(CarrierV2Client.retryDelays, [.milliseconds(300), .seconds(1), .seconds(2), .seconds(4)])
+        XCTAssertEqual(ForegroundConnectionRecovery.defaultBackgroundDisconnectGraceSeconds, 12)
+        XCTAssertEqual(CarrierTiming.staleConnection, .seconds(15))
+    }
+
+    func testReconnectSilentSessionsLeavesAClientWithoutSessionsAlone() {
+        let client = makeClient()
+        client.start()
+        XCTAssertEqual(client.reconnectSilentSessions(), 0)
+        XCTAssertEqual(client.connectionState, .searching)
+        client.stop()
+    }
 }

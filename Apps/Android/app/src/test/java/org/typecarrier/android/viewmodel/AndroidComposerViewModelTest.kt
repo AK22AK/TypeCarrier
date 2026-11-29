@@ -388,13 +388,14 @@ class AndroidComposerViewModelTest {
             // Discovery still finds it: on the network, but not accepting connections.
             servicesAfterRefresh = listOf(mac)
         }
-        val viewModel = makeViewModel(repository = repository)
+        val viewModel = makeViewModel(repository = repository, reconnectWindowMillis = 200)
         viewModel.selectMac(repository.mac)
 
         viewModel.connect().join()
 
         val state = viewModel.uiState.value
-        assertEquals(3, repository.connectAttempts)
+        // Dialed again after every backoff pause until the window ran out, re-searching only once.
+        assertTrue("attempts=${repository.connectAttempts}", repository.connectAttempts in 3..25)
         assertEquals(1, repository.refreshDiscoveryAttempts)
         assertEquals("连接失败", state.headerStatusText)
         assertEquals(CarrierCopy.Sender.connectUnreachable("Test Mac"), state.connectionFailureMessage)
@@ -478,7 +479,7 @@ class AndroidComposerViewModelTest {
         val repository = FakeAndroidCarrierRepository().apply { hasTrustToken = true }
         val viewModel = makeViewModel(
             repository = repository,
-            reconnectRetryWaitMillis = 300,
+            reconnectWindowMillis = 300,
             silentReconnectGraceMillis = 20,
         )
         viewModel.selectMac(repository.mac)
@@ -539,7 +540,7 @@ class AndroidComposerViewModelTest {
             unreachableAttempts = 1
             servicesAfterRefresh = listOf(moved)
         }
-        val viewModel = makeViewModel(repository = repository, reconnectRetryWaitMillis = 5_000)
+        val viewModel = makeViewModel(repository = repository, reconnectWindowMillis = 5_000)
         viewModel.selectMac(stale)
 
         viewModel.connect().join()
@@ -1078,12 +1079,88 @@ class AndroidComposerViewModelTest {
         viewModel.close()
     }
 
+    @Test
+    fun reconnectWaitsTheSharedBackoffBetweenAttempts() = runBlocking {
+        val repository = FakeAndroidCarrierRepository(emptyList()).apply {
+            hasTrustToken = true
+            unreachableAttempts = 3
+        }
+        val viewModel = makeViewModel(
+            repository = repository,
+            reconnectWindowMillis = 5_000,
+            reconnectBackoffMillis = listOf(50, 150),
+        )
+        viewModel.selectMac(repository.mac)
+
+        val started = System.nanoTime()
+        viewModel.connect().join()
+        val elapsedMillis = (System.nanoTime() - started) / 1_000_000
+
+        // Three failures, then pauses of 50, 150 and 150 ms (the last value repeats).
+        assertEquals(4, repository.connectAttempts)
+        assertTrue("elapsed=$elapsedMillis", elapsedMillis >= 350)
+        assertEquals(AndroidConnectionStatus.Connected, viewModel.uiState.value.connectionStatus)
+    }
+
+    @Test
+    fun anotherPairedComputerThatDropsIsRedialedOnTheBackoff() = runBlocking {
+        val secondMac = MacService(name = "Other Mac", host = "127.0.0.2", port = 17641, macID = "mac-2")
+        val repository = FakeAndroidCarrierRepository(emptyList()).apply { hasTrustToken = true }
+        val viewModel = makeViewModel(repository = repository, reconnectWindowMillis = 2_000, reconnectBackoffMillis = listOf(30))
+        repository.publishServices(listOf(repository.mac, secondMac))
+        assertEquals(2, viewModel.uiState.value.connectedMacs.size)
+
+        repository.unreachableAttempts = repository.connectAttempts + 2
+        repository.publishConnectedServices(listOf(repository.mac))
+        delay(400)
+
+        assertEquals(5, repository.connectAttempts)
+        assertEquals(2, viewModel.uiState.value.connectedMacs.size)
+    }
+
+    @Test
+    fun connectionsCloseAfterTheBackgroundGraceAndReconnectQuietlyOnReturn() = runBlocking {
+        val repository = FakeAndroidCarrierRepository().apply { hasTrustToken = true }
+        val viewModel = makeViewModel(repository = repository, backgroundDisconnectGraceMillis = 50)
+        viewModel.selectMac(repository.mac)
+        viewModel.connect().join()
+
+        viewModel.handleAppEnteredBackground()
+        delay(150)
+        assertTrue(repository.connectedServices.value.isEmpty())
+        assertEquals(AndroidConnectionStatus.Connected, viewModel.uiState.value.connectionStatus)
+
+        val statuses = recordStatuses(viewModel)
+        viewModel.handleAppBecameActive()
+
+        assertEquals(2, repository.connectAttempts)
+        assertEquals(listOf(AndroidConnectionStatus.Connected), statuses.distinct())
+    }
+
+    @Test
+    fun returningWithinTheBackgroundGraceKeepsTheConnection() = runBlocking {
+        val repository = FakeAndroidCarrierRepository().apply { hasTrustToken = true }
+        val viewModel = makeViewModel(repository = repository, backgroundDisconnectGraceMillis = 300)
+        viewModel.selectMac(repository.mac)
+        viewModel.connect().join()
+        repository.lastHeard = System.currentTimeMillis()
+
+        viewModel.handleAppEnteredBackground()
+        delay(50)
+        viewModel.handleAppBecameActive()
+        delay(400)
+
+        assertEquals(1, repository.connectAttempts)
+        assertEquals(listOf(repository.mac.id), repository.connectedServices.value.map { it.id })
+    }
+
     private fun makeViewModel(
         repository: FakeAndroidCarrierRepository = FakeAndroidCarrierRepository(),
         searchTimeoutMillis: Long = AndroidComposerViewModel.SEARCH_TIMEOUT_MILLIS,
-        reconnectRetryWaitMillis: Long = 10,
-        reconnectBackoffMillis: Long = 10,
+        reconnectWindowMillis: Long = 10,
+        reconnectBackoffMillis: List<Long> = listOf(10),
         silentReconnectGraceMillis: Long = AndroidComposerViewModel.SILENT_RECONNECT_GRACE_MILLIS,
+        backgroundDisconnectGraceMillis: Long = AndroidComposerViewModel.BACKGROUND_DISCONNECT_GRACE_MILLIS,
     ): AndroidComposerViewModel {
         val recordsFile = temporaryFolder.newFile("records.json").also(File::delete)
         val diagnosticsFile = temporaryFolder.newFile("diagnostics.jsonl").also(File::delete)
@@ -1093,9 +1170,10 @@ class AndroidComposerViewModelTest {
             diagnosticLogStore = AndroidDiagnosticLogStore(file = diagnosticsFile),
             scope = CoroutineScope(Dispatchers.Unconfined),
             searchTimeoutMillis = searchTimeoutMillis,
-            reconnectRetryWaitMillis = reconnectRetryWaitMillis,
+            reconnectWindowMillis = reconnectWindowMillis,
             reconnectBackoffMillis = reconnectBackoffMillis,
             silentReconnectGraceMillis = silentReconnectGraceMillis,
+            backgroundDisconnectGraceMillis = backgroundDisconnectGraceMillis,
         )
     }
 }

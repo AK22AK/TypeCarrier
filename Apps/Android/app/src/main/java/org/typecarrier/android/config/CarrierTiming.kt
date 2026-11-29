@@ -24,4 +24,13 @@ object CarrierTiming {
 
     /** 已连接的接收端意外断开后，界面仍显示已连接的时长；超过才显示“正在重新连接”。 */
     const val SILENT_RECONNECT_GRACE_MILLIS = 1_500L
+
+    /** 已配对接收端意外断开或连接失败后，第几次重试前等多久：依次取值，用完后一直用最后一个。每台已配对接收端各自计数；接收端重新出现在局域网里时立刻连，不等。整个重连受 searchTimeout 约束，到点仍没连上就停止并提示。 */
+    val RECONNECT_BACKOFF_MILLIS: List<Long> = listOf(300L, 1_000L, 2_000L, 4_000L)
+
+    /** App 进入后台后保留已建立连接的时长（查找在进入后台时立即停止）。到点主动断开全部连接，接收端立刻看到断开；在这之内回到前台且连接仍在就直接使用，否则静默重连。 */
+    const val BACKGROUND_DISCONNECT_GRACE_MILLIS = 12_000L
+
+    /** App 回到前台时，连接超过这么久没收到对方任何数据（心跳每 10 秒一次，所以至少错过了一次）就不再信任，先静默重连。比心跳的 25 秒断开判定短，免得回来后第一次发送失败。 */
+    const val STALE_CONNECTION_MILLIS = 15_000L
 }
