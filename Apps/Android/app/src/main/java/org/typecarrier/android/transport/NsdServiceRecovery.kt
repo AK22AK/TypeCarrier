@@ -1,5 +1,10 @@
 package org.typecarrier.android.transport
 
+/**
+ * Restarts NSD discovery after it failed to start. Android only, like
+ * [NsdResolveRetryPolicy]: iOS's Bonjour browser recovers internally, so this is not part of the
+ * shared reconnect backoff in Configs/timing.toml.
+ */
 class NsdServiceRecovery(
     private val retryDelayMillis: Long = 2_000,
 ) {

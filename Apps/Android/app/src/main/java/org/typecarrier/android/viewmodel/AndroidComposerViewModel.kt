@@ -121,25 +121,25 @@ class AndroidComposerViewModel(
     private val diagnosticLogStore: AndroidDiagnosticLogStore,
     private val scope: CoroutineScope,
     private val searchTimeoutMillis: Long = SEARCH_TIMEOUT_MILLIS,
-    /** Searching again for a lost receiver follows the same rule as any search. */
-    private val reconnectRetryWaitMillis: Long = searchTimeoutMillis,
-    private val reconnectBackoffMillis: Long = RECONNECT_BACKOFF_MILLIS,
+    /** Reconnecting a lost receiver is bounded like any search. */
+    private val reconnectWindowMillis: Long = searchTimeoutMillis,
+    private val reconnectBackoffMillis: List<Long> = RECONNECT_BACKOFF_MILLIS,
     private val silentReconnectGraceMillis: Long = SILENT_RECONNECT_GRACE_MILLIS,
+    private val backgroundDisconnectGraceMillis: Long = BACKGROUND_DISCONNECT_GRACE_MILLIS,
 ) {
     companion object {
         private const val maximumDraftCount = 99
         const val SEARCH_TIMEOUT_MILLIS = CarrierTiming.SEARCH_TIMEOUT_MILLIS
-        /** The pause before the last attempt at the freshly resolved address. */
-        const val RECONNECT_BACKOFF_MILLIS = 2_000L
-        /** Wait before connecting again a non-target computer whose connection dropped. */
-        const val backgroundRedialDelayMillis = 2_000L
+        /** Wait before each redial of a paired receiver; the last value repeats (Configs/timing.toml). */
+        val RECONNECT_BACKOFF_MILLIS: List<Long> = CarrierTiming.RECONNECT_BACKOFF_MILLIS
+        /** Established connections survive this long in the background, then all close. */
+        const val BACKGROUND_DISCONNECT_GRACE_MILLIS = CarrierTiming.BACKGROUND_DISCONNECT_GRACE_MILLIS
         /**
          * TCP connect timeout for the first attempt at a paired receiver's last known address.
          * A stale port is refused at once; a short timeout keeps a gone host from stalling the
          * re-resolve that follows (the iPhone does the same with its cached address).
          */
         const val CACHED_ADDRESS_CONNECT_TIMEOUT_MILLIS = CarrierTiming.CACHED_ADDRESS_CONNECT_TIMEOUT_MILLIS.toInt()
-        private const val CONNECT_ATTEMPTS = 3
         /**
          * A reconnect the person did not ask for (the receiver dropped, the connection went stale
          * in the background, a send found it closed) keeps showing "connected" this long; only a
@@ -151,7 +151,7 @@ class AndroidComposerViewModel(
          * of silence and closes after 25 s). Silence longer than this means the app was frozen in
          * the background and the connection may be gone, so it is repaired on return.
          */
-        const val STALE_CONNECTION_MILLIS = 15_000L
+        const val STALE_CONNECTION_MILLIS = CarrierTiming.STALE_CONNECTION_MILLIS
         const val SEARCH_TIMED_OUT_TITLE = CarrierCopy.Sender.searchTimedOutTitle
         const val SEARCH_TIMED_OUT_MESSAGE = CarrierCopy.Sender.searchTimedOut
 
@@ -186,6 +186,11 @@ class AndroidComposerViewModel(
     private var repairShown = false
     /** The connection dropped while the app was in the background; repair it on return. */
     private var repairOnResume = false
+    /** When the app went to the background (System.nanoTime), or null while it is visible. */
+    private var backgroundEnteredAtNanos: Long? = null
+    private var backgroundDisconnectJob: Job? = null
+    /** Redials of paired computers that dropped, by service ID (see redialAfterDrop). */
+    private val redialJobs = mutableMapOf<String, Job>()
 
     private val _uiState = MutableStateFlow(
         AndroidComposerUiState(
@@ -283,14 +288,10 @@ class AndroidComposerViewModel(
                     headerStatusText = if (dropped != null) current.headerStatusText else selected?.name ?: current.headerStatusText,
                 ).withDerivedValues(repository)
             }
-            // Another computer dropped: try it again shortly, as iOS keeps every paired receiver connected.
-            if (lost.isNotEmpty()) {
-                backgroundAttemptedIDs = backgroundAttemptedIDs - lost
-                scope.launch {
-                    delay(backgroundRedialDelayMillis)
-                    connectOtherPairedMacs()
-                }
-            }
+            // A paired computer dropped: dial it again on the shared backoff, as iOS does for every
+            // paired receiver. The selected one is repaired by repairSilently instead when it applies.
+            backgroundAttemptedIDs = backgroundAttemptedIDs - lost
+            lost.forEach(::redialAfterDrop)
             dropped?.let { service ->
                 if (appInForeground) {
                     repairSilently(service, "dropped")
@@ -366,12 +367,38 @@ class AndroidComposerViewModel(
         recordDiagnostic("discovery.refresh", "Restarted Mac discovery.")
     }
 
-    /** Stops discovery (and its Wi-Fi multicast lock) while the app is not visible. */
+    /**
+     * Same rule as iOS: stop discovery (and its Wi-Fi multicast lock) at once, keep established
+     * connections for [backgroundDisconnectGraceMillis], then close them all so the receivers see
+     * the phone leave right away. They are reconnected quietly when the app returns.
+     */
     fun handleAppEnteredBackground() {
         appInForeground = false
+        backgroundEnteredAtNanos = System.nanoTime()
         cancelSearchTimeout()
         repository.stopDiscovery()
-        recordDiagnostic("app.backgroundDiscoveryStopped", "Stopped Mac discovery in background.")
+        backgroundDisconnectJob?.cancel()
+        backgroundDisconnectJob = scope.launch {
+            delay(backgroundDisconnectGraceMillis)
+            disconnectForBackground()
+        }
+        recordDiagnostic(
+            "app.backgroundDiscoveryStopped",
+            "Stopped Mac discovery in background; disconnecting after $backgroundDisconnectGraceMillis ms.",
+        )
+    }
+
+    /**
+     * Closes every connection after the background grace. A frozen process runs this late, on
+     * return; handleAppBecameActive then calls it before showing anything. Not while sending.
+     */
+    private fun disconnectForBackground() {
+        backgroundDisconnectJob = null
+        if (repository.connectedServices.value.isEmpty() || _uiState.value.isBusy) return
+        // The selected receiver is repaired quietly on return, like a drop in the background.
+        if (connectedMac != null) repairOnResume = true
+        repository.closeConnection(null)
+        recordDiagnostic("app.backgroundDisconnected", "Closed connections after $backgroundDisconnectGraceMillis ms in background.")
     }
 
     /** Keeps discovering until the matching [endSearchHold]; restarts a search that timed out. */
@@ -433,6 +460,14 @@ class AndroidComposerViewModel(
     }
 
     fun handleAppBecameActive() {
+        backgroundDisconnectJob?.cancel()
+        backgroundDisconnectJob = null
+        val awayMillis = backgroundEnteredAtNanos?.let { (System.nanoTime() - it) / 1_000_000 }
+        backgroundEnteredAtNanos = null
+        if (awayMillis != null && awayMillis >= backgroundDisconnectGraceMillis) {
+            // The grace ran out while the process was frozen: close now, then reconnect below.
+            disconnectForBackground()
+        }
         appInForeground = true
         val state = _uiState.value
         repository.startDiscovery()
@@ -442,6 +477,7 @@ class AndroidComposerViewModel(
         }
         if (state.connectionStatus == AndroidConnectionStatus.Connected) {
             repairIfStale(connectedMac ?: state.selectedMac)
+            connectOtherPairedMacs()
             return
         }
         _uiState.update { it.copy(searchTimedOut = false, connectionFailureMessage = null).withDerivedValues(repository) }
@@ -587,31 +623,68 @@ class AndroidComposerViewModel(
                 !(service.id == state.selectedMac?.id && (state.isBusy || repairInProgress))
         }
         targets.forEach { service ->
-            backgroundDials += service.id
-            backgroundAttemptedIDs = backgroundAttemptedIDs + service.id
-            _uiState.update { it.copy(backgroundConnectingIDs = backgroundDials.toSet()) }
-            scope.launch {
-                val result = try {
-                    repository.connect(service)
-                } catch (error: CancellationException) {
-                    throw error
-                } catch (error: Exception) {
-                    null
-                } finally {
-                    backgroundDials -= service.id
-                    _uiState.update { it.copy(backgroundConnectingIDs = backgroundDials.toSet()) }
-                }
-                recordDiagnostic("connection.background", "target=${service.name} result=${result?.javaClass?.simpleName ?: "error"}")
-                if (result is AndroidConnectResult.Rejected && result.pairingRemoved) {
-                    _uiState.update { it.copy(trustedMacs = repository.trustedMacs).withDerivedValues(repository) }
-                }
-                // Disconnected while connecting: close what just opened.
-                if (isUserDisconnected(service)) {
-                    repository.connectedServices.value.filter { it.matchesReceiver(service) }.forEach(repository::closeConnection)
-                }
-            }
+            scope.launch { dialInBackground(service) }
         }
     }
+
+    /** One background connect to a paired computer; null when it threw. */
+    private suspend fun dialInBackground(service: MacService): AndroidConnectResult? {
+        backgroundDials += service.id
+        backgroundAttemptedIDs = backgroundAttemptedIDs + service.id
+        _uiState.update { it.copy(backgroundConnectingIDs = backgroundDials.toSet()) }
+        val result = try {
+            repository.connect(service)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            null
+        } finally {
+            backgroundDials -= service.id
+            _uiState.update { it.copy(backgroundConnectingIDs = backgroundDials.toSet()) }
+        }
+        recordDiagnostic("connection.background", "target=${service.name} result=${result?.javaClass?.simpleName ?: "error"}")
+        if (result is AndroidConnectResult.Rejected && result.pairingRemoved) {
+            _uiState.update { it.copy(trustedMacs = repository.trustedMacs).withDerivedValues(repository) }
+        }
+        // Disconnected while connecting: close what just opened.
+        if (isUserDisconnected(service)) {
+            repository.connectedServices.value.filter { it.matchesReceiver(service) }.forEach(repository::closeConnection)
+        }
+        return result
+    }
+
+    /**
+     * Dials a paired computer that dropped again and again on the shared backoff until it connects,
+     * the person disconnects it, it answers with a refusal, or [reconnectWindowMillis] runs out.
+     * The selected computer is skipped while its own repair or a send is running. A computer that
+     * is not listed is dialed as soon as discovery lists it again (servicesJob).
+     */
+    private fun redialAfterDrop(id: String) {
+        if (redialJobs[id]?.isActive == true) return
+        val deadline = System.nanoTime() + reconnectWindowMillis * 1_000_000
+        redialJobs[id] = scope.launch {
+            var round = 0
+            while (System.nanoTime() < deadline) {
+                delay(backoffMillis(round++))
+                if (!appInForeground || repository.connectedServices.value.any { it.id == id }) break
+                val state = _uiState.value
+                val service = state.services.firstOrNull { it.id == id }
+                if (service != null && (!repository.isPaired(service) || isUserDisconnected(service))) break
+                if (service == null || id in backgroundDials ||
+                    (id == state.selectedMac?.id && (state.isBusy || repairInProgress))
+                ) {
+                    continue
+                }
+                val result = dialInBackground(service)
+                if (result is AndroidConnectResult.Rejected || result is AndroidConnectResult.PairingUnfinished) break
+            }
+            redialJobs.remove(id)
+        }
+    }
+
+    /** The wait before redial number [round] (0-based); the last backoff value repeats. */
+    private fun backoffMillis(round: Int): Long =
+        reconnectBackoffMillis[round.coerceAtMost(reconnectBackoffMillis.lastIndex)]
 
     /** Connects to the address typed under advanced connection, even while another computer is selected. */
     fun connectManualAddress() {
@@ -905,17 +978,20 @@ class AndroidComposerViewModel(
     /**
      * Connects to [service] the way the iPhone does:
      * 1. try the last known address, briefly when the receiver is paired;
-     * 2. if the network fails, restart discovery and wait for the receiver to be resolved again,
-     *    since after waking the receiver may listen on a new port that Android discovery does
-     *    not report on its own, then try that address;
-     * 3. after a short pause, try once more before showing an error.
+     * 2. if the network fails, restart discovery: Android resolves a service only when it is first
+     *    found, so after waking the receiver may listen on a new port that discovery does not
+     *    report until it restarts (iOS resolves at dial time and needs no restart);
+     * 3. dial again after each shared backoff pause, at the address discovery lists now. A fresh
+     *    resolution ends the pause early. Off the LAN, an unlisted receiver is not dialed at all;
+     * 4. give up and show an error once [reconnectWindowMillis] has passed since the first attempt.
      * A receiver that answers and closes the session (rejected, not paired, …) is not retried.
      */
     private suspend fun establish(service: MacService): EstablishOutcome {
         var target = service
         var attempt = 1
-        /** Whether discovery found the receiver again after a failure; null before it was asked. */
+        /** Whether discovery listed the receiver after it restarted; null before the restart. */
         var rediscovered: Boolean? = null
+        val deadline = System.nanoTime() + reconnectWindowMillis * 1_000_000
         while (true) {
             val connectTimeout = if (attempt == 1 && repository.isPaired(target)) {
                 CACHED_ADDRESS_CONNECT_TIMEOUT_MILLIS
@@ -960,32 +1036,31 @@ class AndroidComposerViewModel(
                         "connection.failed",
                         "attempt=$attempt host=${target.host} port=${target.port} timeoutMs=$connectTimeout ${result.detail}",
                     )
-                    if (attempt >= CONNECT_ATTEMPTS || target.isManualMac()) {
+                    if (target.isManualMac()) {
+                        return EstablishOutcome.Failed(connectionFailureMessage(target), AndroidConnectionFailureKind.Unreachable)
+                    }
+                    if (rediscovered == null) {
+                        repository.refreshDiscovery()
+                        rediscovered = false
+                        recordDiagnostic("connection.rediscover", "Re-resolving ${target.name} after a network failure.")
+                    }
+                    val failed = target
+                    val next = if (System.nanoTime() < deadline) nextRetryTarget(failed, attempt, deadline) else null
+                    if (repository.services.value.any { it.id == failed.id }) rediscovered = true
+                    if (next == null) {
                         // Not found again, or no Wi-Fi/wired network at all: a LAN problem, not the
                         // receiver's. (A phone sharing its hotspot has neither but is still a LAN,
                         // so connecting is always tried; the network only shapes the message.)
+                        recordDiagnostic("connection.gaveUp", "${failed.name}: nothing connected within $reconnectWindowMillis ms.")
                         val lostFromNetwork = rediscovered == false || !hasLocalNetwork()
-                        return if (lostFromNetwork && !target.isManualMac()) {
-                            EstablishOutcome.Failed(CarrierCopy.Sender.connectNotFound(target.name), AndroidConnectionFailureKind.NotFound)
+                        return if (lostFromNetwork) {
+                            EstablishOutcome.Failed(CarrierCopy.Sender.connectNotFound(failed.name), AndroidConnectionFailureKind.NotFound)
                         } else {
-                            EstablishOutcome.Failed(connectionFailureMessage(target), AndroidConnectionFailureKind.Unreachable)
+                            EstablishOutcome.Failed(connectionFailureMessage(failed), AndroidConnectionFailureKind.Unreachable)
                         }
                     }
-                    target = if (attempt == 1) {
-                        val found = resolveAgain(target)
-                        rediscovered = found != null
-                        showRepairProgress(target)
-                        if (found == null && !hasLocalNetwork()) {
-                            // Not on the network, and the phone has no Wi-Fi or wired LAN: dialing the
-                            // old address would only wait out timeouts (possibly over mobile data).
-                            recordDiagnostic("connection.notFound", "${target.name} not found and no Wi-Fi or wired LAN; giving up.")
-                            return EstablishOutcome.Failed(CarrierCopy.Sender.connectNotFound(target.name), AndroidConnectionFailureKind.NotFound)
-                        }
-                        found ?: target
-                    } else {
-                        delay(reconnectBackoffMillis)
-                        repository.services.value.firstOrNull { it.id == target.id } ?: target
-                    }
+                    target = next
+                    showRepairProgress(target)
                     attempt += 1
                     _uiState.update { it.copy(selectedMac = target).withDerivedValues(repository) }
                     recordDiagnostic("connection.retry", "attempt=$attempt host=${target.host} port=${target.port}")
@@ -994,18 +1069,28 @@ class AndroidComposerViewModel(
         }
     }
 
-    /** Restarts discovery and returns [service] as resolved again, or null when it does not reappear in time. */
-    private suspend fun resolveAgain(service: MacService): MacService? {
-        repository.refreshDiscovery()
-        recordDiagnostic("connection.rediscover", "Re-resolving ${service.name} after a network failure.")
-        val resolved = withTimeoutOrNull(reconnectRetryWaitMillis) {
-            repository.services.first { services -> services.any { it.id == service.id } }
-                .first { it.id == service.id }
+    /**
+     * Waits the backoff pause before redial number [attempt] (ended early by a fresh resolution of
+     * [failed]) and returns the address to dial: the one discovery lists now, else the last one.
+     * Returns null when the window ran out, or the phone is off the LAN and the receiver unlisted
+     * until then: dialing the old address would only wait out timeouts (possibly over mobile data).
+     */
+    private suspend fun nextRetryTarget(failed: MacService, attempt: Int, deadline: Long): MacService? {
+        fun remainingMillis() = (deadline - System.nanoTime()) / 1_000_000
+        val pause = backoffMillis(attempt - 1).coerceAtMost(remainingMillis()).coerceAtLeast(0)
+        withTimeoutOrNull(pause) {
+            repository.services.first { services -> services.any { it.id == failed.id && it != failed } }
         }
-        if (resolved == null) {
-            recordDiagnostic("connection.rediscoverTimedOut", "${service.name} did not reappear within $reconnectRetryWaitMillis ms.")
+        repository.services.value.firstOrNull { it.id == failed.id }?.let { return it }
+        if (hasLocalNetwork()) return failed
+        val listed = withTimeoutOrNull(remainingMillis().coerceAtLeast(0)) {
+            repository.services.first { services -> services.any { it.id == failed.id } }
+                .first { it.id == failed.id }
         }
-        return resolved
+        if (listed == null) {
+            recordDiagnostic("connection.notFound", "${failed.name} not found and no Wi-Fi or wired LAN; giving up.")
+        }
+        return listed
     }
 
     private fun hasLocalNetwork(): Boolean =
@@ -1177,6 +1262,9 @@ class AndroidComposerViewModel(
 
     fun close() {
         cancelSearchTimeout()
+        backgroundDisconnectJob?.cancel()
+        redialJobs.values.forEach { it.cancel() }
+        redialJobs.clear()
         servicesJob.cancel()
         connectionsJob.cancel()
         discoveryErrorJob.cancel()

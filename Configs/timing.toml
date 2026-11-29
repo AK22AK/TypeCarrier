@@ -2,7 +2,7 @@
 #
 # 每项一个表：[名称]
 #   note  何时计时、到点后发生什么（写给开发者）
-#   ms    毫秒数
+#   ms    毫秒数；一串依次使用的时长写成数组
 #
 # 修改后运行 script/generate_timing.py，重新生成：
 #   Sources/TypeCarrierCore/Generated/CarrierTiming.swift（iOS、Mac 共用）
@@ -36,3 +36,15 @@ ms = 10000
 [silentReconnectGrace]
 note = "已连接的接收端意外断开后，界面仍显示已连接的时长；超过才显示“正在重新连接”。"
 ms = 1500
+
+[reconnectBackoff]
+note = "已配对接收端意外断开或连接失败后，第几次重试前等多久：依次取值，用完后一直用最后一个。每台已配对接收端各自计数；接收端重新出现在局域网里时立刻连，不等。整个重连受 searchTimeout 约束，到点仍没连上就停止并提示。"
+ms = [300, 1000, 2000, 4000]
+
+[backgroundDisconnectGrace]
+note = "App 进入后台后保留已建立连接的时长（查找在进入后台时立即停止）。到点主动断开全部连接，接收端立刻看到断开；在这之内回到前台且连接仍在就直接使用，否则静默重连。"
+ms = 12000
+
+[staleConnection]
+note = "App 回到前台时，连接超过这么久没收到对方任何数据（心跳每 10 秒一次，所以至少错过了一次）就不再信任，先静默重连。比心跳的 25 秒断开判定短，免得回来后第一次发送失败。"
+ms = 15000

@@ -28,8 +28,10 @@ def load() -> list[tuple[str, str, int]]:
     for name, body in data.items():
         if not NAME.match(name):
             raise SystemExit(f"{name}: names must be lowerCamelCase")
-        if set(body) != {"note", "ms"} or not isinstance(body["ms"], int) or body["ms"] <= 0:
-            raise SystemExit(f"{name}: needs a note and a positive integer ms")
+        ms = body.get("ms")
+        values = ms if isinstance(ms, list) else [ms]
+        if set(body) != {"note", "ms"} or not values or not all(isinstance(v, int) and not isinstance(v, bool) and v > 0 for v in values):
+            raise SystemExit(f"{name}: needs a note and ms as a positive integer or a non-empty list of them")
         entries.append((name, body["note"], body["ms"]))
     return entries
 
@@ -44,7 +46,11 @@ def render_swift(entries) -> str:
         if index:
             out.append("")
         out.append(f"    /// {note}")
-        out.append(f"    public static let {name}: Duration = .milliseconds({ms})")
+        if isinstance(ms, list):
+            items = ", ".join(f".milliseconds({v})" for v in ms)
+            out.append(f"    public static let {name}: [Duration] = [{items}]")
+        else:
+            out.append(f"    public static let {name}: Duration = .milliseconds({ms})")
     out.append("}")
     return "\n".join(out) + "\n"
 
@@ -55,7 +61,11 @@ def render_kotlin(entries) -> str:
         if index:
             out.append("")
         out.append(f"    /** {note} */")
-        out.append(f"    const val {screaming(name)} = {ms:_}L".replace(",", "_"))
+        if isinstance(ms, list):
+            items = ", ".join(f"{v:_}L" for v in ms)
+            out.append(f"    val {screaming(name)}: List<Long> = listOf({items})")
+        else:
+            out.append(f"    const val {screaming(name)} = {ms:_}L")
     out.append("}")
     return "\n".join(out) + "\n"
 

@@ -21,7 +21,8 @@ public enum CarrierV2PairingState: Equatable, Sendable {
 ///
 /// Searching is bounded: when nothing connects within `searchTimeout`, it stops browsing and
 /// dialing and reports `searchTimedOut` until the person retries. A search hold (the Mac list)
-/// keeps it searching for as long as the hold lasts.
+/// keeps it searching for as long as the hold lasts. In the background the app suspends the
+/// search (`suspendSearch()`): established sessions stay, nothing is browsed or dialed.
 @MainActor
 public final class CarrierV2Client: ObservableObject {
     public typealias EnvelopeHandler = (CarrierEnvelope, CarrierPeer) -> Void
@@ -30,7 +31,8 @@ public final class CarrierV2Client: ObservableObject {
     public static let deviceIDTXTKey = "id"
     /// A cached address that does not answer this fast is probably stale; fall back to Bonjour.
     static let cachedEndpointTimeout: Duration = CarrierTiming.cachedAddressConnectTimeout
-    static let retryDelays: [Duration] = [.milliseconds(300), .seconds(1), .seconds(2), .seconds(4)]
+    /// Wait before each redial of a receiver; the last value repeats (Configs/timing.toml).
+    static let retryDelays: [Duration] = CarrierTiming.reconnectBackoff
     public nonisolated static let defaultSearchTimeout: Duration = CarrierTiming.searchTimeout
     public nonisolated static let searchTimedOutMessage = CarrierCopy.Sender.searchTimedOutTitle
     private static let endpointCacheKey = "CarrierV2LastEndpoints"
@@ -71,6 +73,8 @@ public final class CarrierV2Client: ObservableObject {
     private let searchTimeout: Duration
     private var searchTimeoutTask: Task<Void, Never>?
     private var searchHolds = 0
+    /// The app is in the background: keep established sessions, but do not browse or dial.
+    private var isSearchSuspended = false
 
     public init(
         displayName: String,
@@ -106,6 +110,7 @@ public final class CarrierV2Client: ObservableObject {
     public func stop() {
         guard isRunning else { return }
         isRunning = false
+        isSearchSuspended = false
         cancelSearchTimeout()
         searchTimedOut = false
         browser?.cancel()
@@ -140,7 +145,7 @@ public final class CarrierV2Client: ObservableObject {
     public func beginSearchHold() {
         searchHolds += 1
         cancelSearchTimeout()
-        if isRunning, searchTimedOut {
+        if isRunning, searchTimedOut, !isSearchSuspended {
             recordDiagnosticMarker("v2.search.retry", message: "Searching again for the Mac list.")
             beginSearch()
         }
@@ -149,6 +154,53 @@ public final class CarrierV2Client: ObservableObject {
     public func endSearchHold() {
         searchHolds = max(0, searchHolds - 1)
         refreshState()
+    }
+
+    /// Stops browsing and dialing right away and keeps established sessions (the app went to the
+    /// background). A session that drops meanwhile is redialed by `resumeSearch()`.
+    public func suspendSearch() {
+        guard isRunning, !isSearchSuspended else { return }
+        isSearchSuspended = true
+        cancelSearchTimeout()
+        browser?.cancel()
+        browser = nil
+        attemptTasks.values.forEach { $0.cancel() }
+        attemptTasks = [:]
+        let unfinished = links.filter { !$0.value.isEstablished }
+        unfinished.keys.forEach { links[$0] = nil }
+        unfinished.values.forEach { $0.close() }
+        recordDiagnosticMarker("v2.search.suspended", message: "Suspended searching; kept \(links.count) session(s).")
+        refreshState()
+    }
+
+    /// Closes established sessions that have heard nothing from the receiver for longer than
+    /// `silence` and redials them, as a drop. Heartbeats arrive every 10 s, so a longer silence
+    /// means the session went stale while the app was in the background, even though the 25 s
+    /// heartbeat timeout has not fired yet. Returns how many sessions it closed.
+    @discardableResult
+    public func reconnectSilentSessions(olderThan silence: Duration = CarrierTiming.staleConnection) -> Int {
+        let now = ContinuousClock.now
+        let stale = links.filter { _, link in
+            guard link.isEstablished, let last = link.lastReceivedAt else { return false }
+            return now - last > silence
+        }
+        for (receiverID, link) in stale {
+            recordDiagnosticMarker(
+                "v2.session.stale",
+                message: "Heard nothing for over \(silence); reconnecting.",
+                peerName: receiverName(receiverID)
+            )
+            link.close()
+        }
+        return stale.count
+    }
+
+    /// Searches and dials again after `suspendSearch()`, with a fresh search deadline.
+    public func resumeSearch() {
+        guard isRunning, isSearchSuspended else { return }
+        isSearchSuspended = false
+        recordDiagnosticMarker("v2.search.resumed", message: "Resumed searching.")
+        beginSearch()
     }
 
     private func beginSearch() {
@@ -355,7 +407,7 @@ public final class CarrierV2Client: ObservableObject {
     // MARK: - Connecting to paired receivers
 
     private func connect(to receiverID: String) {
-        guard isRunning, links[receiverID] == nil, attemptTasks[receiverID] == nil,
+        guard isRunning, !isSearchSuspended, links[receiverID] == nil, attemptTasks[receiverID] == nil,
               !disconnectedReceiverIDs.contains(receiverID),
               let receiver = pairedReceivers.first(where: { $0.deviceID == receiverID }) else { return }
         let delayIndex = failureCounts[receiverID].map { min($0 - 1, Self.retryDelays.count - 1) }
@@ -370,14 +422,14 @@ public final class CarrierV2Client: ObservableObject {
     }
 
     private func dial(_ receiver: CarrierV2PairedDevice) async {
-        guard isRunning, links[receiver.deviceID] == nil else { return }
+        guard isRunning, !isSearchSuspended, links[receiver.deviceID] == nil else { return }
         // Fast path: the last address that worked. Only Bonjour can tell us about a new one.
         if let cached = cachedEndpoint(for: receiver.deviceID) {
             if await attempt(receiver, endpoint: cached, source: "cache", tcpTimeout: Self.cachedEndpointTimeout) {
                 return
             }
         }
-        guard isRunning, links[receiver.deviceID] == nil else { return }
+        guard isRunning, !isSearchSuspended, links[receiver.deviceID] == nil else { return }
         if let browsed = browsedEndpoints[receiver.deviceID]?.endpoint {
             _ = await attempt(receiver, endpoint: browsed, source: "bonjour", tcpTimeout: nil)
             return
@@ -634,7 +686,7 @@ public final class CarrierV2Client: ObservableObject {
                 searchTimedOut = false
                 if browser == nil { startBrowser() }
             }
-        } else if state == .searching, searchTimeoutTask == nil, searchHolds == 0, pairingLink == nil {
+        } else if state == .searching, searchTimeoutTask == nil, searchHolds == 0, pairingLink == nil, !isSearchSuspended {
             scheduleSearchTimeout()
         }
         if connectionState != state { connectionState = state }
