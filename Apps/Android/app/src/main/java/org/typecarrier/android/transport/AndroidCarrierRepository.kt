@@ -2,24 +2,45 @@ package org.typecarrier.android.transport
 
 import android.content.Context
 import android.os.Build
+import android.provider.Settings
 import java.io.Closeable
 import java.util.Locale
 import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import org.typecarrier.android.copy.CarrierCopy
 import org.typecarrier.android.protocol.CarrierDeliveryReceipt
 import org.typecarrier.android.protocol.CarrierPostPasteAction
 import uniffi.carrier_core.CoreCloseReason
 import uniffi.carrier_core.CoreIdentity
 import uniffi.carrier_core.CorePlatform
 
+/** A failure whose message is written for the person; any other error's message is raw and stays in diagnostics. */
+open class CarrierUserFacingException(message: String) : Exception(message)
+
+/**
+ * The connection was already closed when a text was about to be written, so nothing reached the
+ * receiver and sending again on a new connection cannot paste it twice.
+ */
+class CarrierConnectionClosedException : CarrierUserFacingException(CarrierCopy.Sender.sendFailed)
+
 /** Shown while pairing: the same code appears on the Mac, which confirms it. */
 data class AndroidPairingPrompt(val macName: String, val code: String)
 
 sealed interface AndroidConnectResult {
     data object Connected : AndroidConnectResult
-    /** `pairingRemoved` is true when the Mac no longer knows this phone and the stored pairing was dropped. */
-    data class Rejected(val message: String, val pairingRemoved: Boolean = false) : AndroidConnectResult
+    /**
+     * The receiver closed the session for [reason]. `pairingRemoved` is true when it no longer
+     * knows this phone and the stored pairing was dropped.
+     */
+    data class Rejected(val reason: CoreCloseReason, val pairingRemoved: Boolean = false) : AndroidConnectResult
+    /**
+     * The network failed before the receiver answered (refused, unreachable, timed out, dropped).
+     * [detail] is the raw socket error, for diagnostics only.
+     */
+    data class Unreachable(val detail: String) : AndroidConnectResult
+    /** A pairing code was shown but the pairing did not complete (timed out or the link dropped). */
+    data class PairingUnfinished(val detail: String) : AndroidConnectResult
 }
 
 interface AndroidCarrierRepository : Closeable {
@@ -27,22 +48,39 @@ interface AndroidCarrierRepository : Closeable {
     val services: StateFlow<List<MacService>>
     val discoveryError: StateFlow<String?>
     val discoveryPrecondition: StateFlow<AndroidDiscoveryPrecondition>
+    /** The name the system gives this phone; the fallback when no custom name is set. */
     val deviceName: String
+    /** True when the system gave no user-assigned name, so [deviceName] is only the model. */
+    val deviceNameIsGeneric: Boolean get() = false
     val trustedMacs: List<MacService>
     val pairingPrompt: StateFlow<AndroidPairingPrompt?>
     var manualHost: String
     var manualPort: String
     var senderDisplayName: String
     var launchesIntoInputMode: Boolean
-    var enablesSendReturnGesture: Boolean
+    /** When on, a long press on the send button sends and then presses Return on the Mac. */
+    var longPressSendsReturn: Boolean
+    /** Paired computers the person disconnected ([disconnectKey]); not connected again until they ask. */
+    var disconnectedMacIDs: Set<String>
 
     fun startDiscovery()
     fun stopDiscovery()
+    /**
+     * Restarts discovery and clears the listed services at once: Android resolves a service only
+     * when it is first found, so a receiver that re-advertises on a new port stays listed at the
+     * old one until discovery restarts. Every service listed afterwards was resolved again.
+     */
     fun refreshDiscovery()
     fun isPaired(service: MacService): Boolean
     fun forgetTrustedMac(service: MacService)
-    /** Reconnects to a paired Mac, or pairs first (publishing [pairingPrompt]) when it is new. */
-    suspend fun connect(service: MacService): AndroidConnectResult
+    /**
+     * Reconnects to a paired Mac, or pairs first (publishing [pairingPrompt]) when it is new.
+     * [connectTimeoutMillis] bounds only the TCP connect, not the handshake or pairing.
+     */
+    suspend fun connect(
+        service: MacService,
+        connectTimeoutMillis: Int = AndroidV2CarrierClient.CONNECT_TIMEOUT_MS,
+    ): AndroidConnectResult
     suspend fun sendText(
         service: MacService,
         text: String,
@@ -50,6 +88,9 @@ interface AndroidCarrierRepository : Closeable {
         postPasteAction: CarrierPostPasteAction? = null,
     ): CarrierDeliveryReceipt?
     fun closeConnection(service: MacService? = null)
+
+    /** When the live connection to [service] last received anything, or null when there is none. */
+    fun lastHeardFrom(service: MacService): Long? = null
 }
 
 class AndroidCarrierRepositoryImpl(
@@ -79,12 +120,21 @@ class AndroidCarrierRepositoryImpl(
         },
     )
     private var errorMessage: String? = null
+    /**
+     * Keeps [discoveryPrecondition] current as Wi-Fi comes and goes. While this runs it is the only
+     * source: re-reading the network list right after a loss can still report the lost Wi-Fi.
+     */
+    private val stopObservingNetworks = AndroidNetworkDiscoveryPreconditions.observe(appContext) {
+        _discoveryPrecondition.value = it
+    }
 
     override val services: StateFlow<List<MacService>> = _services
     override val discoveryError: StateFlow<String?> = _discoveryError
     override val discoveryPrecondition: StateFlow<AndroidDiscoveryPrecondition> = _discoveryPrecondition
 
-    override val deviceName: String = localDeviceName()
+    private val systemDeviceName: SystemDeviceName = SystemDeviceName.read(appContext)
+    override val deviceName: String = systemDeviceName.name
+    override val deviceNameIsGeneric: Boolean = systemDeviceName.isGeneric
 
     override val trustedMacs: List<MacService>
         get() = trustStore.pairedMacs().mapNotNull { mac ->
@@ -111,16 +161,22 @@ class AndroidCarrierRepositoryImpl(
             prefs.edit().putString("sender_display_name", value.trim()).apply()
         }
 
+    override var disconnectedMacIDs: Set<String>
+        get() = prefs.getStringSet("disconnected_mac_ids", emptySet()).orEmpty().toSet()
+        set(value) {
+            prefs.edit().putStringSet("disconnected_mac_ids", value).apply()
+        }
+
     override var launchesIntoInputMode: Boolean
         get() = prefs.getBoolean("launches_into_input_mode", true)
         set(value) {
             prefs.edit().putBoolean("launches_into_input_mode", value).apply()
         }
 
-    override var enablesSendReturnGesture: Boolean
-        get() = prefs.getBoolean("enables_send_return_gesture", false)
+    override var longPressSendsReturn: Boolean
+        get() = prefs.getBoolean("long_press_sends_return", false)
         set(value) {
-            prefs.edit().putBoolean("enables_send_return_gesture", value).apply()
+            prefs.edit().putBoolean("long_press_sends_return", value).apply()
         }
 
     private val deviceID: String
@@ -140,20 +196,30 @@ class AndroidCarrierRepositoryImpl(
     override fun refreshDiscovery() {
         refreshDiscoveryPrecondition()
         discovery.stop()
+        // Drop the old results now, so anything listed after this was resolved again.
+        _services.value = emptyList()
         discovery.start()
     }
 
     override fun isPaired(service: MacService): Boolean = pairedMac(service) != null
 
     override fun forgetTrustedMac(service: MacService) {
+        disconnectedMacIDs = disconnectedMacIDs - service.disconnectKey
         pairedMac(service)?.let { trustStore.unpair(it.macID) }
     }
 
-    override suspend fun connect(service: MacService): AndroidConnectResult {
+    override suspend fun connect(service: MacService, connectTimeoutMillis: Int): AndroidConnectResult {
         val paired = pairedMac(service)
-        val client = AndroidV2CarrierClient(service.host, service.port, identity(), onClosed = connections::remove)
+        val identity = try {
+            identity()
+        } catch (error: Exception) {
+            throw CarrierUserFacingException(CarrierCopy.Sender.connectIdentityUnavailable)
+        }
+        val client = AndroidV2CarrierClient(service.host, service.port, identity, onClosed = connections::remove)
+        var codeShown = false
         val outcome = try {
-            client.connect(paired?.publicKeyBytes) { code ->
+            client.connect(paired?.publicKeyBytes, connectTimeoutMillis) { code ->
+                codeShown = true
                 _pairingPrompt.value = AndroidPairingPrompt(macName = service.name, code = code)
             }
         } finally {
@@ -179,11 +245,18 @@ class AndroidCarrierRepositoryImpl(
                 AndroidConnectResult.Connected
             }
             is AndroidV2CarrierClient.Outcome.Closed -> {
+                if (outcome.reason == null) {
+                    return if (codeShown) {
+                        AndroidConnectResult.PairingUnfinished(outcome.detail)
+                    } else {
+                        AndroidConnectResult.Unreachable(outcome.detail)
+                    }
+                }
                 // The Mac removed this phone, or it was reset and now has a different key.
                 val pairingRemoved = paired != null &&
                     (outcome.reason == CoreCloseReason.NOT_PAIRED || outcome.reason == CoreCloseReason.HANDSHAKE_FAILED)
                 if (pairingRemoved) trustStore.unpair(paired!!.macID)
-                AndroidConnectResult.Rejected(outcome.message, pairingRemoved)
+                AndroidConnectResult.Rejected(outcome.reason, pairingRemoved)
             }
         }
     }
@@ -196,11 +269,14 @@ class AndroidCarrierRepositoryImpl(
     ): CarrierDeliveryReceipt? =
         connections.send(service, text, senderDisplayName.ifBlank { displayName }, postPasteAction)
 
+    override fun lastHeardFrom(service: MacService): Long? = connections.lastReceivedAt(service)
+
     override fun closeConnection(service: MacService?) {
         if (service == null) connections.close() else connections.disconnect(service)
     }
 
     override fun close() {
+        stopObservingNetworks?.invoke()
         discovery.stop()
         closeConnection()
     }
@@ -209,6 +285,7 @@ class AndroidCarrierRepositoryImpl(
         get() = senderDisplayName.ifBlank { deviceName }
 
     private fun refreshDiscoveryPrecondition() {
+        if (stopObservingNetworks != null) return
         _discoveryPrecondition.value = AndroidNetworkDiscoveryPreconditions.current(appContext)
     }
 
@@ -237,13 +314,29 @@ fun manualService(host: String, port: String): MacService? {
 
 private const val defaultCarrierPort = 17642
 
-fun localDeviceName(): String {
-    val manufacturer = Build.MANUFACTURER.orEmpty()
-    val model = Build.MODEL.orEmpty()
-    val name = if (model.lowercase(Locale.getDefault()).startsWith(manufacturer.lowercase(Locale.getDefault()))) {
-        model
-    } else {
-        "$manufacturer $model"
+/**
+ * This phone's name as the system gives it: the one the person set under About phone, or the
+ * maker and model when the system has none (then [isGeneric] is true).
+ */
+data class SystemDeviceName(val name: String, val isGeneric: Boolean) {
+    companion object {
+        fun read(context: Context): SystemDeviceName {
+            val assigned = runCatching {
+                Settings.Global.getString(context.contentResolver, Settings.Global.DEVICE_NAME)
+            }.getOrNull()?.trim().orEmpty()
+            return if (assigned.isNotEmpty()) SystemDeviceName(assigned, isGeneric = false)
+            else SystemDeviceName(modelName(), isGeneric = true)
+        }
+
+        fun modelName(): String {
+            val manufacturer = Build.MANUFACTURER.orEmpty()
+            val model = Build.MODEL.orEmpty()
+            val name = if (model.lowercase(Locale.getDefault()).startsWith(manufacturer.lowercase(Locale.getDefault()))) {
+                model
+            } else {
+                "$manufacturer $model"
+            }
+            return name.trim().ifBlank { "Android" }
+        }
     }
-    return name.trim().ifBlank { "Android" }
 }

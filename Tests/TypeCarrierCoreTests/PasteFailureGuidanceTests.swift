@@ -10,7 +10,7 @@ struct PasteFailureGuidanceTests {
             detail: "accessibilityTrusted=false"
         )
 
-        #expect(guidance == "在系统设置中为 TypeCarrier 开启辅助功能权限，然后回到 Mac 端再测试粘贴。")
+        #expect(guidance == CarrierCopy.Receiver.pasteNeedsAccessibility)
     }
 
     @Test("Focus failures explain that the target input may not accept Command-V")
@@ -20,7 +20,7 @@ struct PasteFailureGuidanceTests {
             detail: "commandVPosted=true"
         )
 
-        #expect(guidance == "确认 Mac 光标停在可输入文本框内；如果目标 App 不接受模拟粘贴，先手动粘贴剪贴板内容。")
+        #expect(guidance == CarrierCopy.Receiver.pasteNotAccepted)
     }
 
     @Test("Unverified focus failures tell the user to use a text input or manual paste")
@@ -30,7 +30,7 @@ struct PasteFailureGuidanceTests {
             detail: "verification=unavailable"
         )
 
-        #expect(guidance == "确认 Mac 光标停在可输入文本框内；如果目标 App 不接受模拟粘贴，先手动粘贴剪贴板内容。")
+        #expect(guidance == CarrierCopy.Receiver.pasteNotAccepted)
     }
 
     @Test("Clipboard failures tell the user to retry after checking clipboard access")
@@ -40,7 +40,7 @@ struct PasteFailureGuidanceTests {
             detail: "pasteboardWrite=failed"
         )
 
-        #expect(guidance == "TypeCarrier 没能写入系统剪贴板；请重试，或先确认剪贴板没有被其他工具拦截。")
+        #expect(guidance == CarrierCopy.Receiver.pasteClipboardFailed)
     }
 
     @Test("Successful paste results do not show recovery guidance")
@@ -70,6 +70,6 @@ struct PasteFailureGuidanceTests {
             detail: "已接收文本，但需要辅助功能权限才能自动粘贴 | accessibilityTrusted=false"
         )
 
-        #expect(detail == "在系统设置中为 TypeCarrier 开启辅助功能权限，然后回到 Mac 端再测试粘贴。")
+        #expect(detail == CarrierCopy.Receiver.pasteNeedsAccessibility)
     }
 }

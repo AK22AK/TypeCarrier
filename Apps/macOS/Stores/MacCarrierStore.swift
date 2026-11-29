@@ -20,6 +20,10 @@ final class MacCarrierStore: ObservableObject {
         didSet { receivedHistory = records.filter { $0.kind == .incoming } }
     }
     private(set) var receivedHistory: [CarrierRecord] = []
+    #if DEBUG
+    /// Debug builds only: a made-up receiver state for screenshots (see DebugScreenCapture).
+    @Published private(set) var debugScenario: DebugScenario?
+    #endif
     @Published private(set) var lastDiagnosticExportURL: URL?
     @Published private(set) var lastDiagnosticExportErrorMessage: String?
     @Published private(set) var lastAccessibilityResetMessage: String?
@@ -49,9 +53,10 @@ final class MacCarrierStore: ObservableObject {
             fallbackName: "TypeCarrier Mac"
         )
         receiverDisplayName = initialReceiverDisplayName
-        restoresClipboardAfterAutomaticPaste = userDefaults.bool(
+        // On by default; an explicit choice the user made earlier is kept.
+        restoresClipboardAfterAutomaticPaste = userDefaults.object(
             forKey: MacReceiverPreferenceKeys.restoresClipboardAfterAutomaticPaste
-        )
+        ) as? Bool ?? true
         connectionDiagnosticLogFileURL = try? CarrierDiagnosticLogStore.defaultFileURL(fileName: "mac-connection-events.jsonl")
         v2Receiver = CarrierV2Receiver(
             displayName: initialReceiverDisplayName,
@@ -94,7 +99,10 @@ final class MacCarrierStore: ObservableObject {
     }
 
     var receiverStatusSummary: ReceiverStatusSummary {
-        ReceiverStatusSummary(
+        #if DEBUG
+        if let summary = debugScenario?.summary(connectedDevices: v2Receiver.connectedDevices) { return summary }
+        #endif
+        return ReceiverStatusSummary(
             connectionState: receiverConnectionState,
             connectedDevices: v2Receiver.connectedDevices,
             sharedIssue: sharedReceiverIssue
@@ -248,7 +256,10 @@ final class MacCarrierStore: ObservableObject {
     /// @Published value re-renders every view watching the store even when it did not change,
     /// so only assign when the answer actually changed.
     func refreshAccessibilityStatus() {
-        let trusted = permissionChecker.isTrusted(prompt: false)
+        var trusted = permissionChecker.isTrusted(prompt: false)
+        #if DEBUG
+        if debugScenario?.revokesPastePermission == true { trusted = false }
+        #endif
         if accessibilityTrusted != trusted { accessibilityTrusted = trusted }
     }
 
@@ -534,3 +545,52 @@ private extension PasteInjectionResult {
         succeeded ? "paste.command.posted" : "paste.command.failed"
     }
 }
+
+#if DEBUG
+/// Made-up receiver states for checking visuals in debug builds. Nothing is persisted: the sample
+/// record only lives in memory until the scenario is cleared.
+enum DebugScenario: String {
+    /// Receiving works, but paste has no Accessibility permission (warning).
+    case pastePermission
+    /// One entry point fails while receiving still works (warning).
+    case degraded
+    /// The receiver cannot receive at all (error).
+    case cannotReceive
+    /// A received record whose paste failed.
+    case pasteFailedRecord
+
+    var revokesPastePermission: Bool { self == .pastePermission }
+
+    func summary(connectedDevices: [ReceiverConnectedDevice]) -> ReceiverStatusSummary? {
+        switch self {
+        case .degraded:
+            ReceiverStatusSummary(
+                connectionState: .advertising,
+                connectedDevices: connectedDevices,
+                sharedIssue: ReceiverStatusIssue(severity: .warning, impact: .allDevices, message: "接收记录无法保存，文本仍会粘贴。")
+            )
+        case .cannotReceive:
+            ReceiverStatusSummary(connectionState: .failed("接收器启动失败：端口被占用。"), connectedDevices: connectedDevices)
+        case .pastePermission, .pasteFailedRecord:
+            nil
+        }
+    }
+}
+
+extension MacCarrierStore {
+    func applyDebugScenario(_ scenario: DebugScenario?) {
+        debugScenario = scenario
+        syncRecords()
+        if scenario == .pasteFailedRecord {
+            records.insert(CarrierRecord(
+                kind: .incoming,
+                status: .pasteFailed,
+                text: "截图用的示例文本：这条记录到达了，但自动粘贴没有成功。",
+                detail: "当前焦点 TextEdit AXTextArea 未接受 Command-V",
+                sourceDeviceName: "iPhone"
+            ), at: 0)
+        }
+        refreshAccessibilityStatus()
+    }
+}
+#endif

@@ -1,5 +1,6 @@
 package org.typecarrier.android.transport
 
+import org.typecarrier.android.config.CarrierTiming
 import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.Socket
@@ -21,6 +22,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import org.typecarrier.android.copy.CarrierCopy
 import org.typecarrier.android.protocol.CarrierDeliveryReceipt
 import org.typecarrier.android.protocol.CarrierDeviceIdentity
 import org.typecarrier.android.protocol.CarrierEnvelope
@@ -49,13 +51,18 @@ class AndroidV2CarrierClient(
 ) : CarrierConnection {
     sealed interface Outcome {
         data class Established(val peer: CorePeer) : Outcome
-        /** `reason` is null when the network failed rather than the protocol closing. */
-        data class Closed(val reason: CoreCloseReason?, val message: String) : Outcome
+        /**
+         * `reason` is null when the network failed or the handshake timed out rather than the
+         * protocol closing. [detail] is for diagnostics; callers map the reason to copy.
+         */
+        data class Closed(val reason: CoreCloseReason?, val detail: String) : Outcome
     }
 
     @Volatile private var socket: Socket? = null
     @Volatile private var session: CoreSession? = null
     @Volatile var peer: CorePeer? = null
+        private set
+    @Volatile override var lastReceivedAtMillis: Long = System.currentTimeMillis()
         private set
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val outcome = CompletableDeferred<Outcome>()
@@ -71,7 +78,11 @@ class AndroidV2CarrierClient(
      * Pairs when [remoteStaticKey] is null (the phone shows a code and waits for the Mac's
      * confirmation), otherwise reconnects to the Mac that owns that key.
      */
-    suspend fun connect(remoteStaticKey: ByteArray?, onPairingCode: (String) -> Unit = {}): Outcome =
+    suspend fun connect(
+        remoteStaticKey: ByteArray?,
+        connectTimeoutMillis: Int = CONNECT_TIMEOUT_MS,
+        onPairingCode: (String) -> Unit = {},
+    ): Outcome =
         withContext(Dispatchers.IO) {
             this@AndroidV2CarrierClient.onPairingCode = onPairingCode
             val nextSocket = Socket()
@@ -79,10 +90,10 @@ class AndroidV2CarrierClient(
             try {
                 nextSocket.tcpNoDelay = true
                 nextSocket.keepAlive = true
-                nextSocket.connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
+                nextSocket.connect(InetSocketAddress(host, port), connectTimeoutMillis)
             } catch (error: IOException) {
                 close()
-                return@withContext Outcome.Closed(null, error.localizedMessage ?: "无法连接设备")
+                return@withContext Outcome.Closed(null, error.localizedMessage ?: error.javaClass.simpleName)
             }
             val mode = if (remoteStaticKey == null) CoreHelloMode.PAIR else CoreHelloMode.CONNECT
             val nextSession = CoreSession(CoreRole.Initiator(mode, remoteStaticKey), identity, nowMs(), null)
@@ -92,7 +103,8 @@ class AndroidV2CarrierClient(
 
             val deadline = if (remoteStaticKey == null) PAIRING_TIMEOUT_MS else HANDSHAKE_TIMEOUT_MS
             val result = withTimeoutOrNull(deadline) { outcome.await() }
-                ?: Outcome.Closed(CoreCloseReason.HANDSHAKE_FAILED, "连接超时")
+                // A timeout says nothing about the pairing being gone, so it is not HANDSHAKE_FAILED.
+                ?: Outcome.Closed(null, "Handshake timed out after $deadline ms")
             if (result is Outcome.Established) {
                 scope.launch { tickLoop(nextSession) }
             } else {
@@ -107,7 +119,7 @@ class AndroidV2CarrierClient(
         postPasteAction: CarrierPostPasteAction?,
     ): CarrierDeliveryReceipt? = sendMutex.withLock {
         withContext(Dispatchers.IO) {
-            val activeSession = session?.takeIf { isOpen } ?: error("连接已关闭")
+            val activeSession = session?.takeIf { isOpen } ?: throw CarrierConnectionClosedException()
             val payload = CarrierPayload(
                 id = UUID.randomUUID().toString().uppercase(),
                 // Whole seconds: the Mac decodes ISO 8601 without fractions.
@@ -122,7 +134,7 @@ class AndroidV2CarrierClient(
             val events = try {
                 activeSession.sendEnvelope(CarrierJson.encode(envelope))
             } catch (error: CoreSessionException.MessageTooLarge) {
-                error("文本过长")
+                throw CarrierUserFacingException(CarrierCopy.Sender.sendTooLong)
             }
             apply(events)
             withTimeout(RECEIPT_TIMEOUT_MS) {
@@ -139,7 +151,7 @@ class AndroidV2CarrierClient(
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
         session?.let { runCatching { write(it.shutdown()) } }
-        if (!outcome.isCompleted) outcome.complete(Outcome.Closed(CoreCloseReason.SHUTDOWN, "连接已关闭"))
+        if (!outcome.isCompleted) outcome.complete(Outcome.Closed(CoreCloseReason.SHUTDOWN, "Closed locally"))
         runCatching { socket?.close() }
         envelopes.close()
         scope.cancel()
@@ -155,11 +167,12 @@ class AndroidV2CarrierClient(
             while (!closed.get()) {
                 val count = input.read(buffer)
                 if (count < 0) break
+                lastReceivedAtMillis = System.currentTimeMillis()
                 apply(session.receive(buffer.copyOf(count), nowMs()))
             }
-            "设备已断开连接"
+            "Peer closed the connection"
         } catch (error: IOException) {
-            error.localizedMessage ?: "连接已断开"
+            error.localizedMessage ?: error.javaClass.simpleName
         }
         if (!outcome.isCompleted) outcome.complete(Outcome.Closed(null, message))
         close()
@@ -187,7 +200,7 @@ class AndroidV2CarrierClient(
                 is CoreSessionEvent.Received ->
                     runCatching { CarrierJson.decodeEnvelope(event.envelopeJson) }.getOrNull()?.let { envelopes.trySend(it) }
                 is CoreSessionEvent.Closed -> {
-                    outcome.complete(Outcome.Closed(event.reason, closeMessage(event.reason)))
+                    outcome.complete(Outcome.Closed(event.reason, "Closed by protocol: ${event.reason}"))
                     close()
                 }
             }
@@ -205,26 +218,14 @@ class AndroidV2CarrierClient(
     }
 
     companion object {
-        const val CONNECT_TIMEOUT_MS = 5_000
-        const val HANDSHAKE_TIMEOUT_MS = 8_000L
-        /** How long the person has to compare codes and confirm on the Mac. */
-        const val PAIRING_TIMEOUT_MS = 70_000L
-        const val RECEIPT_TIMEOUT_MS = 10_000L
+        const val CONNECT_TIMEOUT_MS = CarrierTiming.CONNECT_TIMEOUT_MILLIS.toInt()
+        const val HANDSHAKE_TIMEOUT_MS = CarrierTiming.HANDSHAKE_TIMEOUT_MILLIS
+        /** The handshake, then the time the person has to compare codes and confirm on the Mac. */
+        const val PAIRING_TIMEOUT_MS = CarrierTiming.HANDSHAKE_TIMEOUT_MILLIS + CarrierTiming.PAIRING_DECISION_TIMEOUT_MILLIS
+        const val RECEIPT_TIMEOUT_MS = CarrierTiming.DELIVERY_RECEIPT_TIMEOUT_MILLIS
         const val TICK_INTERVAL_MS = 2_000L
         private const val READ_BUFFER_SIZE = 64 * 1024
 
         private fun nowMs(): ULong = System.currentTimeMillis().toULong()
-
-        fun closeMessage(reason: CoreCloseReason): String = when (reason) {
-            CoreCloseReason.PAIRING_REJECTED -> "设备拒绝了配对，可以重新发起。"
-            CoreCloseReason.PAIRING_NOT_OPEN -> "设备正在处理另一个配对请求，请稍后重试。"
-            CoreCloseReason.NOT_PAIRED -> "这台设备已移除与本机的配对，请重新配对。"
-            CoreCloseReason.UNSUPPORTED_VERSION -> "设备上的 TypeCarrier 版本不兼容，请把两边都更新到最新版。"
-            CoreCloseReason.HANDSHAKE_FAILED -> "加密握手失败，设备可能已重置，请重新配对。"
-            CoreCloseReason.REPLACED -> "已在别处重新连接。"
-            CoreCloseReason.HEARTBEAT_TIMEOUT -> "设备长时间无响应。"
-            CoreCloseReason.PROTOCOL_VIOLATION -> "通信异常，请重试。"
-            CoreCloseReason.SHUTDOWN -> "连接已关闭。"
-        }
     }
 }

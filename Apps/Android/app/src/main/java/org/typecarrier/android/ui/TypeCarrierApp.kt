@@ -6,7 +6,11 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.view.HapticFeedbackConstants
 import android.widget.Toast
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -16,6 +20,27 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material.icons.filled.Computer
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -55,11 +80,8 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Redo
@@ -67,7 +89,7 @@ import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Undo
-import androidx.compose.material.icons.filled.WifiTethering
+import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -101,10 +123,13 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -119,12 +144,18 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.PopupProperties
@@ -138,14 +169,24 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import java.io.File
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.foundation.text.KeyboardActions
+import org.typecarrier.android.copy.CarrierCopy
+import org.typecarrier.android.domain.DeviceNameEdit
+import org.typecarrier.android.BuildConfig
 import org.typecarrier.android.R
 import org.typecarrier.android.domain.AndroidCarrierRecord
 import org.typecarrier.android.domain.AndroidRecordKind
 import org.typecarrier.android.domain.AndroidRecordStatus
 import org.typecarrier.android.transport.MacService
+import org.typecarrier.android.transport.disconnectKey
+import org.typecarrier.android.transport.matchesReceiver
 import org.typecarrier.android.viewmodel.AndroidComposerUiState
 import org.typecarrier.android.viewmodel.AndroidConnectionSelfCheck
 import org.typecarrier.android.viewmodel.AndroidConnectionStatus
+import org.typecarrier.android.viewmodel.canRetryFromHeader
 import org.typecarrier.android.viewmodel.AndroidSelfCheckFinding
 import org.typecarrier.android.viewmodel.AndroidSelfCheckSeverity
 import org.typecarrier.android.viewmodel.AndroidSendState
@@ -157,6 +198,7 @@ private object AppRoutes {
     const val Settings = "settings"
     const val About = "about"
     const val Debug = "debug"
+    const val Devices = "devices"
     const val Detail = "detail/{recordId}"
 
     fun detail(recordId: String): String = "detail/$recordId"
@@ -240,17 +282,12 @@ fun TypeCarrierApp(viewModel: AndroidComposerViewModel) {
                     shouldAutoFocusEditor = state.launchesIntoInputMode && shouldApplyLaunchFocus,
                     onEditorAutoFocusConsumed = { shouldApplyLaunchFocus = false },
                 onRefresh = viewModel::retryFromHeader,
-                onConnectionDialogShown = viewModel::beginSearchHold,
-                onConnectionDialogHidden = viewModel::endSearchHold,
+                    onOpenDevices = { navController.navigate(AppRoutes.Devices) },
                     onOpenHistory = { navController.navigate(AppRoutes.History) },
                     onOpenSettings = { navController.navigate(AppRoutes.Settings) },
                     onOpenAbout = { navController.navigate(AppRoutes.About) },
                     onOpenDebug = { navController.navigate(AppRoutes.Debug) },
                 onSelectMac = viewModel::selectMac,
-                onDisconnect = viewModel::disconnectSelectedMac,
-                onManualHostChange = viewModel::updateManualHost,
-                onManualPortChange = viewModel::updateManualPort,
-                onConnect = { viewModel.connect() },
                 onTextChange = viewModel::updateText,
                 onUndo = viewModel::undoTextChange,
                 onRedo = viewModel::redoTextChange,
@@ -262,8 +299,7 @@ fun TypeCarrierApp(viewModel: AndroidComposerViewModel) {
                 },
                 onClear = { viewModel.clearText() },
                 onSaveDraft = { viewModel.saveDraft() },
-                onSend = { viewModel.send() },
-                onSendReturnModeChange = viewModel::updateSendsReturnAfterPaste,
+                onSend = { pressesReturn -> viewModel.send(pressesReturn) },
                 )
             }
 
@@ -286,7 +322,23 @@ fun TypeCarrierApp(viewModel: AndroidComposerViewModel) {
                     onBack = { navController.popBackStack() },
                 onSenderDisplayNameChange = viewModel::updateSenderDisplayName,
                 onLaunchesIntoInputModeChange = viewModel::updateLaunchesIntoInputMode,
-                onEnablesSendReturnGestureChange = viewModel::updateEnablesSendReturnGesture,
+                onLongPressSendsReturnChange = viewModel::updateLongPressSendsReturn,
+                )
+            }
+
+            composable(AppRoutes.Devices) {
+                DevicesScreen(
+                    state = state,
+                    onBack = { navController.popBackStack() },
+                    onShown = viewModel::beginSearchHold,
+                    onHidden = viewModel::endSearchHold,
+                    onPair = viewModel::pair,
+                    onReconnect = viewModel::reconnect,
+                    onDisconnect = viewModel::disconnect,
+                    onForget = viewModel::forgetMac,
+                    onManualHostChange = viewModel::updateManualHost,
+                    onManualPortChange = viewModel::updateManualPort,
+                    onConnectManual = viewModel::connectManualAddress,
                 )
             }
 
@@ -353,27 +405,20 @@ private fun HomeScreen(
     shouldAutoFocusEditor: Boolean,
     onEditorAutoFocusConsumed: () -> Unit,
     onRefresh: () -> Unit,
-    onConnectionDialogShown: () -> Unit,
-    onConnectionDialogHidden: () -> Unit,
+    onOpenDevices: () -> Unit,
     onOpenHistory: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenAbout: () -> Unit,
     onOpenDebug: () -> Unit,
     onSelectMac: (MacService) -> Unit,
-    onDisconnect: () -> Unit,
-    onManualHostChange: (String) -> Unit,
-    onManualPortChange: (String) -> Unit,
-    onConnect: () -> Unit,
     onTextChange: (String) -> Unit,
     onUndo: () -> Unit,
     onRedo: () -> Unit,
     onCopy: () -> Unit,
     onClear: () -> Unit,
     onSaveDraft: () -> Unit,
-    onSend: () -> Unit,
-    onSendReturnModeChange: (Boolean) -> Unit,
+    onSend: (pressesReturn: Boolean) -> Unit,
 ) {
-    var showsConnectionDialog by remember { mutableStateOf(false) }
     val density = LocalDensity.current
     val focusManager = LocalFocusManager.current
     val isKeyboardVisible = WindowInsets.ime.getBottom(density) > 0
@@ -395,13 +440,14 @@ private fun HomeScreen(
             state = state,
             isCompact = isKeyboardVisible,
             onRetry = onRefresh,
+            onSelectMac = onSelectMac,
             onOpenHistory = {
                 leaveInputMode()
                 onOpenHistory()
             },
             onOpenConnection = {
                 leaveInputMode()
-                showsConnectionDialog = true
+                onOpenDevices()
             },
             onOpenSettings = {
                 leaveInputMode()
@@ -421,7 +467,7 @@ private fun HomeScreen(
             state = state,
             onOpen = {
                 leaveInputMode()
-                showsConnectionDialog = true
+                onOpenDevices()
             },
         )
 
@@ -446,34 +492,6 @@ private fun HomeScreen(
             state = state,
             onSaveDraft = onSaveDraft,
             onSend = onSend,
-            onSendReturnModeChange = onSendReturnModeChange,
-        )
-    }
-
-    if (showsConnectionDialog) {
-        LaunchedEffect(state.connectionStatus) {
-            if (state.connectionStatus == AndroidConnectionStatus.Connected) showsConnectionDialog = false
-        }
-        // Keep discovering while the Mac picker is open, and start again if the search timed out.
-        DisposableEffect(Unit) {
-            onConnectionDialogShown()
-            onDispose { onConnectionDialogHidden() }
-        }
-        ConnectionDialog(
-                state = state,
-                onDismiss = { showsConnectionDialog = false },
-                onSelectMac = onSelectMac,
-                onDisconnect = onDisconnect,
-                onManualHostChange = onManualHostChange,
-            onManualPortChange = onManualPortChange,
-            onConnect = {
-                // Pairing shows its code in this dialog, so keep it open until the computer answers.
-                val startsPairing = state.selectedMac?.let { selected ->
-                    state.trustedMacs.none { it.matchesReceiver(selected) }
-                } ?: false
-                onConnect()
-                if (!startsPairing) showsConnectionDialog = false
-            },
         )
     }
 }
@@ -483,6 +501,7 @@ private fun Header(
     state: AndroidComposerUiState,
     isCompact: Boolean,
     onRetry: () -> Unit,
+    onSelectMac: (MacService) -> Unit,
     onOpenHistory: () -> Unit,
     onOpenConnection: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -525,24 +544,23 @@ private fun Header(
             ) {
                 LogoMark(size = 58.dp, iconSize = 42.dp)
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.weight(1f)) {
-                    Text(
-                        "TypeCarrier",
-                        style = MaterialTheme.typography.headlineLarge,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ConnectionStatusMark(state.connectionStatus)
                         Text(
-                            connectionDisplayText(state),
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontWeight = FontWeight.SemiBold,
+                            "TypeCarrier",
+                            style = MaterialTheme.typography.headlineLarge,
+                            fontWeight = FontWeight.Bold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
                         )
+                        DebugBuildTag()
                     }
+                    TargetRow(
+                        state = state,
+                        textStyle = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        spacing = 8.dp,
+                        onSelectMac = onSelectMac,
+                    )
                 }
             }
         }
@@ -560,23 +578,23 @@ private fun Header(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                Text(
-                    "TypeCarrier",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                    ConnectionStatusMark(state.connectionStatus)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        connectionDisplayText(state),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        "TypeCarrier",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
                     )
+                    DebugBuildTag()
                 }
+                TargetRow(
+                    state = state,
+                    textStyle = MaterialTheme.typography.bodySmall,
+                    spacing = 7.dp,
+                    onSelectMac = onSelectMac,
+                )
             }
         }
 
@@ -595,6 +613,64 @@ private fun Header(
     }
 }
 
+/**
+ * Status mark and send target. With two or more computers connected, tapping it lists them to
+ * switch the send target, like the iOS header.
+ */
+@Composable
+private fun TargetRow(
+    state: AndroidComposerUiState,
+    textStyle: TextStyle,
+    spacing: Dp,
+    onSelectMac: (MacService) -> Unit,
+) {
+    var pickerOpen by remember { mutableStateOf(false) }
+    val showsPicker = state.connectedMacs.size >= 2
+    Box {
+        Row(
+            modifier = if (showsPicker) {
+                Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(onClickLabel = "切换已连接的设备") { pickerOpen = true }
+            } else {
+                Modifier
+            },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(spacing),
+        ) {
+            ConnectionStatusMark(state.connectionStatus, isWarning = showsConnectionWarning(state))
+            Text(
+                connectionDisplayText(state),
+                style = textStyle,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            if (showsPicker) {
+                Icon(
+                    Icons.Default.ChevronRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
+        DropdownMenu(expanded = pickerOpen && showsPicker, onDismissRequest = { pickerOpen = false }) {
+            state.connectedMacs.forEach { mac ->
+                CompactMenuItem(
+                    icon = if (mac.id == state.selectedMac?.id) Icons.Default.Check else Icons.Default.Computer,
+                    text = mac.name,
+                    onClick = {
+                        pickerOpen = false
+                        onSelectMac(mac)
+                    },
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun HeaderActions(
     state: AndroidComposerUiState,
@@ -609,11 +685,11 @@ private fun HeaderActions(
     onOpenDebug: () -> Unit,
 ) {
     Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-        HeaderActionButton(onClick = onRetry) {
-            Icon(
-                Icons.Default.Refresh,
-                contentDescription = if (state.canConnect) "重试连接" else "刷新查找",
-            )
+        // Same rule as iOS: retry only while not connected and not sending.
+        if (state.canRetryFromHeader) {
+            HeaderActionButton(onClick = onRetry) {
+                Icon(Icons.Default.Refresh, contentDescription = "重试连接")
+            }
         }
 
         HeaderBadgeActionButton(onClick = onOpenHistory) {
@@ -639,8 +715,8 @@ private fun HeaderActions(
                 properties = PopupProperties(focusable = false),
             ) {
                 CompactMenuItem(
-                    icon = Icons.Default.Link,
-                    text = "连接设备",
+                    icon = Icons.Default.Computer,
+                    text = "设备",
                     onClick = {
                         onDismissMenu()
                         onOpenConnection()
@@ -714,7 +790,7 @@ internal fun connectionDisplayText(state: AndroidComposerUiState): String =
         AndroidConnectionStatus.Searching -> state.headerStatusText
         AndroidConnectionStatus.Idle -> when {
             state.searchTimedOut -> AndroidComposerViewModel.SEARCH_TIMED_OUT_TITLE
-            state.connectionFailureMessage != null -> "连接失败"
+            state.connectionFailureMessage != null -> AndroidComposerViewModel.connectionFailureTitle(state.connectionFailureKind)
             // A computer that is only selected, not paired, is not a target yet.
             state.selectedMac?.let { selected -> state.trustedMacs.none { it.matchesReceiver(selected) } } != false -> "未连接"
             else -> state.selectedMac?.name ?: "未连接"
@@ -740,71 +816,34 @@ private fun HeaderBadgeActionButton(onClick: () -> Unit, content: @Composable ()
     }
 }
 
+/**
+ * The header's status mark, the same as iOS: blue while searching or connecting, a green check
+ * when connected, an orange warning mark when nothing was found or the connection failed.
+ */
 @Composable
-private fun ConnectionDialog(
-    state: AndroidComposerUiState,
-    onDismiss: () -> Unit,
-    onSelectMac: (MacService) -> Unit,
-    onDisconnect: () -> Unit,
-    onManualHostChange: (String) -> Unit,
-    onManualPortChange: (String) -> Unit,
-    onConnect: () -> Unit,
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text("关闭")
+private fun ConnectionStatusMark(status: AndroidConnectionStatus, isWarning: Boolean = false) {
+    when {
+        status == AndroidConnectionStatus.Connected -> StatusMark(StatusLevel.Ok)
+        isWarning && status == AndroidConnectionStatus.Idle -> StatusMark(StatusLevel.Warning)
+        else -> {
+            val color = when (status) {
+                AndroidConnectionStatus.Connecting, AndroidConnectionStatus.Searching -> StatusLevel.InProgress.color
+                else -> MaterialTheme.colorScheme.onSurfaceVariant
             }
-        },
-        title = { Text("连接设备") },
-        text = {
-            ConnectionPanel(
-                state = state,
-                onSelectMac = onSelectMac,
-                onDisconnect = onDisconnect,
-                onManualHostChange = onManualHostChange,
-                onManualPortChange = onManualPortChange,
-                onConnect = onConnect,
+            Box(
+                modifier = Modifier
+                    .size(9.dp)
+                    .clip(CircleShape)
+                    .background(color),
             )
-        },
-    )
-}
-
-@Composable
-private fun ConnectionStatusMark(status: AndroidConnectionStatus) {
-    if (status == AndroidConnectionStatus.Connected) {
-        Surface(
-            shape = CircleShape,
-            color = Color(0xFF22C55E),
-            modifier = Modifier.size(18.dp),
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    Icons.Default.Check,
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(12.dp),
-                )
-            }
         }
-        return
-    }
-
-    val color = when (status) {
-        AndroidConnectionStatus.Connecting -> Color(0xFFD97706)
-        AndroidConnectionStatus.Searching -> Color(0xFF2563EB)
-        AndroidConnectionStatus.Idle -> MaterialTheme.colorScheme.onSurfaceVariant
-        AndroidConnectionStatus.Connected -> Color(0xFF22C55E)
-    }
-    Box(
-        modifier = Modifier
-            .size(9.dp)
-            .clip(CircleShape),
-    ) {
-        Surface(color = color, modifier = Modifier.fillMaxSize()) {}
     }
 }
+
+/** The header shows a failure title ("未找到设备", "连接失败"), so its mark is a warning. */
+private fun showsConnectionWarning(state: AndroidComposerUiState): Boolean =
+    state.connectionStatus == AndroidConnectionStatus.Idle &&
+        (state.searchTimedOut || state.connectionFailureMessage != null)
 
 /** Offers computers seen nearby that this phone has not paired with, while nothing is connected. */
 @Composable
@@ -833,246 +872,369 @@ private fun NearbyUnpairedComputerPrompt(state: AndroidComposerUiState, onOpen: 
     }
 }
 
+/** One short warning line under the header; the header already carries the mark and retry. */
 @Composable
 private fun ConnectionFailureNotice(message: String?) {
     if (message == null) {
         return
     }
-    Card(
-        colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF4F2)),
-        shape = RoundedCornerShape(16.dp),
-    ) {
+    StatusNote(message, StatusLevel.Warning)
+}
+
+/**
+ * The devices list, the same on iOS: paired computers with their connection status; computers
+ * nearby that can be paired, only while there are any; and adding a computer by address.
+ */
+@Composable
+private fun DevicesScreen(
+    state: AndroidComposerUiState,
+    onBack: () -> Unit,
+    onShown: () -> Unit,
+    onHidden: () -> Unit,
+    onPair: (MacService) -> Unit,
+    onReconnect: (MacService) -> Unit,
+    onDisconnect: (MacService) -> Unit,
+    onForget: (MacService) -> Unit,
+    onManualHostChange: (String) -> Unit,
+    onManualPortChange: (String) -> Unit,
+    onConnectManual: () -> Unit,
+) {
+    // Keep searching while the list is open, and search again if the last search timed out.
+    DisposableEffect(Unit) {
+        onShown()
+        onDispose { onHidden() }
+    }
+    var showsManualAdd by remember { mutableStateOf(false) }
+    val nearby = state.services.filter { service -> state.trustedMacs.none { it.matchesReceiver(service) } }
+    val pairingInProgress = state.pairingPrompt != null ||
+        (state.isBusy && state.selectedMac?.let { selected -> state.trustedMacs.none { it.matchesReceiver(selected) } } == true)
+
+    ScreenScaffold(title = "设备", onBack = onBack) {
+        PairingStatus(state)
+
+        if (state.trustedMacs.isNotEmpty()) {
+            DeviceSection(header = "我的设备") {
+                state.trustedMacs.forEachIndexed { index, trusted ->
+                    if (index > 0) DeviceRowDivider()
+                    PairedDeviceRow(
+                        state = state,
+                        trusted = trusted,
+                        onReconnect = onReconnect,
+                        onDisconnect = onDisconnect,
+                        onForget = onForget,
+                    )
+                }
+            }
+        }
+
+        // New computers only matter when there are some, or when nothing is paired yet.
+        if (nearby.isNotEmpty() || state.trustedMacs.isEmpty()) {
+            DeviceSection(
+                header = "可配对的设备",
+                footer = "确保设备上的 TypeCarrier 已打开。点“配对”后，设备上会弹出请求，核对数字后点“允许”。",
+            ) {
+                if (nearby.isEmpty()) {
+                    Row(
+                        modifier = Modifier.padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                        Text("正在查找附近的设备…", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                } else {
+                    nearby.forEachIndexed { index, service ->
+                        if (index > 0) DeviceRowDivider()
+                        NearbyDeviceRow(
+                            name = deviceDisplayName(service, nearby),
+                            enabled = !state.isBusy && !pairingInProgress,
+                            onPair = { onPair(service) },
+                        )
+                    }
+                }
+            }
+        }
+
+        DeviceGroup {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(enabled = !state.isBusy) { showsManualAdd = true }
+                    .padding(horizontal = 16.dp, vertical = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+            ) {
+                Text("手动添加设备", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodyLarge)
+            }
+        }
+    }
+
+    if (showsManualAdd) {
+        ManualAddDialog(
+            state = state,
+            onManualHostChange = onManualHostChange,
+            onManualPortChange = onManualPortChange,
+            onConnect = {
+                showsManualAdd = false
+                onConnectManual()
+            },
+            onDismiss = { showsManualAdd = false },
+        )
+    }
+}
+
+/** A paired computer. Its status mark is the header's; tap or long press to manage it. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun PairedDeviceRow(
+    state: AndroidComposerUiState,
+    trusted: MacService,
+    onReconnect: (MacService) -> Unit,
+    onDisconnect: (MacService) -> Unit,
+    onForget: (MacService) -> Unit,
+) {
+    val isDisconnected = trusted.disconnectKey in state.disconnectedMacIDs
+    val isConnected = state.connectedMacs.any { it.matchesReceiver(trusted) }
+    val isConnecting = !isConnected && (
+        state.services.any { it.matchesReceiver(trusted) && it.id in state.backgroundConnectingIDs } ||
+            (state.isBusy && state.selectedMac?.matchesReceiver(trusted) == true)
+        )
+    val status = when {
+        isConnected -> AndroidConnectionStatus.Connected
+        isConnecting -> AndroidConnectionStatus.Connecting
+        else -> AndroidConnectionStatus.Idle
+    }
+    var menuOpen by remember { mutableStateOf(false) }
+    var confirmsRemoval by remember { mutableStateOf(false) }
+    val name = deviceDisplayName(trusted, state.trustedMacs)
+    Box {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(9.dp),
-            verticalAlignment = Alignment.Top,
+                .combinedClickable(
+                    enabled = !state.isBusy,
+                    onClickLabel = "管理设备",
+                    onClick = { menuOpen = true },
+                    onLongClick = { menuOpen = true },
+                )
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Icon(
-                Icons.Default.Info,
-                contentDescription = null,
-                tint = Color(0xFFC2410C),
-                modifier = Modifier.size(20.dp),
+            Icon(Icons.Default.Computer, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(26.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    name,
+                    style = MaterialTheme.typography.bodyLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (isDisconnected) {
+                    Text("已断开", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            Box(modifier = Modifier.size(20.dp), contentAlignment = Alignment.Center) {
+                ConnectionStatusMark(status)
+            }
+        }
+        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+            DropdownMenuItem(
+                text = { Text(if (isDisconnected) "连接" else "断开") },
+                onClick = {
+                    menuOpen = false
+                    if (isDisconnected) onReconnect(trusted) else onDisconnect(trusted)
+                },
             )
-            Text(
-                message,
-                style = MaterialTheme.typography.bodyMedium,
-                color = Color(0xFF7C2D12),
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis,
+            DropdownMenuItem(
+                text = { Text("移除", color = MaterialTheme.colorScheme.error) },
+                onClick = {
+                    menuOpen = false
+                    confirmsRemoval = true
+                },
             )
         }
+    }
+    // Removing deletes the pairing, unlike disconnecting, so ask first.
+    if (confirmsRemoval) {
+        AlertDialog(
+            onDismissRequest = { confirmsRemoval = false },
+            title = { Text("移除 $name？") },
+            text = { Text("移除后需要重新配对才能连接。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmsRemoval = false
+                    onForget(trusted)
+                }) {
+                    Text("移除", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmsRemoval = false }) { Text("取消") }
+            },
+        )
     }
 }
 
 @Composable
-private fun ConnectionPanel(
+private fun NearbyDeviceRow(name: String, enabled: Boolean, onPair: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = enabled, onClick = onPair)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Icon(Icons.Default.Computer, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(26.dp))
+        Text(name, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(
+            "配对",
+            style = MaterialTheme.typography.bodyLarge,
+            color = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun PairingStatus(state: AndroidComposerUiState) {
+    val prompt = state.pairingPrompt
+    val connectingName = state.selectedMac?.takeIf { selected ->
+        state.isBusy && state.trustedMacs.none { it.matchesReceiver(selected) }
+    }?.name
+    val failure = state.connectionFailureMessage
+    if (prompt == null && connectingName == null && failure == null) return
+
+    // A failed pairing reads like the home screen's warning note, with no button (same as iOS).
+    if (prompt == null && connectingName == null && failure != null) {
+        StatusNote(failure, StatusLevel.Warning)
+        return
+    }
+
+    DeviceGroup {
+        when {
+            prompt != null -> Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text("在 ${prompt.macName} 上核对这个数字", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text(
+                    if (prompt.code.length == 6) "${prompt.code.take(3)} ${prompt.code.drop(3)}" else prompt.code,
+                    style = MaterialTheme.typography.displaySmall,
+                    fontWeight = FontWeight.SemiBold,
+                    fontFamily = FontFamily.Monospace,
+                )
+                Text(
+                    "设备上显示的数字一致时，在设备上点“允许”完成配对。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            connectingName != null -> Row(
+                modifier = Modifier.padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                Text("正在连接 $connectingName…")
+            }
+        }
+    }
+}
+
+/** Adds a computer by the address and port its TypeCarrier shows, for when it is not found nearby. */
+@Composable
+private fun ManualAddDialog(
     state: AndroidComposerUiState,
-    onSelectMac: (MacService) -> Unit,
-    onDisconnect: () -> Unit,
     onManualHostChange: (String) -> Unit,
     onManualPortChange: (String) -> Unit,
     onConnect: () -> Unit,
+    onDismiss: () -> Unit,
 ) {
-    var showAdvanced by remember { mutableStateOf(false) }
-    val connectedMac = state.selectedMac.takeIf { state.connectionStatus == AndroidConnectionStatus.Connected }
-    val visibleServices = remember(state.services, state.connectedMacs) {
-        (state.connectedMacs + state.services).distinctBy { it.id }
-    }
-    val selectedHasTrust = state.selectedMac?.let { selected ->
-        state.trustedMacs.any { it.matchesReceiver(selected) }
-    } == true
-
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(Icons.Default.WifiTethering, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                Text("连接设备", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                Spacer(modifier = Modifier.weight(1f))
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("手动添加设备") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
-                    when {
-                        connectedMac != null -> "已连接"
-                        visibleServices.isEmpty() -> "未发现设备"
-                        else -> "${visibleServices.size} 台"
-                    },
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-
-            if (visibleServices.isNotEmpty()) {
-                Text("发送目标 · 已连接 ${state.connectedMacs.size} 台设备", style = MaterialTheme.typography.labelLarge)
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 112.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    items(visibleServices, key = { it.id }) { service ->
-                        val isConnectedService = state.connectedMacs.any { it.id == service.id }
-                        MacServiceRow(
-                            service = service,
-                            selected = service.id == state.selectedMac?.id,
-                            subtitle = when {
-                                isConnectedService -> if (service.id == state.selectedMac?.id) "已连接 · 当前发送目标" else "已连接 · 点击选择发送目标"
-                                state.trustedMacs.any { it.matchesReceiver(service) } -> "已配对，自动连接"
-                                else -> "首次连接需要在两边核对数字"
-                            },
-                            onClick = { onSelectMac(service) },
-                        )
-                    }
-                }
-            } else {
-                Text(
-                    "未发现当前网络中的设备。正常情况下这里会直接显示设备名称；只有自动发现失败时，才需要展开高级连接使用地址兜底。",
+                    "附近找不到设备时，输入电脑端 TypeCarrier“高级信息”里的地址和端口。",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-            }
-
-            val prompt = state.pairingPrompt
-            if (prompt != null) {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
-                    shape = RoundedCornerShape(16.dp),
-                ) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("在 ${prompt.macName} 上核对这个数字", style = MaterialTheme.typography.titleSmall)
-                        Text(
-                            if (prompt.code.length == 6) "${prompt.code.take(3)} ${prompt.code.drop(3)}" else prompt.code,
-                            style = MaterialTheme.typography.displaySmall,
-                            fontWeight = FontWeight.SemiBold,
-                            fontFamily = FontFamily.Monospace,
-                        )
-                        Text(
-                            "设备上显示的数字一致时，在设备上点“允许”完成配对。",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                        )
-                    }
-                }
-            } else if (!selectedHasTrust) {
-                Text(
-                    "首次连接需要配对：点下方按钮后，设备上会弹出请求，两边显示同一个 4 位数字，在设备上点“允许”即可。",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                OutlinedTextField(
+                    value = state.manualHost,
+                    onValueChange = onManualHostChange,
+                    label = { Text("地址") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
                 )
-            } else {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
-                    shape = RoundedCornerShape(16.dp),
-                ) {
-                    Text(
-                        "这台设备已配对，会自动连接。",
-                        modifier = Modifier.padding(12.dp),
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                }
-            }
-
-            TextButton(onClick = { showAdvanced = !showAdvanced }) {
-                Icon(
-                    if (showAdvanced) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                    contentDescription = null,
-                )
-                Text("高级连接")
-            }
-
-            if (showAdvanced) {
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedTextField(
-                        value = state.manualHost,
-                        onValueChange = onManualHostChange,
-                        label = { Text("设备地址") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
-                    )
-                    OutlinedTextField(
-                        value = state.manualPort,
-                        onValueChange = onManualPortChange,
-                        label = { Text("端口") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true,
-                        modifier = Modifier.weight(0.58f),
-                    )
-                }
-                Text(
-                    "这是自动发现失败时的本次兜底入口。正常连接不需要手动查看或输入 IP/端口；换网络或换设备后不要沿用旧地址。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                if (state.manualHost.isNotBlank()) {
-                    TextButton(onClick = { onManualHostChange("") }) {
-                        Text("清除手动地址")
-                    }
-                }
-            }
-
-            if (connectedMac != null) {
-                TextButton(onClick = onDisconnect, enabled = !state.isBusy) {
-                    Text("断开当前设备")
-                }
-            }
-
-            Button(
-                onClick = onConnect,
-                enabled = state.connectionStatus != AndroidConnectionStatus.Connected && state.canConnect,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Icon(Icons.Default.Link, contentDescription = null)
-                Text(
-                    when {
-                        state.connectionStatus == AndroidConnectionStatus.Connected -> "已连接"
-                        state.isBusy && state.connectionStatus == AndroidConnectionStatus.Connecting -> "正在连接"
-                        state.selectedMac == null && state.manualHost.isNotBlank() -> "用手动地址连接"
-                        state.pairingPrompt != null -> "等待设备确认"
-                        selectedHasTrust -> "连接"
-                        else -> "配对并连接"
-                    },
+                OutlinedTextField(
+                    value = state.manualPort,
+                    onValueChange = onManualPortChange,
+                    label = { Text("端口") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
+        },
+        confirmButton = {
+            TextButton(onClick = onConnect, enabled = state.manualHost.isNotBlank() && !state.isBusy) {
+                Text("连接")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
+    )
+}
+
+@Composable
+private fun DeviceSection(
+    header: String,
+    footer: String? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            header,
+            modifier = Modifier.padding(horizontal = 16.dp),
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        DeviceGroup(content = content)
+        if (footer != null) {
+            Text(
+                footer,
+                modifier = Modifier.padding(horizontal = 16.dp),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 }
 
 @Composable
-private fun MacServiceRow(
-    service: MacService,
-    selected: Boolean,
-    subtitle: String? = null,
-    onClick: () -> Unit,
-) {
-    Card(
-        onClick = onClick,
-        colors = CardDefaults.cardColors(
-            containerColor = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-        ),
+private fun DeviceGroup(content: @Composable ColumnScope.() -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surface,
+        modifier = Modifier.fillMaxWidth(),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Icon(
-                if (selected) Icons.Default.CheckCircle else Icons.Default.WifiTethering,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-            )
-            Column(modifier = Modifier.weight(1f)) {
-                Text("${service.name} · ${service.macID?.takeLast(8) ?: service.host}", fontWeight = FontWeight.SemiBold)
-                Text(
-                    subtitle ?: "可连接",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
+        Column(content = content)
     }
+}
+
+@Composable
+private fun DeviceRowDivider() {
+    HorizontalDivider(modifier = Modifier.padding(start = 56.dp))
+}
+
+/** Adds the end of the computer's ID when two computers in the same list share a name. */
+private fun deviceDisplayName(service: MacService, list: List<MacService>): String {
+    val duplicate = list.count { it.name == service.name } > 1
+    val suffix = service.macID?.takeLast(6) ?: service.host
+    return if (duplicate) "${service.name} · $suffix" else service.name
 }
 
 @Composable
@@ -1092,6 +1254,22 @@ private fun EditorPanel(
     val editorScrollState = rememberScrollState()
     var previousTextLength by remember { mutableStateOf(state.text.length) }
     var isFocused by remember { mutableStateOf(false) }
+    // The text itself lives in the view model; only the cursor is saved here, so that re-creating
+    // the Activity (rotation, dark mode, folding) keeps it where it was instead of at the start.
+    var savedSelectionStart by rememberSaveable { mutableIntStateOf(state.text.length) }
+    var savedSelectionEnd by rememberSaveable { mutableIntStateOf(state.text.length) }
+    var fieldValueState by remember {
+        mutableStateOf(TextFieldValue(text = state.text, selection = TextRange(savedSelectionStart, savedSelectionEnd)))
+    }
+    // Same handling as the String overload of BasicTextField: the view model's text wins, and the
+    // selection and composition are kept (clamped to the new text).
+    val fieldValue = fieldValueState.copy(text = state.text)
+    SideEffect {
+        if (fieldValue.selection != fieldValueState.selection || fieldValue.composition != fieldValueState.composition) {
+            fieldValueState = fieldValue
+        }
+    }
+    var lastReportedText by remember(state.text) { mutableStateOf(state.text) }
     LaunchedEffect(shouldAutoFocus) {
         if (shouldAutoFocus) {
             focusRequester.requestFocus()
@@ -1108,13 +1286,9 @@ private fun EditorPanel(
 
     Surface(
         shape = RoundedCornerShape(26.dp),
+        // A plain white card with a soft shadow, like the iOS editor panel; focus shows by the caret.
         color = MaterialTheme.colorScheme.surface,
-        tonalElevation = if (isFocused) 2.dp else 1.dp,
-        shadowElevation = 1.dp,
-        border = BorderStroke(
-            width = if (isFocused) 2.dp else 1.dp,
-            color = if (isFocused) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-        ),
+        shadowElevation = 3.dp,
         modifier = modifier,
     ) {
         Column(
@@ -1123,8 +1297,16 @@ private fun EditorPanel(
                 .padding(horizontal = 18.dp, vertical = 16.dp),
         ) {
             BasicTextField(
-                value = state.text,
-                onValueChange = onTextChange,
+                value = fieldValue,
+                onValueChange = { newValue ->
+                    fieldValueState = newValue
+                    savedSelectionStart = newValue.selection.start
+                    savedSelectionEnd = newValue.selection.end
+                    if (lastReportedText != newValue.text) {
+                        lastReportedText = newValue.text
+                        onTextChange(newValue.text)
+                    }
+                },
                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                 modifier = Modifier
@@ -1194,122 +1376,211 @@ private fun EditorActionButton(
 private fun Footer(
     state: AndroidComposerUiState,
     onSaveDraft: () -> Unit,
-    onSend: () -> Unit,
-    onSendReturnModeChange: (Boolean) -> Unit,
+    onSend: (pressesReturn: Boolean) -> Unit,
 ) {
-    var sendModeMenuOpen by remember { mutableStateOf(false) }
-
+    // Draft sits on its own at the start, apart from Send.
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.End,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         FilledTonalIconButton(onClick = onSaveDraft, enabled = state.canSaveDraft) {
             Icon(Icons.Default.Save, contentDescription = "保存草稿")
         }
-        Spacer(modifier = Modifier.widthIn(min = 12.dp))
-        if (!state.enablesSendReturnGesture) {
-            OutlinedButton(onClick = onSend, enabled = state.canSend) {
-                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null)
-                Text(sendButtonText(state.sendState, state.text, sendsReturnAfterPaste = false))
-            }
-        } else {
-            Box {
-                val shape = RoundedCornerShape(50)
-                val contentColor = if (state.canSend) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+        Spacer(modifier = Modifier.weight(1f))
+        SendButton(
+            title = sendButtonText(state.sendState, state.text),
+            enabled = state.canSend,
+            longPressSendsReturn = state.longPressSendsReturn,
+            onSend = onSend,
+        )
+    }
+}
+
+private enum class SendPressPhase {
+    Idle,
+    /** Finger down, still short enough that releasing sends without Return. */
+    Pressing,
+    /** Past the safety threshold: the hold fill runs and releasing cancels. */
+    Armed,
+    /** The ring completed and the bubble shows: releasing sends with Return. */
+    ReturnReady,
+    /** The finger left the button; releasing does nothing. */
+    Abandoned,
+}
+
+/**
+ * Sends on a tap. With "长按发送并回车" on, a long press sends and then presses Return on the
+ * Mac: past [SendButtonPressTiming.HOLD_ARMED_MILLIS] the hold fill runs and releasing cancels;
+ * at [SendButtonPressTiming.RETURN_READY_MILLIS] a bubble says that releasing sends with Return.
+ * Return is the weightier action (it can submit a chat or run a command), so it takes the
+ * deliberate gesture, and a long press that falls short sends nothing at all. With the setting
+ * off this is a plain button. Mirrors `SendButton` on iOS.
+ */
+@Composable
+private fun SendButton(
+    title: String,
+    enabled: Boolean,
+    longPressSendsReturn: Boolean,
+    onSend: (pressesReturn: Boolean) -> Unit,
+) {
+    val view = LocalView.current
+    val scope = rememberCoroutineScope()
+    var phase by remember { mutableStateOf(SendPressPhase.Idle) }
+    val holdProgress = remember { Animatable(0f) }
+    val currentEnabled by rememberUpdatedState(enabled)
+    val currentLongPressSendsReturn by rememberUpdatedState(longPressSendsReturn)
+    val currentOnSend by rememberUpdatedState(onSend)
+    val holding = phase == SendPressPhase.Armed || phase == SendPressPhase.ReturnReady
+    val scale by animateFloatAsState(if (holding) 0.95f else 1f, label = "sendPressScale")
+
+    val colors = MaterialTheme.colorScheme
+    val primary = colors.primary
+    val containerColor = if (enabled) colors.secondaryContainer else colors.onSurface.copy(alpha = 0.12f)
+    val contentColor = if (enabled) colors.onSecondaryContainer else colors.onSurface.copy(alpha = 0.38f)
+
+    Box {
+        Surface(
+            shape = RoundedCornerShape(50),
+            color = containerColor,
+            contentColor = contentColor,
+            modifier = Modifier
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
                 }
-                Surface(
-                    shape = shape,
-                    color = MaterialTheme.colorScheme.surface,
-                    contentColor = contentColor,
-                    border = BorderStroke(
-                        width = 1.dp,
-                        color = if (state.canSend) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.outline.copy(alpha = 0.38f),
-                    ),
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Row(
-                            modifier = Modifier
-                                .heightIn(min = 40.dp)
-                                .clip(RoundedCornerShape(topStartPercent = 50, bottomStartPercent = 50))
-                                .clickable(enabled = state.canSend, onClick = onSend)
-                                .padding(start = 18.dp, end = 14.dp, top = 10.dp, bottom = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Icon(
-                                if (state.sendsReturnAfterPaste) Icons.AutoMirrored.Filled.KeyboardReturn else Icons.AutoMirrored.Filled.Send,
-                                contentDescription = null,
-                                modifier = Modifier.size(20.dp),
-                            )
-                            Text(sendButtonText(state.sendState, state.text, state.sendsReturnAfterPaste))
-                        }
-                        Box(
-                            modifier = Modifier
-                                .width(1.dp)
-                                .height(24.dp)
-                                .background(MaterialTheme.colorScheme.outlineVariant),
+                .size(width = 116.dp, height = 40.dp)
+                .semantics(mergeDescendants = true) {
+                    role = Role.Button
+                    contentDescription = title
+                    onClick(label = "发送") {
+                        if (currentEnabled) currentOnSend(false)
+                        true
+                    }
+                    if (longPressSendsReturn) {
+                        customActions = listOf(
+                            CustomAccessibilityAction("发送并回车") {
+                                if (currentEnabled) currentOnSend(true)
+                                true
+                            },
                         )
-                        Box(
-                            modifier = Modifier
-                                .size(width = 44.dp, height = 40.dp)
-                                .clip(RoundedCornerShape(topEndPercent = 50, bottomEndPercent = 50))
-                                .clickable(enabled = state.canSend) { sendModeMenuOpen = true },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(Icons.Default.ExpandMore, contentDescription = "发送方式")
-                        }
                     }
                 }
-                DropdownMenu(
-                    expanded = sendModeMenuOpen,
-                    onDismissRequest = { sendModeMenuOpen = false },
-                    modifier = Modifier.widthIn(min = 176.dp),
-                    properties = PopupProperties(focusable = false),
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        phase = SendPressPhase.Pressing
+                        val timer = scope.launch {
+                            // With the setting off, or nothing to send, this is a plain button.
+                            if (!currentLongPressSendsReturn || !currentEnabled) return@launch
+                            delay(SendButtonPressTiming.HOLD_ARMED_MILLIS)
+                            if (phase != SendPressPhase.Pressing) return@launch
+                            phase = SendPressPhase.Armed
+                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            val fillMillis = SendButtonPressTiming.RETURN_READY_MILLIS - SendButtonPressTiming.HOLD_ARMED_MILLIS
+                            holdProgress.snapTo(0f)
+                            launch { holdProgress.animateTo(1f, tween(fillMillis.toInt(), easing = LinearEasing)) }
+                            delay(fillMillis)
+                            if (phase != SendPressPhase.Armed) return@launch
+                            phase = SendPressPhase.ReturnReady
+                            view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                        }
+
+                        var endedPhase = SendPressPhase.Idle
+                        try {
+                            val slop = 24.dp.toPx()
+                            while (true) {
+                                val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                                // Checked on the release too: lifting outside the button cancels.
+                                val p = change.position
+                                val outside = p.x < -slop || p.y < -slop ||
+                                    p.x > size.width + slop || p.y > size.height + slop
+                                if (outside && phase != SendPressPhase.Abandoned) {
+                                    phase = SendPressPhase.Abandoned
+                                    timer.cancel()
+                                    scope.launch { holdProgress.snapTo(0f) }
+                                }
+                                if (!change.pressed) break
+                            }
+                            endedPhase = phase
+                        } finally {
+                            timer.cancel()
+                            phase = SendPressPhase.Idle
+                            scope.launch { holdProgress.snapTo(0f) }
+                        }
+                        if (!currentEnabled) return@awaitEachGesture
+                        when (endedPhase) {
+                            SendPressPhase.Pressing -> currentOnSend(false)
+                            SendPressPhase.ReturnReady -> currentOnSend(true)
+                            else -> Unit
+                        }
+                    }
+                },
+        ) {
+            // Hold progress fills the capsule from the leading edge, inside its clip.
+            Box(contentAlignment = Alignment.CenterStart) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .fillMaxWidth(holdProgress.value)
+                        .background(primary.copy(alpha = 0.18f)),
+                )
+                Row(
+                    modifier = Modifier.fillMaxSize(),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    SendModeMenuItem(
-                        text = "发送",
-                        selected = !state.sendsReturnAfterPaste,
-                        onClick = {
-                            sendModeMenuOpen = false
-                            onSendReturnModeChange(false)
-                        },
-                    )
-                    SendModeMenuItem(
-                        text = "发送+回车",
-                        selected = state.sendsReturnAfterPaste,
-                        onClick = {
-                            sendModeMenuOpen = false
-                            onSendReturnModeChange(true)
-                        },
-                    )
+                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(20.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(title, style = MaterialTheme.typography.labelLarge)
                 }
             }
+        }
+        if (phase == SendPressPhase.ReturnReady) {
+            ReleaseToSendWithReturnBubble(
+                // Right-aligned with the button, 14dp above it, without taking layout space.
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .layout { measurable, constraints ->
+                        val placeable = measurable.measure(
+                            constraints.copy(minWidth = 0, minHeight = 0, maxWidth = Constraints.Infinity),
+                        )
+                        layout(0, 0) {
+                            placeable.place(-placeable.width, -placeable.height - 14.dp.roundToPx())
+                        }
+                    },
+            )
         }
     }
 }
 
+/** Shown above the send button once a long press is ready to send with Return. */
 @Composable
-private fun SendModeMenuItem(
-    text: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-) {
-    DropdownMenuItem(
-        text = { Text(text, style = MaterialTheme.typography.bodyLarge) },
-        leadingIcon = {
-            if (selected) {
-                Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(22.dp))
-            } else {
-                Spacer(modifier = Modifier.size(22.dp))
-            }
-        },
-        onClick = onClick,
-    )
+private fun ReleaseToSendWithReturnBubble(modifier: Modifier = Modifier) {
+    // A light card bubble like the iOS one: accent only on the Return icon.
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        shadowElevation = 6.dp,
+        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = modifier,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                Icons.AutoMirrored.Filled.KeyboardReturn,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(16.dp),
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("松开即发送并回车", style = MaterialTheme.typography.labelLarge)
+        }
+    }
 }
+
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -1423,9 +1694,17 @@ private fun RecordRow(record: AndroidCarrierRecord, onOpen: () -> Unit, onDelete
                 Text(record.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
             },
             supportingContent = {
-                Text(
-                    "${record.status.localizedText()} · ${record.updatedAt.toDisplayTime()}",
-                )
+                // Same as iOS: a mark before the time only when the record is not delivered.
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    record.status.listLevel?.let { level ->
+                        StatusMark(
+                            level,
+                            size = 14.dp,
+                            modifier = Modifier.semantics { contentDescription = record.status.localizedText() },
+                        )
+                    }
+                    Text(record.updatedAt.toDisplayTime())
+                }
             },
             trailingContent = {
                 IconButton(onClick = onDelete) {
@@ -1444,6 +1723,42 @@ private fun SectionCard(content: @Composable ColumnScope.() -> Unit) {
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
+    }
+}
+
+/**
+ * A settings group laid out like the platform's own settings: an optional header above the card,
+ * list items edge to edge inside it (their own 16dp inset lines everything up), an optional footer below.
+ */
+@Composable
+private fun SettingsGroup(
+    title: String? = null,
+    footer: String? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
+        title?.let {
+            Text(
+                it,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(horizontal = 16.dp),
+            )
+        }
+        ElevatedCard(
+            colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surface),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(content = content)
+        }
+        footer?.let {
+            Text(
+                it,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 16.dp),
+            )
+        }
     }
 }
 
@@ -1517,41 +1832,143 @@ private fun RecordDetailScreen(
     }
 }
 
+/**
+ * Edits this device's name: the same fields and actions as the iOS and Mac editors. The field starts
+ * with the name in use. "使用系统名称" (only while a custom name is set) only fills the field; like
+ * any edit, it takes effect on 保存, and 取消 keeps the old name.
+ * [onSave] gets the value to store ("" for the system name), or null when nothing changed.
+ */
+@Composable
+private fun DeviceNameDialog(
+    effectiveName: String,
+    customName: String,
+    systemName: String,
+    onSave: (String?) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var draft by remember { mutableStateOf(effectiveName) }
+    var systemSelected by remember { mutableStateOf(false) }
+    val pending = DeviceNameEdit.nameToSave(draft, customName, systemName, systemSelected)
+    val showsSystemName = systemSelected && draft.trim() == systemName.trim()
+    val focusRequester = remember { FocusRequester() }
+    LaunchedEffect(Unit) { focusRequester.requestFocus() }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("本机名称") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { draft = it },
+                    singleLine = true,
+                    placeholder = { Text(systemName) },
+                    trailingIcon = {
+                        if (draft.isNotEmpty()) {
+                            IconButton(onClick = { draft = "" }) {
+                                Icon(Icons.Filled.Close, contentDescription = "清空")
+                            }
+                        }
+                    },
+                    supportingText = { Text(CarrierCopy.Shared.deviceNameLengthHint) },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { if (pending != null) onSave(pending) }),
+                    modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
+                )
+                if (customName.isNotBlank()) {
+                    val enabled = !showsSystemName
+                    Surface(
+                        onClick = {
+                            draft = systemName
+                            systemSelected = true
+                        },
+                        enabled = enabled,
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                        ) {
+                            Icon(
+                                Icons.Filled.PhoneAndroid,
+                                contentDescription = null,
+                                tint = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
+                            )
+                            Column {
+                                Text(
+                                    "使用系统名称",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
+                                )
+                                Text(
+                                    systemName,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onSave(pending) }, enabled = pending != null) { Text("保存") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
+    )
+}
+
 @Composable
 private fun SettingsScreen(
     state: AndroidComposerUiState,
     onBack: () -> Unit,
     onSenderDisplayNameChange: (String) -> Unit,
     onLaunchesIntoInputModeChange: (Boolean) -> Unit,
-    onEnablesSendReturnGestureChange: (Boolean) -> Unit,
+    onLongPressSendsReturnChange: (Boolean) -> Unit,
 ) {
-    var draftName by remember(state.senderDisplayName) { mutableStateOf(state.senderDisplayName) }
+    var editingName by remember { mutableStateOf(false) }
+    val effectiveName = state.senderDisplayName.ifBlank { state.deviceName }
+
+    if (editingName) {
+        DeviceNameDialog(
+            effectiveName = effectiveName,
+            customName = state.senderDisplayName,
+            systemName = state.deviceName,
+            onSave = { name ->
+                editingName = false
+                name?.let(onSenderDisplayNameChange)
+            },
+            onDismiss = { editingName = false },
+        )
+    }
 
     ScreenScaffold(title = "设置", onBack = onBack) {
-        SectionCard {
-            Text("发送端", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            OutlinedTextField(
-                value = draftName,
-                onValueChange = { draftName = it },
-                label = { Text("设备显示名称") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
+        SettingsGroup(
+            title = "本机名称",
+            footer = if (state.senderDisplayName.isBlank() && state.deviceNameIsGeneric) {
+                CarrierCopy.Shared.deviceNameGenericSystemName
+            } else {
+                CarrierCopy.Shared.deviceNameFooter
+            },
+        ) {
+            ListItem(
+                headlineContent = { Text(effectiveName, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                trailingContent = {
+                    Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                },
+                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                modifier = Modifier.clickable(enabled = !state.isBusy, onClickLabel = "编辑本机名称") { editingName = true },
             )
-            Text(
-                "设备会显示为 ${state.senderDisplayName.ifBlank { state.deviceName }}。留空时使用系统提供的设备名称。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Button(
-                onClick = { onSenderDisplayNameChange(draftName) },
-                enabled = draftName.trim() != state.senderDisplayName,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text("保存名称")
-            }
         }
 
-        SectionCard {
+        SettingsGroup {
             SettingsListItem(
                 headline = "启动时进入输入状态",
                 supporting = "打开应用后自动聚焦主输入框。",
@@ -1559,14 +1976,14 @@ private fun SettingsScreen(
                     Switch(checked = state.launchesIntoInputMode, onCheckedChange = onLaunchesIntoInputModeChange)
                 },
             )
-            HorizontalDivider()
+            HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
             SettingsListItem(
-                headline = "发送方式选择",
-                supporting = "打开后，发送按钮旁会显示发送方式菜单；选择只改变按钮行为，不会立即发送。",
+                headline = "长按发送并回车",
+                supporting = "打开后，长按发送按钮到出现提示再松开，文本粘贴到 Mac 后会再按一次回车。",
                 trailing = {
                     Switch(
-                        checked = state.enablesSendReturnGesture,
-                        onCheckedChange = onEnablesSendReturnGestureChange,
+                        checked = state.longPressSendsReturn,
+                        onCheckedChange = onLongPressSendsReturnChange,
                     )
                 },
             )
@@ -1743,21 +2160,7 @@ private fun AndroidSelfCheckFindingRow(finding: AndroidSelfCheckFinding) {
             }
         },
         leadingContent = {
-            Icon(
-                imageVector = when (finding.severity) {
-                    AndroidSelfCheckSeverity.Ok -> Icons.Default.CheckCircle
-                    AndroidSelfCheckSeverity.Warning -> Icons.Default.Info
-                    AndroidSelfCheckSeverity.Blocking -> Icons.Default.Close
-                    AndroidSelfCheckSeverity.Unknown -> Icons.Default.Info
-                },
-                contentDescription = null,
-                tint = when (finding.severity) {
-                    AndroidSelfCheckSeverity.Ok -> Color(0xFF16A34A)
-                    AndroidSelfCheckSeverity.Warning -> Color(0xFFD97706)
-                    AndroidSelfCheckSeverity.Blocking -> Color(0xFFDC2626)
-                    AndroidSelfCheckSeverity.Unknown -> MaterialTheme.colorScheme.onSurfaceVariant
-                },
-            )
+            Icon(finding.severity.icon, contentDescription = null, tint = finding.severity.statusLevel.color)
         },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
     )
@@ -1827,24 +2230,12 @@ private fun EmptyState(icon: androidx.compose.ui.graphics.vector.ImageVector, ti
     }
 }
 
-private fun sendButtonText(sendState: AndroidSendState, text: String, sendsReturnAfterPaste: Boolean): String =
+private fun sendButtonText(sendState: AndroidSendState, text: String): String =
     when (sendState) {
         AndroidSendState.Sending -> "发送中"
-        AndroidSendState.Sent -> if (text.isBlank()) "已发送" else sendModeTitle(sendsReturnAfterPaste)
-        else -> sendModeTitle(sendsReturnAfterPaste)
+        AndroidSendState.Sent -> if (text.isBlank()) "已发送" else "发送"
+        else -> "发送"
     }
-
-private fun sendModeTitle(sendsReturnAfterPaste: Boolean): String =
-    if (sendsReturnAfterPaste) "发送+回车" else "发送"
-
-private fun MacService.matchesReceiver(other: MacService): Boolean {
-    val macID = macID?.takeIf { it.isNotBlank() }
-    val otherMacID = other.macID?.takeIf { it.isNotBlank() }
-    return when {
-        macID != null && otherMacID != null -> macID == otherMacID
-        else -> host == other.host && port == other.port
-    }
-}
 
 private fun AndroidRecordKind.localizedText(): String =
     when (this) {
@@ -1853,17 +2244,30 @@ private fun AndroidRecordKind.localizedText(): String =
         AndroidRecordKind.Incoming -> "已接收"
     }
 
-private fun AndroidRecordStatus.localizedText(): String =
-    when (this) {
-        AndroidRecordStatus.Draft -> "草稿"
-        AndroidRecordStatus.Queued -> "排队中"
-        AndroidRecordStatus.Sent -> "已发送"
+/** The list's status mark level, or null when the record needs none (delivered, draft). */
+private val AndroidRecordStatus.listLevel: StatusLevel?
+    get() = when (this) {
         AndroidRecordStatus.Received,
         AndroidRecordStatus.PastePosted,
         AndroidRecordStatus.PasteUnverified,
         AndroidRecordStatus.PasteFailed,
-        -> "已接收"
-        AndroidRecordStatus.Failed -> "失败"
+        -> null
+        AndroidRecordStatus.Failed -> StatusLevel.Warning
+        AndroidRecordStatus.Queued, AndroidRecordStatus.Sent -> StatusLevel.InProgress
+        AndroidRecordStatus.Draft -> null
+    }
+
+/** Same labels as iOS: queued and sent both read "发送中"; a paste result never reaches the phone. */
+private fun AndroidRecordStatus.localizedText(): String =
+    when (this) {
+        AndroidRecordStatus.Draft -> "草稿"
+        AndroidRecordStatus.Queued, AndroidRecordStatus.Sent -> CarrierCopy.Sender.recordSending
+        AndroidRecordStatus.Received,
+        AndroidRecordStatus.PastePosted,
+        AndroidRecordStatus.PasteUnverified,
+        AndroidRecordStatus.PasteFailed,
+        -> CarrierCopy.Sender.deliveryReceived
+        AndroidRecordStatus.Failed -> CarrierCopy.Sender.recordFailed
     }
 
 private fun String.toDisplayTime(): String = replace("T", " ").removeSuffix("Z").take(16)
@@ -1900,16 +2304,68 @@ private fun currentAppVersionText(context: Context): String =
         "未知"
     }
 
+/** iOS system colours (light): systemBlue, systemGroupedBackground, systemGray3/5/6, label. */
+private val TypeCarrierColorScheme = lightColorScheme(
+    primary = Color(0xFF007AFF),
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFFD6E8FF),
+    onPrimaryContainer = Color(0xFF002A5C),
+    secondary = Color(0xFF8E8E93),
+    onSecondary = Color.White,
+    secondaryContainer = Color(0xFFE9E9EE),
+    onSecondaryContainer = Color(0xFF1C1C1E),
+    background = Color(0xFFF2F2F7),
+    onBackground = Color(0xFF1C1C1E),
+    surface = Color.White,
+    onSurface = Color(0xFF1C1C1E),
+    surfaceVariant = Color(0xFFF2F2F7),
+    onSurfaceVariant = Color(0xFF6C6C70),
+    surfaceTint = Color.Transparent,
+    surfaceContainerLowest = Color.White,
+    surfaceContainerLow = Color(0xFFF9F9FB),
+    surfaceContainer = Color.White,
+    surfaceContainerHigh = Color(0xFFF2F2F7),
+    surfaceContainerHighest = Color(0xFFE5E5EA),
+    outline = Color(0xFFC7C7CC),
+    outlineVariant = Color(0xFFE5E5EA),
+    // Destructive actions and errors use the shared error red, like iOS.
+    error = StatusLevel.Error.color,
+)
+
 @Composable
 fun TypeCarrierTheme(content: @Composable () -> Unit) {
+    // Mirrors the iOS look: neutral grey page, white cards, neutral grey tonal buttons, and the
+    // iOS system blue as the only accent. No dynamic colour, so the app looks the same on every
+    // phone and matches iOS. Surface tint is off so elevated surfaces stay white, not accent-tinted.
+    // Status colours (connected, warnings) stay semantic and are set where they are used.
     MaterialTheme(
-        colorScheme = lightColorScheme(
-            primary = Color(0xFF0F766E),
-            secondary = Color(0xFF6D5BD0),
-            tertiary = Color(0xFFB45309),
-            background = Color(0xFFFBF8FC),
-            surface = Color(0xFFFFFBFF),
-        ),
+        colorScheme = TypeCarrierColorScheme,
         content = content,
     )
 }
+
+/**
+ * Marks the debug build next to the app title, so it is not mistaken for the installed release
+ * app. Same orange "D" as the debug launcher badge; small enough not to crowd the title.
+ */
+@Composable
+private fun DebugBuildTag() {
+    if (!BuildConfig.DEBUG) return
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(20.dp)
+            .background(DebugBuildTagColor, CircleShape)
+            .semantics { contentDescription = "调试版" },
+    ) {
+        Text(
+            "D",
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.Bold,
+            color = Color.White,
+        )
+    }
+}
+
+/** The same orange as the debug launcher badge. */
+private val DebugBuildTagColor = Color(0xFFF57C00)

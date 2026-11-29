@@ -11,7 +11,7 @@ public final class DeliveryConfirmationWait {
     private var generation = UUID()
 
     public init(
-        timeout: Duration = .seconds(5),
+        timeout: Duration = CarrierTiming.deliveryReceiptTimeout,
         sleep: @escaping @MainActor (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) {
         self.timeout = timeout

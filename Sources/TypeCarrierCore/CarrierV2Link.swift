@@ -15,14 +15,16 @@ public final class CarrierV2Link {
         case closed(reason: CarrierV2CloseReason?, networkError: String?)
     }
 
-    public static let handshakeTimeout: Duration = .seconds(5)
+    public static let handshakeTimeout: Duration = CarrierTiming.handshakeTimeout
     /// How long the person has to compare codes and confirm on the receiver.
-    public static let pairingDecisionTimeout: Duration = .seconds(60)
+    public static let pairingDecisionTimeout: Duration = CarrierTiming.pairingDecisionTimeout
     private static let tickInterval: Duration = .seconds(2)
 
     public let connection: NWConnection
     public private(set) var session: CarrierV2Session
     public private(set) var peer: CarrierV2Peer?
+    /// When the last bytes arrived from the peer; heartbeats count. Keeps running while the app is suspended.
+    public private(set) var lastReceivedAt: ContinuousClock.Instant?
     public var endpoint: NWEndpoint { connection.endpoint }
 
     /// Replaceable so a session that finished pairing can be handed to the code that owns live sessions.
@@ -44,7 +46,8 @@ public final class CarrierV2Link {
             Task { @MainActor in self?.handle(state) }
         }
         connection.start(queue: .main)
-        armDeadline(Self.handshakeTimeout + .seconds(3))
+        // Until the TCP connection is ready; the handshake gets its own deadline after that.
+        armDeadline(CarrierTiming.connectTimeout)
     }
 
     public func send(_ envelope: CarrierEnvelope) throws {
@@ -96,6 +99,7 @@ public final class CarrierV2Link {
             Task { @MainActor in
                 guard let self, !self.isFinished else { return }
                 if let data, !data.isEmpty {
+                    self.lastReceivedAt = .now
                     self.apply(self.session.receive(data))
                 }
                 guard !self.isFinished else { return }

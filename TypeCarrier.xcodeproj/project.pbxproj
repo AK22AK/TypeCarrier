@@ -13,6 +13,7 @@
 		0CBDD510BEE7D2A6EF0419E1 /* MultiDeviceCompatibilityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD53829BB07473D00A766D96 /* MultiDeviceCompatibilityTests.swift */; };
 		145FEE635CDF12DC8D5FDD0E /* CarrierPasteQueueTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 55EE223233955B5C05E1B67D /* CarrierPasteQueueTests.swift */; };
 		1591F23A5EE50FF3C61DC362 /* CarrierDiagnosticLogStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 48C30BB74AE7F9EECB38B858 /* CarrierDiagnosticLogStore.swift */; };
+		1B5F3159D6FE409931B16C41 /* CarrierTiming.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2855166949DFA7E008B9A2AC /* CarrierTiming.swift */; };
 		1C0FB6A776819E2742E9D3DE /* ComposerRecordStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 90979E4DC194262169EE3654 /* ComposerRecordStore.swift */; };
 		2280932E9B287A87DEE156CE /* TypeCarrierMacApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8D577C2F209CDDE388582D21 /* TypeCarrierMacApp.swift */; };
 		2306B2656B9CF782674EF173 /* CarrierDeliveryReceipt.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2731BBB4C93F87A12502B56 /* CarrierDeliveryReceipt.swift */; };
@@ -56,6 +57,7 @@
 		772F99F2D424B3A65BB53BB6 /* CarrierRecordStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE38102DADF4007DD5CB8CD8 /* CarrierRecordStoreTests.swift */; };
 		78173EFC23F647DACB89D979 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 6BEA6EDEDEE872D07FB2C5B3 /* Assets.xcassets */; };
 		7A2D8F946FF6F288D5135F85 /* MacPairingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 821668DD50563B5C7563304B /* MacPairingView.swift */; };
+		7B74E8CDE69A98A17A6029A7 /* SendButtonPressTiming.swift in Sources */ = {isa = PBXBuildFile; fileRef = 318773BAD9073E979A5A1AF5 /* SendButtonPressTiming.swift */; };
 		83944AC0357B36329DC743F4 /* TypeCarrierCore.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 8B19E4372E1374AB5FC89B4D /* TypeCarrierCore.framework */; };
 		865AFEFA5254E1B920FE820B /* PasteInjector.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6A5AA3611DB341E07B39CD93 /* PasteInjector.swift */; };
 		895CF560E49FE9AF8C42DFB7 /* ConnectionSelfCheckTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2D31927EFFBDB3DD748370B1 /* ConnectionSelfCheckTests.swift */; };
@@ -63,6 +65,7 @@
 		969A7A3EB5625CF85F1F06AE /* CarrierRecordStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1C19CAA14D9F9F2C69CDD59 /* CarrierRecordStore.swift */; };
 		9F3108DE2D4B957BF6FC03A9 /* CarrierV2SessionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 36062541E3D434B4FE393752 /* CarrierV2SessionTests.swift */; };
 		9FF5E28E4BE80DFFCB1A42BE /* PasteFailureGuidance.swift in Sources */ = {isa = PBXBuildFile; fileRef = FDE8D5DEA02B7F430828897E /* PasteFailureGuidance.swift */; };
+		A1EDC8583292B28BB2C75D7C /* SilentReconnectHold.swift in Sources */ = {isa = PBXBuildFile; fileRef = DFA6540B13073F16D704F359 /* SilentReconnectHold.swift */; };
 		A7C93C910750ABBFC2BC146C /* EditorTextReplacementPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = CE2BAA2A12A5D6C428D87834 /* EditorTextReplacementPolicy.swift */; };
 		AF2DF42974DD4EFCCF71FCE3 /* CarrierV2PairingSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C9D57B83ADCF216FE1164DD /* CarrierV2PairingSection.swift */; };
 		B1C2036907E336791A66DC4D /* TextInsertionPolicyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A6A24CEF0ABE6B63FC2922DB /* TextInsertionPolicyTests.swift */; };
@@ -80,9 +83,11 @@
 		CDBC5AAABC1147BC2A507B88 /* ReceivedRecordEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = E88772AD70E400CF5096D90D /* ReceivedRecordEditor.swift */; };
 		CE026F8EE51205292A814DD1 /* CarrierV2Client.swift in Sources */ = {isa = PBXBuildFile; fileRef = 960D393B8CA0312613438C20 /* CarrierV2Client.swift */; };
 		CF972633C368EBAB36FFB149 /* MenuBarContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 74CCC7E45110DF31C8EC78C3 /* MenuBarContentView.swift */; };
+		D1B8FE78A043D3D65B9F8A46 /* StatusStyle.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8DEC1734BB40B96E83BC671F /* StatusStyle.swift */; };
 		D29DFCEC0317EDAF31C3BC4A /* CarrierPasteQueue.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8FAC2781DA749A4C9EE722F /* CarrierPasteQueue.swift */; };
 		D2B4BBD8548A11D2620389F7 /* MacManagementPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = F6EB5A9914747F0C973A1B33 /* MacManagementPage.swift */; };
 		D57CE91198E18B34E400EBF1 /* CarrierV2Link.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1F246E0464274B3C9107A74 /* CarrierV2Link.swift */; };
+		E1DC3FA3AF16E33C7F306087 /* SilentReconnectHoldTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6AD6F9CF063E18FE20C2F33 /* SilentReconnectHoldTests.swift */; };
 		E793AEAB4D1ABAA4D036489A /* CarrierV2TrustStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = AFB982C381642F271CB5BA9E /* CarrierV2TrustStore.swift */; };
 		E9B7C2500095F36E136F4110 /* TypeCarrierCore.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 8B19E4372E1374AB5FC89B4D /* TypeCarrierCore.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		ECF3054E79797488E79395CC /* DeliveryConfirmationWaitTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4CE7BA2CD261B8EB0F2C2052 /* DeliveryConfirmationWaitTests.swift */; };
@@ -92,6 +97,8 @@
 		F82692FE30684D1DF44A6DA3 /* ReceivedRecordsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = EA94B0C8DAB39D042E7B018B /* ReceivedRecordsView.swift */; };
 		FADA3277B99C5CFD1B1601A4 /* PairingRequestView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 91F7A94A2DC5432A99C8C465 /* PairingRequestView.swift */; };
 		FCDC0E72CAE29F546607F35D /* DeliveryConfirmationWait.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3BC6EF1AF971AB8BCCB8CA2 /* DeliveryConfirmationWait.swift */; };
+		FD6A1CDE910981B7A5231429 /* DebugScreenCapture.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC3538733650333F5E1CB35F /* DebugScreenCapture.swift */; };
+		FF76776DA3BDF0C9704968FE /* CarrierCopy.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB1EA119B629CE371AFBF8D0 /* CarrierCopy.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -163,9 +170,11 @@
 		18CBF34C87BCA5370EA5C999 /* MainWindowView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MainWindowView.swift; sourceTree = "<group>"; };
 		1F975BDE51A6297BC8A98C6B /* ReceiverManagementPresentation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReceiverManagementPresentation.swift; sourceTree = "<group>"; };
 		23C74F8959C9D2A48625CB10 /* LargeTitleExpansion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LargeTitleExpansion.swift; sourceTree = "<group>"; };
+		2855166949DFA7E008B9A2AC /* CarrierTiming.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarrierTiming.swift; sourceTree = "<group>"; };
 		2AE41300F4C564DFD3125ABB /* CarrierV2Session.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarrierV2Session.swift; sourceTree = "<group>"; };
 		2D31927EFFBDB3DD748370B1 /* ConnectionSelfCheckTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionSelfCheckTests.swift; sourceTree = "<group>"; };
 		2EEA626345FFF4536EFC5AAA /* carrier_core.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = carrier_core.swift; sourceTree = "<group>"; };
+		318773BAD9073E979A5A1AF5 /* SendButtonPressTiming.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SendButtonPressTiming.swift; sourceTree = "<group>"; };
 		32763F3EF329C22F8299AF4D /* CarrierRecordTimestampFormatterTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarrierRecordTimestampFormatterTests.swift; sourceTree = "<group>"; };
 		36062541E3D434B4FE393752 /* CarrierV2SessionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarrierV2SessionTests.swift; sourceTree = "<group>"; };
 		3B7106806474AA029F4FAE09 /* CarrierEnvelopeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarrierEnvelopeTests.swift; sourceTree = "<group>"; };
@@ -198,6 +207,7 @@
 		86DBAF21F7F2F17056CD3894 /* CarrierCoreFFI.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = CarrierCoreFFI.xcframework; path = Core/build/CarrierCoreFFI.xcframework; sourceTree = "<group>"; };
 		8B19E4372E1374AB5FC89B4D /* TypeCarrierCore.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = TypeCarrierCore.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		8D577C2F209CDDE388582D21 /* TypeCarrierMacApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TypeCarrierMacApp.swift; sourceTree = "<group>"; };
+		8DEC1734BB40B96E83BC671F /* StatusStyle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatusStyle.swift; sourceTree = "<group>"; };
 		8EB3ABC9F265C3EBE0D60969 /* ConnectionSelfCheck.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionSelfCheck.swift; sourceTree = "<group>"; };
 		90979E4DC194262169EE3654 /* ComposerRecordStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComposerRecordStore.swift; sourceTree = "<group>"; };
 		91F7A94A2DC5432A99C8C465 /* PairingRequestView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingRequestView.swift; sourceTree = "<group>"; };
@@ -206,9 +216,11 @@
 		9BA8751B3877B14B54FCE73C /* ConnectionState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionState.swift; sourceTree = "<group>"; };
 		A2731BBB4C93F87A12502B56 /* CarrierDeliveryReceipt.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarrierDeliveryReceipt.swift; sourceTree = "<group>"; };
 		A6A24CEF0ABE6B63FC2922DB /* TextInsertionPolicyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TextInsertionPolicyTests.swift; sourceTree = "<group>"; };
+		AB1EA119B629CE371AFBF8D0 /* CarrierCopy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarrierCopy.swift; sourceTree = "<group>"; };
 		AE38102DADF4007DD5CB8CD8 /* CarrierRecordStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarrierRecordStoreTests.swift; sourceTree = "<group>"; };
 		AFB982C381642F271CB5BA9E /* CarrierV2TrustStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarrierV2TrustStore.swift; sourceTree = "<group>"; };
 		B1A98DAE35972ECE7A5C511F /* TypeCarrieriOS.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = TypeCarrieriOS.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		B6AD6F9CF063E18FE20C2F33 /* SilentReconnectHoldTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SilentReconnectHoldTests.swift; sourceTree = "<group>"; };
 		B8FAC2781DA749A4C9EE722F /* CarrierPasteQueue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarrierPasteQueue.swift; sourceTree = "<group>"; };
 		BE7D94092572BDC465A1DC4C /* MacUILocalization.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacUILocalization.swift; sourceTree = "<group>"; };
 		C2E2BE0561136D756708D78B /* EditorTextReplacementPolicyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorTextReplacementPolicyTests.swift; sourceTree = "<group>"; };
@@ -224,6 +236,7 @@
 		D966E7A828BFB1699FD5266B /* TextInsertionPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TextInsertionPolicy.swift; sourceTree = "<group>"; };
 		DBB85D30D093D2E61328806C /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		DDABD2B35FDEDF249F291616 /* ReceiverTargetSelectionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReceiverTargetSelectionTests.swift; sourceTree = "<group>"; };
+		DFA6540B13073F16D704F359 /* SilentReconnectHold.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SilentReconnectHold.swift; sourceTree = "<group>"; };
 		E2749EFC2AF2715179CE182F /* FunctionTestPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FunctionTestPage.swift; sourceTree = "<group>"; };
 		E85E0134D26176B58210FB10 /* MacSettingsPages.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacSettingsPages.swift; sourceTree = "<group>"; };
 		E88772AD70E400CF5096D90D /* ReceivedRecordEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReceivedRecordEditor.swift; sourceTree = "<group>"; };
@@ -241,6 +254,7 @@
 		FA79C58E61BC27F240D3BFB0 /* ConnectionStateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionStateTests.swift; sourceTree = "<group>"; };
 		FA9F01E2F00CFBE15F84DE20 /* MacCarrierStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacCarrierStore.swift; sourceTree = "<group>"; };
 		FB71CFC1F0FADD872A0E27D3 /* TextEditHistory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TextEditHistory.swift; sourceTree = "<group>"; };
+		FC3538733650333F5E1CB35F /* DebugScreenCapture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DebugScreenCapture.swift; sourceTree = "<group>"; };
 		FDE8D5DEA02B7F430828897E /* PasteFailureGuidance.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PasteFailureGuidance.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -302,6 +316,7 @@
 				CD53829BB07473D00A766D96 /* MultiDeviceCompatibilityTests.swift */,
 				65AF15A17502B39B8EF6BCC0 /* PasteFailureGuidanceTests.swift */,
 				DDABD2B35FDEDF249F291616 /* ReceiverTargetSelectionTests.swift */,
+				B6AD6F9CF063E18FE20C2F33 /* SilentReconnectHoldTests.swift */,
 				1307D3D66F359CD335C92E0E /* TextEditHistoryTests.swift */,
 				A6A24CEF0ABE6B63FC2922DB /* TextInsertionPolicyTests.swift */,
 			);
@@ -408,6 +423,9 @@
 				CED39EC731BE433107005630 /* ForegroundConnectionRecovery.swift */,
 				FDE8D5DEA02B7F430828897E /* PasteFailureGuidance.swift */,
 				65C015B4EDD91BF5D039F699 /* ReceiverTargetSelection.swift */,
+				318773BAD9073E979A5A1AF5 /* SendButtonPressTiming.swift */,
+				DFA6540B13073F16D704F359 /* SilentReconnectHold.swift */,
+				8DEC1734BB40B96E83BC671F /* StatusStyle.swift */,
 				FB71CFC1F0FADD872A0E27D3 /* TextEditHistory.swift */,
 				D966E7A828BFB1699FD5266B /* TextInsertionPolicy.swift */,
 				A051F080E4DB18D914A125B3 /* Generated */,
@@ -428,6 +446,7 @@
 		9160EC6A8EA55D6234807B68 /* App */ = {
 			isa = PBXGroup;
 			children = (
+				FC3538733650333F5E1CB35F /* DebugScreenCapture.swift */,
 				F35D37032B3321166FB06C04 /* MacAppCoordinator.swift */,
 				F6EB5A9914747F0C973A1B33 /* MacManagementPage.swift */,
 				8D577C2F209CDDE388582D21 /* TypeCarrierMacApp.swift */,
@@ -454,6 +473,8 @@
 			isa = PBXGroup;
 			children = (
 				2EEA626345FFF4536EFC5AAA /* carrier_core.swift */,
+				AB1EA119B629CE371AFBF8D0 /* CarrierCopy.swift */,
+				2855166949DFA7E008B9A2AC /* CarrierTiming.swift */,
 			);
 			path = Generated;
 			sourceTree = "<group>";
@@ -695,6 +716,7 @@
 				6DD72345DA9040F2987EA282 /* AccessibilityPermissionChecker.swift in Sources */,
 				AF2DF42974DD4EFCCF71FCE3 /* CarrierV2PairingSection.swift in Sources */,
 				2633E72B03F5CA78407D3DC4 /* CarrierV2Receiver.swift in Sources */,
+				FD6A1CDE910981B7A5231429 /* DebugScreenCapture.swift in Sources */,
 				66F88CF541052FA030DEF6EE /* FunctionTestPage.swift in Sources */,
 				26D56C6B7135EE7DD6EAD029 /* GlobalHotKeyMonitor.swift in Sources */,
 				33187B483D7C9D3D0EFDF6C8 /* MacAppCoordinator.swift in Sources */,
@@ -719,6 +741,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				FF76776DA3BDF0C9704968FE /* CarrierCopy.swift in Sources */,
 				2306B2656B9CF782674EF173 /* CarrierDeliveryReceipt.swift in Sources */,
 				6AA34F8561C789E875644762 /* CarrierDiagnosticExport.swift in Sources */,
 				1591F23A5EE50FF3C61DC362 /* CarrierDiagnosticLogStore.swift in Sources */,
@@ -731,6 +754,7 @@
 				25D8564D6AD1C3C38ED8E5A9 /* CarrierRecord.swift in Sources */,
 				969A7A3EB5625CF85F1F06AE /* CarrierRecordStore.swift in Sources */,
 				353593F89E9DBA4C7C89C3FA /* CarrierRecordTimestampFormatter.swift in Sources */,
+				1B5F3159D6FE409931B16C41 /* CarrierTiming.swift in Sources */,
 				CE026F8EE51205292A814DD1 /* CarrierV2Client.swift in Sources */,
 				D57CE91198E18B34E400EBF1 /* CarrierV2Link.swift in Sources */,
 				548A4644EC3BED2897AC13A8 /* CarrierV2Session.swift in Sources */,
@@ -744,6 +768,9 @@
 				2EF2D8B92E46BC7AAA0393E7 /* ForegroundConnectionRecovery.swift in Sources */,
 				9FF5E28E4BE80DFFCB1A42BE /* PasteFailureGuidance.swift in Sources */,
 				8B6EC376C8674B06411C967E /* ReceiverTargetSelection.swift in Sources */,
+				7B74E8CDE69A98A17A6029A7 /* SendButtonPressTiming.swift in Sources */,
+				A1EDC8583292B28BB2C75D7C /* SilentReconnectHold.swift in Sources */,
+				D1B8FE78A043D3D65B9F8A46 /* StatusStyle.swift in Sources */,
 				B6451B34379FD354EA4DFCE2 /* TextEditHistory.swift in Sources */,
 				F1205DF3E291DA2763CDFB6D /* TextInsertionPolicy.swift in Sources */,
 				73AB38D89BE009E2FAE37A1C /* carrier_core.swift in Sources */,
@@ -773,6 +800,7 @@
 				0CBDD510BEE7D2A6EF0419E1 /* MultiDeviceCompatibilityTests.swift in Sources */,
 				C02533A2C136AC2F4E2E56FC /* PasteFailureGuidanceTests.swift in Sources */,
 				450437EFF2E6D2A89975DAAD /* ReceiverTargetSelectionTests.swift in Sources */,
+				E1DC3FA3AF16E33C7F306087 /* SilentReconnectHoldTests.swift in Sources */,
 				30A472EA089DAF82F06D3039 /* TextEditHistoryTests.swift in Sources */,
 				B1C2036907E336791A66DC4D /* TextInsertionPolicyTests.swift in Sources */,
 			);
@@ -919,7 +947,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 7;
+				CURRENT_PROJECT_VERSION = 8;
 				DEAD_CODE_STRIPPING = YES;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
@@ -935,7 +963,7 @@
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
 				MACOSX_DEPLOYMENT_TARGET = 26.0;
-				MARKETING_VERSION = 0.2.0;
+				MARKETING_VERSION = 0.2.1;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -1086,7 +1114,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 7;
+				CURRENT_PROJECT_VERSION = 8;
 				DEAD_CODE_STRIPPING = YES;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -1108,7 +1136,7 @@
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
 				MACOSX_DEPLOYMENT_TARGET = 26.0;
-				MARKETING_VERSION = 0.2.0;
+				MARKETING_VERSION = 0.2.1;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;

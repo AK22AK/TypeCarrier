@@ -1,15 +1,21 @@
 package org.typecarrier.android.viewmodel
 
+import org.typecarrier.android.config.CarrierTiming
 import java.io.File
 import java.time.Instant
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import org.typecarrier.android.copy.CarrierCopy
 import org.typecarrier.android.diagnostics.AndroidDiagnosticEvent
 import org.typecarrier.android.diagnostics.AndroidDiagnosticLogStore
 import org.typecarrier.android.domain.AndroidCarrierRecord
@@ -23,17 +29,25 @@ import org.typecarrier.android.protocol.CarrierPostPasteAction
 import org.typecarrier.android.storage.AndroidRecordStore
 import org.typecarrier.android.transport.AndroidCarrierRepository
 import org.typecarrier.android.transport.AndroidConnectResult
+import org.typecarrier.android.transport.CarrierConnectionClosedException
+import org.typecarrier.android.transport.CarrierUserFacingException
 import org.typecarrier.android.transport.AndroidPairingPrompt
+import org.typecarrier.android.transport.AndroidV2CarrierClient
 import org.typecarrier.android.transport.AndroidDiscoveryPrecondition
 import org.typecarrier.android.transport.MacService
+import org.typecarrier.android.transport.disconnectKey
+import org.typecarrier.android.transport.matchesReceiver
 import org.typecarrier.android.transport.manualService
+import uniffi.carrier_core.CoreCloseReason
 
 data class AndroidComposerUiState(
     val text: String = "",
     val sendState: AndroidSendState = AndroidSendState.Idle,
     val connectionStatus: AndroidConnectionStatus = AndroidConnectionStatus.Searching,
-    val headerStatusText: String = "正在查找设备",
+    val headerStatusText: String = CarrierCopy.Sender.searchSearching,
     val connectionFailureMessage: String? = null,
+    /** Why the last connection failed, which decides the short title in the header. */
+    val connectionFailureKind: AndroidConnectionFailureKind? = null,
     val canSend: Boolean = false,
     val canSaveDraft: Boolean = false,
     val canUndo: Boolean = false,
@@ -45,6 +59,10 @@ data class AndroidComposerUiState(
     val services: List<MacService> = emptyList(),
     val connectedMacs: List<MacService> = emptyList(),
     val trustedMacs: List<MacService> = emptyList(),
+    /** Paired computers the person disconnected; see [AndroidCarrierRepository.disconnectedMacIDs]. */
+    val disconnectedMacIDs: Set<String> = emptySet(),
+    /** Paired computers being connected in the background, by service ID. */
+    val backgroundConnectingIDs: Set<String> = emptySet(),
     val selectedMac: MacService? = null,
     val manualHost: String = "",
     val manualPort: String = "17642",
@@ -52,9 +70,10 @@ data class AndroidComposerUiState(
     val pairingPrompt: AndroidPairingPrompt? = null,
     val senderDisplayName: String = "",
     val launchesIntoInputMode: Boolean = true,
-    val enablesSendReturnGesture: Boolean = false,
-    val sendsReturnAfterPaste: Boolean = false,
+    val longPressSendsReturn: Boolean = false,
     val deviceName: String = "Android",
+    /** The system gave no user-assigned name, so [deviceName] is only the model. */
+    val deviceNameIsGeneric: Boolean = false,
     val canConnect: Boolean = false,
     val isBusy: Boolean = false,
     val discoveryPrecondition: AndroidDiscoveryPrecondition = AndroidDiscoveryPrecondition.Available,
@@ -63,12 +82,31 @@ data class AndroidComposerUiState(
     val searchTimedOut: Boolean = false,
 )
 
+/**
+ * Why connecting failed, from the person's point of view: what they should check differs.
+ */
+enum class AndroidConnectionFailureKind {
+    /**
+     * The receiver could not be found on the local network (the phone left the network, the
+     * receiver is on another one, or it is not running): check both are on the same LAN.
+     */
+    NotFound,
+    /** The receiver is on the network but did not accept the connection: check the receiver. */
+    Unreachable,
+    /** The receiver answered and refused (pairing rejected, removed, incompatible, …). */
+    Refused,
+}
+
 sealed interface AndroidSendState {
     data object Idle : AndroidSendState
     data object Sending : AndroidSendState
     data object Sent : AndroidSendState
     data class Failed(val message: String) : AndroidSendState
 }
+
+/** The header's retry button shows only while nothing is connected and no send is running (as on iOS). */
+val AndroidComposerUiState.canRetryFromHeader: Boolean
+    get() = connectionStatus != AndroidConnectionStatus.Connected && sendState != AndroidSendState.Sending
 
 enum class AndroidConnectionStatus {
     Idle,
@@ -83,14 +121,45 @@ class AndroidComposerViewModel(
     private val diagnosticLogStore: AndroidDiagnosticLogStore,
     private val scope: CoroutineScope,
     private val searchTimeoutMillis: Long = SEARCH_TIMEOUT_MILLIS,
-    private val resumeSearchTimeoutMillis: Long = RESUME_SEARCH_TIMEOUT_MILLIS,
+    /** Reconnecting a lost receiver is bounded like any search. */
+    private val reconnectWindowMillis: Long = searchTimeoutMillis,
+    private val reconnectBackoffMillis: List<Long> = RECONNECT_BACKOFF_MILLIS,
+    private val silentReconnectGraceMillis: Long = SILENT_RECONNECT_GRACE_MILLIS,
+    private val backgroundDisconnectGraceMillis: Long = BACKGROUND_DISCONNECT_GRACE_MILLIS,
 ) {
     companion object {
         private const val maximumDraftCount = 99
-        const val SEARCH_TIMEOUT_MILLIS = 15_000L
-        const val RESUME_SEARCH_TIMEOUT_MILLIS = 25_000L
-        const val SEARCH_TIMED_OUT_TITLE = "未找到设备"
-        const val SEARCH_TIMED_OUT_MESSAGE = "已停止搜索。确认设备上的 TypeCarrier 已打开、两台设备在同一网络，然后点刷新重试。"
+        const val SEARCH_TIMEOUT_MILLIS = CarrierTiming.SEARCH_TIMEOUT_MILLIS
+        /** Wait before each redial of a paired receiver; the last value repeats (Configs/timing.toml). */
+        val RECONNECT_BACKOFF_MILLIS: List<Long> = CarrierTiming.RECONNECT_BACKOFF_MILLIS
+        /** Established connections survive this long in the background, then all close. */
+        const val BACKGROUND_DISCONNECT_GRACE_MILLIS = CarrierTiming.BACKGROUND_DISCONNECT_GRACE_MILLIS
+        /**
+         * TCP connect timeout for the first attempt at a paired receiver's last known address.
+         * A stale port is refused at once; a short timeout keeps a gone host from stalling the
+         * re-resolve that follows (the iPhone does the same with its cached address).
+         */
+        const val CACHED_ADDRESS_CONNECT_TIMEOUT_MILLIS = CarrierTiming.CACHED_ADDRESS_CONNECT_TIMEOUT_MILLIS.toInt()
+        /**
+         * A reconnect the person did not ask for (the receiver dropped, the connection went stale
+         * in the background, a send found it closed) keeps showing "connected" this long; only a
+         * slower one shows "reconnecting", and only a failed one shows "disconnected".
+         */
+        const val SILENT_RECONNECT_GRACE_MILLIS = CarrierTiming.SILENT_RECONNECT_GRACE_MILLIS
+        /**
+         * A live connection hears from the receiver at least every ~10 s (the core pings after 10 s
+         * of silence and closes after 25 s). Silence longer than this means the app was frozen in
+         * the background and the connection may be gone, so it is repaired on return.
+         */
+        const val STALE_CONNECTION_MILLIS = CarrierTiming.STALE_CONNECTION_MILLIS
+        const val SEARCH_TIMED_OUT_TITLE = CarrierCopy.Sender.searchTimedOutTitle
+        const val SEARCH_TIMED_OUT_MESSAGE = CarrierCopy.Sender.searchTimedOut
+
+        /** The short header title for a failed connection. */
+        fun connectionFailureTitle(kind: AndroidConnectionFailureKind?): String = when (kind) {
+            AndroidConnectionFailureKind.NotFound -> CarrierCopy.Sender.searchTimedOutTitle
+            AndroidConnectionFailureKind.Unreachable, AndroidConnectionFailureKind.Refused, null -> "连接失败"
+        }
     }
 
     private var searchTimeoutJob: Job? = null
@@ -100,8 +169,28 @@ class AndroidComposerViewModel(
     private var connectedMac: MacService? = null
     private var autoConnectAttemptedServiceIDs: Set<String> = emptySet()
     private var autoSelectedServiceID: String? = null
+    /** Paired computers being connected in the background (see connectOtherPairedMacs), by service ID. */
+    private val backgroundDials = mutableSetOf<String>()
+    /** Background connects already tried while the computer stayed listed; tried again when it reappears or drops. */
+    private var backgroundAttemptedIDs: Set<String> = emptySet()
+    private var lastConnectedIDs: Set<String> = emptySet()
     private var lastServicesDiagnosticSignature: String? = null
     private var lastDiscoveryError: String? = null
+    private var appInForeground = true
+    /** The person disconnected on purpose; a dropped connection is then not repaired. */
+    private var userDisconnected = false
+    /** A silent reconnect is running: connection changes must not flip the shown status meanwhile. */
+    private var repairInProgress = false
+    private var repairJob: Job? = null
+    /** The quiet repair ran past its grace period, so its progress is shown in the header. */
+    private var repairShown = false
+    /** The connection dropped while the app was in the background; repair it on return. */
+    private var repairOnResume = false
+    /** When the app went to the background (System.nanoTime), or null while it is visible. */
+    private var backgroundEnteredAtNanos: Long? = null
+    private var backgroundDisconnectJob: Job? = null
+    /** Redials of paired computers that dropped, by service ID (see redialAfterDrop). */
+    private val redialJobs = mutableMapOf<String, Job>()
 
     private val _uiState = MutableStateFlow(
         AndroidComposerUiState(
@@ -109,8 +198,9 @@ class AndroidComposerViewModel(
             manualPort = repository.manualPort,
             senderDisplayName = repository.senderDisplayName,
             launchesIntoInputMode = repository.launchesIntoInputMode,
-            enablesSendReturnGesture = repository.enablesSendReturnGesture,
+            longPressSendsReturn = repository.longPressSendsReturn,
             deviceName = repository.deviceName,
+            deviceNameIsGeneric = repository.deviceNameIsGeneric,
             records = recordStore.records,
             drafts = recordStore.drafts,
             outgoingHistory = recordStore.outgoingHistory,
@@ -118,6 +208,7 @@ class AndroidComposerViewModel(
             discoveryPrecondition = repository.discoveryPrecondition.value,
             diagnostics = diagnosticLogStore.recent(),
             trustedMacs = repository.trustedMacs,
+            disconnectedMacIDs = repository.disconnectedMacIDs,
         ),
     )
     val uiState: StateFlow<AndroidComposerUiState> = _uiState
@@ -127,6 +218,7 @@ class AndroidComposerViewModel(
             recordServicesDiagnostic(services)
             val trustedMacs = repository.trustedMacs
             autoConnectAttemptedServiceIDs = autoConnectAttemptedServiceIDs.intersect(services.map { it.id }.toSet())
+            backgroundAttemptedIDs = backgroundAttemptedIDs.intersect(services.map { it.id }.toSet())
             var autoConnectTarget: MacService? = null
             var autoSelectedTarget: MacService? = null
             _uiState.update { current ->
@@ -143,9 +235,10 @@ class AndroidComposerViewModel(
                     services = services,
                     trustedMacs = trustedMacs,
                     selectedMac = selected,
-                    connectionStatus = if (connectedMac != null || current.searchTimedOut) current.connectionStatus else if (selected == null) AndroidConnectionStatus.Searching else AndroidConnectionStatus.Idle,
+                    // While connecting (which may restart discovery), keep showing the connection progress.
+                    connectionStatus = if (connectedMac != null || current.searchTimedOut || current.isBusy || repairInProgress) current.connectionStatus else if (selected == null) AndroidConnectionStatus.Searching else AndroidConnectionStatus.Idle,
                     headerStatusText = when {
-                        connectedMac != null || current.searchTimedOut -> current.headerStatusText
+                        connectedMac != null || current.searchTimedOut || current.isBusy || repairInProgress -> current.headerStatusText
                         selected != null -> selected.name
                         services.isEmpty() -> "未发现设备"
                         else -> "发现 ${services.size} 台设备"
@@ -155,6 +248,7 @@ class AndroidComposerViewModel(
             autoSelectedTarget?.let { service ->
                 recordDiagnostic("discovery.autoSelected", "Selected sole discovered Mac ${service.name}.")
             }
+            connectOtherPairedMacs(except = autoConnectTarget?.id)
             autoConnectTarget?.let { service ->
                 autoConnectAttemptedServiceIDs = autoConnectAttemptedServiceIDs + service.id
                 connectToService(service)
@@ -164,18 +258,47 @@ class AndroidComposerViewModel(
 
     private val connectionsJob: Job = scope.launch {
         repository.connectedServices.collect { connected ->
+            val previous = connectedMac
+            var dropped: MacService? = null
+            val lost = lastConnectedIDs - connected.map { it.id }.toSet()
+            lastConnectedIDs = connected.map { it.id }.toSet()
             _uiState.update { current ->
-                connectedMac = connected.firstOrNull { it.id == current.selectedMac?.id }
+                val holdsStatus = current.isBusy || repairInProgress
+                // Like iOS, the first computer to connect becomes the target when none is chosen yet.
+                val chosen = current.selectedMac?.takeUnless { selected ->
+                    selected.id == autoSelectedServiceID && connected.none { it.id == selected.id }
+                }
+                val adopted = connected.firstOrNull()?.takeIf { chosen == null && !holdsStatus }
+                if (adopted != null) autoSelectedServiceID = null
+                connectedMac = connected.firstOrNull { it.id == (adopted ?: current.selectedMac)?.id }
                 val selected = connectedMac ?: current.selectedMac
+                // The selected paired receiver went away without the person asking: keep showing it
+                // as connected and repair the connection quietly (see repairSilently).
+                dropped = previous?.takeIf {
+                    connectedMac == null && !holdsStatus && !userDisconnected && !isUserDisconnected(it) &&
+                        it.id == current.selectedMac?.id && repository.isPaired(it)
+                }
                 current.copy(
                     connectedMacs = connected,
                     selectedMac = selected,
                     trustedMacs = repository.trustedMacs,
-                    connectionStatus = if (current.isBusy) current.connectionStatus else if (connectedMac != null) {
+                    connectionStatus = if (holdsStatus || dropped != null) current.connectionStatus else if (connectedMac != null) {
                         AndroidConnectionStatus.Connected
                     } else if (selected != null) AndroidConnectionStatus.Idle else current.connectionStatus,
-                    headerStatusText = selected?.name ?: current.headerStatusText,
+                    headerStatusText = if (dropped != null) current.headerStatusText else selected?.name ?: current.headerStatusText,
                 ).withDerivedValues(repository)
+            }
+            // A paired computer dropped: dial it again on the shared backoff, as iOS does for every
+            // paired receiver. The selected one is repaired by repairSilently instead when it applies.
+            backgroundAttemptedIDs = backgroundAttemptedIDs - lost
+            lost.forEach(::redialAfterDrop)
+            dropped?.let { service ->
+                if (appInForeground) {
+                    repairSilently(service, "dropped")
+                } else {
+                    repairOnResume = true
+                    recordDiagnostic("connection.droppedInBackground", "${service.name} dropped; repairing when the app returns.")
+                }
             }
         }
     }
@@ -198,11 +321,30 @@ class AndroidComposerViewModel(
 
     private val discoveryPreconditionJob: Job = scope.launch {
         repository.discoveryPrecondition.collect { precondition ->
+            val previous = _uiState.value.discoveryPrecondition
             _uiState.update { it.copy(discoveryPrecondition = precondition) }
-            if (precondition != AndroidDiscoveryPrecondition.Available) {
+            if (precondition != previous) {
                 recordDiagnostic("network.precondition", precondition.diagnosticMessage)
             }
+            if (precondition == AndroidDiscoveryPrecondition.Available && previous != AndroidDiscoveryPrecondition.Available) {
+                reconnectAfterNetworkReturned()
+            }
         }
+    }
+
+    /** The phone is back on Wi-Fi or wired LAN: reconnect a paired receiver that was not found. */
+    private fun reconnectAfterNetworkReturned() {
+        val state = _uiState.value
+        val target = state.selectedMac ?: return
+        val lostWithNetwork = state.connectionStatus == AndroidConnectionStatus.Idle &&
+            state.connectionFailureKind == AndroidConnectionFailureKind.NotFound
+        if (!lostWithNetwork || !appInForeground || state.isBusy || repairInProgress || userDisconnected ||
+            isUserDisconnected(target) || !repository.isPaired(target)
+        ) {
+            return
+        }
+        recordDiagnostic("network.returned", "Local network is back; reconnecting to ${target.name}.")
+        scope.launch { connectToService(target) }
     }
 
     fun start() {
@@ -217,7 +359,7 @@ class AndroidComposerViewModel(
         _uiState.update {
             it.copy(
                 connectionStatus = if (connectedMac != null) AndroidConnectionStatus.Connected else AndroidConnectionStatus.Searching,
-                headerStatusText = connectedMac?.name ?: "正在查找设备",
+                headerStatusText = connectedMac?.name ?: CarrierCopy.Sender.searchSearching,
                 connectionFailureMessage = null,
                 searchTimedOut = false,
             ).withDerivedValues(repository)
@@ -225,17 +367,47 @@ class AndroidComposerViewModel(
         recordDiagnostic("discovery.refresh", "Restarted Mac discovery.")
     }
 
-    /** Stops discovery (and its Wi-Fi multicast lock) while the app is not visible. */
+    /**
+     * Same rule as iOS: stop discovery (and its Wi-Fi multicast lock) at once, keep established
+     * connections for [backgroundDisconnectGraceMillis], then close them all so the receivers see
+     * the phone leave right away. They are reconnected quietly when the app returns.
+     */
     fun handleAppEnteredBackground() {
+        appInForeground = false
+        backgroundEnteredAtNanos = System.nanoTime()
         cancelSearchTimeout()
         repository.stopDiscovery()
-        recordDiagnostic("app.backgroundDiscoveryStopped", "Stopped Mac discovery in background.")
+        backgroundDisconnectJob?.cancel()
+        backgroundDisconnectJob = scope.launch {
+            delay(backgroundDisconnectGraceMillis)
+            disconnectForBackground()
+        }
+        recordDiagnostic(
+            "app.backgroundDiscoveryStopped",
+            "Stopped Mac discovery in background; disconnecting after $backgroundDisconnectGraceMillis ms.",
+        )
+    }
+
+    /**
+     * Closes every connection after the background grace. A frozen process runs this late, on
+     * return; handleAppBecameActive then calls it before showing anything. Not while sending.
+     */
+    private fun disconnectForBackground() {
+        backgroundDisconnectJob = null
+        if (repository.connectedServices.value.isEmpty() || _uiState.value.isBusy) return
+        // The selected receiver is repaired quietly on return, like a drop in the background.
+        if (connectedMac != null) repairOnResume = true
+        repository.closeConnection(null)
+        recordDiagnostic("app.backgroundDisconnected", "Closed connections after $backgroundDisconnectGraceMillis ms in background.")
     }
 
     /** Keeps discovering until the matching [endSearchHold]; restarts a search that timed out. */
     fun beginSearchHold() {
         searchHolds += 1
         cancelSearchTimeout()
+        // Opening the devices page tries again any paired computer that failed to connect.
+        backgroundAttemptedIDs = emptySet()
+        connectOtherPairedMacs()
         if (_uiState.value.searchTimedOut) {
             refreshDiscovery()
             cancelSearchTimeout()
@@ -288,15 +460,30 @@ class AndroidComposerViewModel(
     }
 
     fun handleAppBecameActive() {
+        backgroundDisconnectJob?.cancel()
+        backgroundDisconnectJob = null
+        val awayMillis = backgroundEnteredAtNanos?.let { (System.nanoTime() - it) / 1_000_000 }
+        backgroundEnteredAtNanos = null
+        if (awayMillis != null && awayMillis >= backgroundDisconnectGraceMillis) {
+            // The grace ran out while the process was frozen: close now, then reconnect below.
+            disconnectForBackground()
+        }
+        appInForeground = true
         val state = _uiState.value
         repository.startDiscovery()
-        scheduleSearchTimeout(resumeSearchTimeoutMillis)
-        if (state.isBusy || state.connectionStatus == AndroidConnectionStatus.Connected) {
+        scheduleSearchTimeout(searchTimeoutMillis)
+        if (state.isBusy || repairInProgress) {
+            return
+        }
+        if (state.connectionStatus == AndroidConnectionStatus.Connected) {
+            repairIfStale(connectedMac ?: state.selectedMac)
+            connectOtherPairedMacs()
             return
         }
         _uiState.update { it.copy(searchTimedOut = false, connectionFailureMessage = null).withDerivedValues(repository) }
 
-        val trustedSelectedMac = state.selectedMac?.takeIf(repository::isPaired)
+        connectOtherPairedMacs()
+        val trustedSelectedMac = state.selectedMac?.takeIf { repository.isPaired(it) && !isUserDisconnected(it) }
         if (trustedSelectedMac != null) {
             recordDiagnostic(
                 "app.foregroundTrustedReconnect",
@@ -312,7 +499,7 @@ class AndroidComposerViewModel(
         _uiState.update {
             it.copy(
                 connectionStatus = AndroidConnectionStatus.Searching,
-                headerStatusText = "正在查找设备",
+                headerStatusText = CarrierCopy.Sender.searchSearching,
                 connectionFailureMessage = null,
             ).withDerivedValues(repository)
         }
@@ -321,6 +508,7 @@ class AndroidComposerViewModel(
 
     fun selectMac(service: MacService) {
         if (_uiState.value.isBusy) return
+        userDisconnected = false
         connectedMac = repository.connectedServices.value.firstOrNull { it.id == service.id }
         autoSelectedServiceID = null
         _uiState.update {
@@ -335,11 +523,188 @@ class AndroidComposerViewModel(
 
     fun disconnectSelectedMac() {
         if (_uiState.value.isBusy) return
+        userDisconnected = true
         _uiState.value.selectedMac?.let(repository::closeConnection)
         connectedMac = null
         _uiState.update {
             it.copy(connectionStatus = AndroidConnectionStatus.Idle).withDerivedValues(repository)
         }
+    }
+
+    /** Starts pairing with a computer found nearby; the comparison code shows on the devices page. */
+    fun pair(service: MacService) {
+        if (_uiState.value.isBusy) return
+        setUserDisconnected(service, false)
+        selectMac(service)
+        connect()
+    }
+
+    /**
+     * Connects a paired computer the person disconnected earlier. It becomes the target only when
+     * nothing else is connected, like a computer that connects on its own.
+     */
+    fun reconnect(service: MacService) {
+        if (_uiState.value.isBusy) return
+        setUserDisconnected(service, false)
+        val live = _uiState.value.services.firstOrNull { it.matchesReceiver(service) } ?: service
+        if (connectedMac == null) {
+            pair(live)
+        } else {
+            backgroundAttemptedIDs = backgroundAttemptedIDs - live.id
+            connectOtherPairedMacs()
+        }
+    }
+
+    /** Closes the connection to a paired computer and keeps it closed until [reconnect]. Pairing stays. */
+    fun disconnect(service: MacService) {
+        if (_uiState.value.isBusy) return
+        setUserDisconnected(service, true)
+        val wasSelected = _uiState.value.selectedMac?.matchesReceiver(service) == true
+        dropConnections(service, wasSelected)
+        recordDiagnostic("connection.userDisconnect", "target=${service.name} macID=${service.macID ?: "unknown"}")
+    }
+
+    private fun isUserDisconnected(service: MacService): Boolean =
+        service.disconnectKey in repository.disconnectedMacIDs
+
+    private fun setUserDisconnected(service: MacService, disconnected: Boolean) {
+        val key = service.disconnectKey
+        val current = repository.disconnectedMacIDs
+        val next = if (disconnected) current + key else current - key
+        if (next == current) return
+        repository.disconnectedMacIDs = next
+        _uiState.update { it.copy(disconnectedMacIDs = next) }
+    }
+
+    /**
+     * Closes every connection to [service]. When it was the target, falls back to another computer
+     * that is still connected, so sending keeps working.
+     */
+    private fun dropConnections(service: MacService, wasSelected: Boolean) {
+        val live = repository.connectedServices.value
+        live.filter { it.matchesReceiver(service) }.forEach(repository::closeConnection)
+        val stillConnected = live.filterNot { it.matchesReceiver(service) }
+        lastConnectedIDs = stillConnected.map { it.id }.toSet()
+        if (wasSelected) {
+            connectedMac = stillConnected.firstOrNull()
+            autoSelectedServiceID = null
+        }
+        _uiState.update {
+            if (!wasSelected) {
+                it.copy(trustedMacs = repository.trustedMacs, connectedMacs = stillConnected)
+            } else {
+                val next = stillConnected.firstOrNull()
+                it.copy(
+                    trustedMacs = repository.trustedMacs,
+                    connectedMacs = stillConnected,
+                    selectedMac = next ?: it.selectedMac,
+                    connectionStatus = if (next != null) AndroidConnectionStatus.Connected else AndroidConnectionStatus.Idle,
+                    headerStatusText = next?.name ?: it.headerStatusText,
+                )
+            }.withDerivedValues(repository)
+        }
+    }
+
+    /**
+     * Connects every paired computer listed nearby that is not connected, as iOS keeps a session to
+     * each paired receiver. The target's own connect and repair flow is left alone.
+     */
+    private fun connectOtherPairedMacs(except: String? = null) {
+        if (!appInForeground) return
+        val state = _uiState.value
+        val connectedIDs = repository.connectedServices.value.map { it.id }.toSet()
+        val targets = state.services.filter { service ->
+            service.id != except &&
+                service.id !in connectedIDs &&
+                service.id !in backgroundDials &&
+                service.id !in backgroundAttemptedIDs &&
+                repository.isPaired(service) &&
+                !isUserDisconnected(service) &&
+                !(service.id == state.selectedMac?.id && (state.isBusy || repairInProgress))
+        }
+        targets.forEach { service ->
+            scope.launch { dialInBackground(service) }
+        }
+    }
+
+    /** One background connect to a paired computer; null when it threw. */
+    private suspend fun dialInBackground(service: MacService): AndroidConnectResult? {
+        backgroundDials += service.id
+        backgroundAttemptedIDs = backgroundAttemptedIDs + service.id
+        _uiState.update { it.copy(backgroundConnectingIDs = backgroundDials.toSet()) }
+        val result = try {
+            repository.connect(service)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            null
+        } finally {
+            backgroundDials -= service.id
+            _uiState.update { it.copy(backgroundConnectingIDs = backgroundDials.toSet()) }
+        }
+        recordDiagnostic("connection.background", "target=${service.name} result=${result?.javaClass?.simpleName ?: "error"}")
+        if (result is AndroidConnectResult.Rejected && result.pairingRemoved) {
+            _uiState.update { it.copy(trustedMacs = repository.trustedMacs).withDerivedValues(repository) }
+        }
+        // Disconnected while connecting: close what just opened.
+        if (isUserDisconnected(service)) {
+            repository.connectedServices.value.filter { it.matchesReceiver(service) }.forEach(repository::closeConnection)
+        }
+        return result
+    }
+
+    /**
+     * Dials a paired computer that dropped again and again on the shared backoff until it connects,
+     * the person disconnects it, it answers with a refusal, or [reconnectWindowMillis] runs out.
+     * The selected computer is skipped while its own repair or a send is running. A computer that
+     * is not listed is dialed as soon as discovery lists it again (servicesJob).
+     */
+    private fun redialAfterDrop(id: String) {
+        if (redialJobs[id]?.isActive == true) return
+        val deadline = System.nanoTime() + reconnectWindowMillis * 1_000_000
+        redialJobs[id] = scope.launch {
+            var round = 0
+            while (System.nanoTime() < deadline) {
+                delay(backoffMillis(round++))
+                if (!appInForeground || repository.connectedServices.value.any { it.id == id }) break
+                val state = _uiState.value
+                val service = state.services.firstOrNull { it.id == id }
+                if (service != null && (!repository.isPaired(service) || isUserDisconnected(service))) break
+                if (service == null || id in backgroundDials ||
+                    (id == state.selectedMac?.id && (state.isBusy || repairInProgress))
+                ) {
+                    continue
+                }
+                val result = dialInBackground(service)
+                if (result is AndroidConnectResult.Rejected || result is AndroidConnectResult.PairingUnfinished) break
+            }
+            redialJobs.remove(id)
+        }
+    }
+
+    /** The wait before redial number [round] (0-based); the last backoff value repeats. */
+    private fun backoffMillis(round: Int): Long =
+        reconnectBackoffMillis[round.coerceAtMost(reconnectBackoffMillis.lastIndex)]
+
+    /** Connects to the address typed under advanced connection, even while another computer is selected. */
+    fun connectManualAddress() {
+        val state = _uiState.value
+        if (state.isBusy) return
+        val service = manualService(state.manualHost, state.manualPort) ?: return
+        scope.launch { connectToService(service) }
+    }
+
+    /** Removes a paired computer: closes its connection and deletes its pairing record. */
+    fun forgetMac(service: MacService) {
+        if (_uiState.value.isBusy) return
+        val wasSelected = _uiState.value.selectedMac?.matchesReceiver(service) == true
+        repository.forgetTrustedMac(service)
+        _uiState.update { it.copy(disconnectedMacIDs = repository.disconnectedMacIDs) }
+        dropConnections(service, wasSelected)
+        if (wasSelected && connectedMac == null) {
+            _uiState.update { it.copy(selectedMac = null).withDerivedValues(repository) }
+        }
+        recordDiagnostic("pairing.forget", "target=${service.name} macID=${service.macID ?: "unknown"}")
     }
 
     fun updateManualHost(value: String) {
@@ -372,10 +737,21 @@ class AndroidComposerViewModel(
         }
     }
 
+    /**
+     * Saves the custom name; blank goes back to the system name. Paired computers learn the name
+     * when a connection is set up, so live connections are closed and reconnect quietly (the same
+     * repair as a dropped connection; pairing stays). Like iOS, not while a send is running.
+     */
     fun updateSenderDisplayName(value: String) {
-        repository.senderDisplayName = value
+        if (_uiState.value.isBusy) return
+        val before = repository.senderDisplayName.ifBlank { repository.deviceName }
+        repository.senderDisplayName = value.trim()
         _uiState.update { it.copy(senderDisplayName = repository.senderDisplayName).withDerivedValues(repository) }
-        recordDiagnostic("settings.senderName.updated", "Updated sender display name.")
+        val after = repository.senderDisplayName.ifBlank { repository.deviceName }
+        if (after == before) return
+        val live = repository.connectedServices.value
+        recordDiagnostic("settings.senderName.updated", "Updated sender display name; reconnecting ${live.size} computer(s).")
+        live.forEach(repository::closeConnection)
     }
 
     fun updateLaunchesIntoInputMode(value: Boolean) {
@@ -384,23 +760,10 @@ class AndroidComposerViewModel(
         recordDiagnostic("settings.launchesIntoInputMode.updated", "launchesIntoInputMode=$value")
     }
 
-    fun updateEnablesSendReturnGesture(value: Boolean) {
-        repository.enablesSendReturnGesture = value
-        _uiState.update {
-            it.copy(
-                enablesSendReturnGesture = value,
-                sendsReturnAfterPaste = if (value) it.sendsReturnAfterPaste else false,
-            ).withDerivedValues(repository)
-        }
-        recordDiagnostic("settings.sendReturnGesture.updated", "enablesSendReturnGesture=$value")
-    }
-
-    fun updateSendsReturnAfterPaste(value: Boolean) {
-        _uiState.update { current ->
-            current.copy(
-                sendsReturnAfterPaste = if (current.enablesSendReturnGesture) value else false,
-            ).withDerivedValues(repository)
-        }
+    fun updateLongPressSendsReturn(value: Boolean) {
+        repository.longPressSendsReturn = value
+        _uiState.update { it.copy(longPressSendsReturn = value).withDerivedValues(repository) }
+        recordDiagnostic("settings.longPressSendsReturn.updated", "longPressSendsReturn=$value")
     }
 
     fun updateText(value: String) {
@@ -460,12 +823,14 @@ class AndroidComposerViewModel(
     }
 
     private suspend fun connectToService(service: MacService) {
+        userDisconnected = false
         _uiState.update {
             it.copy(
                 isBusy = true,
                 connectionStatus = AndroidConnectionStatus.Connecting,
                 headerStatusText = connectingStatusText(service),
                 connectionFailureMessage = null,
+                connectionFailureKind = null,
                 selectedMac = service,
             ).withDerivedValues(repository)
         }
@@ -476,69 +841,267 @@ class AndroidComposerViewModel(
             "target=${service.name} host=${service.host} port=${service.port} macID=${service.macID ?: "unknown"} auth=${if (paired) "pairedKey" else "pairing"} discovered=${_uiState.value.services.size}",
         )
 
-        runCatching {
-            repository.connect(service = service)
-        }.onSuccess { result ->
-            if (result is AndroidConnectResult.Connected) {
-                val trustedMacs = repository.trustedMacs
-                val connectedService = repository.connectedServices.value.firstOrNull {
-                    it.host == service.host && it.port == service.port &&
-                        it.appBundleID == service.appBundleID && it.appVariant == service.appVariant
-                } ?: service
+        applyEstablishOutcome(establish(service), clearsBusy = true)
+    }
+
+    /** Shows the result of connecting: connected, or disconnected with a message. */
+    private fun applyEstablishOutcome(outcome: EstablishOutcome, clearsBusy: Boolean) {
+        when (outcome) {
+            is EstablishOutcome.Connected -> {
+                val connectedService = outcome.service
                 connectedMac = connectedService
                 autoSelectedServiceID = null
                 _uiState.update {
                     it.copy(
-                        isBusy = false,
+                        isBusy = if (clearsBusy) false else it.isBusy,
                         connectionStatus = AndroidConnectionStatus.Connected,
                         headerStatusText = connectedService.name,
-                        connectionFailureMessage = null,
+                        // A quiet repair leaves an earlier message (such as a failed send) in place.
+                        connectionFailureMessage = if (clearsBusy) null else it.connectionFailureMessage,
+                        connectionFailureKind = null,
                         selectedMac = connectedService,
-                        trustedMacs = trustedMacs,
+                        trustedMacs = repository.trustedMacs,
                     ).withDerivedValues(repository)
                 }
-                recordDiagnostic("connection.accepted", "Connected to ${connectedService.name}.")
-            } else {
-                val rejected = result as AndroidConnectResult.Rejected
-                val trustedMacs = repository.trustedMacs
-                val message = if (rejected.pairingRemoved) {
-                    "配对已失效，请重新配对。"
-                } else {
-                    rejected.message
-                }
-                repository.closeConnection(service)
+            }
+            is EstablishOutcome.Failed -> {
                 connectedMac = null
                 _uiState.update {
                     it.copy(
-                        isBusy = false,
+                        isBusy = if (clearsBusy) false else it.isBusy,
                         connectionStatus = AndroidConnectionStatus.Idle,
-                        headerStatusText = "连接失败",
-                        connectionFailureMessage = message,
-                        trustedMacs = trustedMacs,
+                        headerStatusText = connectionFailureTitle(outcome.kind),
+                        connectionFailureMessage = outcome.message,
+                        connectionFailureKind = outcome.kind,
+                        trustedMacs = repository.trustedMacs,
                     ).withDerivedValues(repository)
                 }
-                recordDiagnostic("connection.rejected", message)
             }
-        }.onFailure { error ->
-            repository.closeConnection(service)
-            connectedMac = null
-            val rawMessage = error.localizedMessage ?: "连接失败"
-            _uiState.update {
-                it.copy(
-                    isBusy = false,
-                    connectionStatus = AndroidConnectionStatus.Idle,
-                    headerStatusText = "连接失败",
-                    connectionFailureMessage = connectionFailureMessage(service, rawMessage),
-                ).withDerivedValues(repository)
-            }
-            recordDiagnostic("connection.failed", rawMessage)
         }
     }
 
-    fun send(): Job = scope.launch {
+    /**
+     * Reconnects [service] without the person noticing when it is quick. The header keeps showing
+     * the receiver as connected; after [silentReconnectGraceMillis] it shows "reconnecting", and
+     * only a failed reconnect shows it as disconnected. Joins a repair already running.
+     */
+    private fun repairSilently(service: MacService, reason: String): Job {
+        repairJob?.takeIf { it.isActive }?.let { return it }
+        repairInProgress = true
+        recordDiagnostic("connection.silentRepair", "target=${service.name} host=${service.host} port=${service.port} reason=$reason")
+        val job = scope.launch {
+            val shownAfterGrace = scope.launch {
+                delay(silentReconnectGraceMillis)
+                repairShown = true
+                showRepairProgress(service)
+                recordDiagnostic("connection.silentRepairShown", "Still reconnecting after $silentReconnectGraceMillis ms.")
+            }
+            val outcome = try {
+                establish(service)
+            } finally {
+                shownAfterGrace.cancel()
+                repairInProgress = false
+                repairShown = false
+            }
+            applyEstablishOutcome(outcome, clearsBusy = false)
+        }
+        repairJob = job
+        return job
+    }
+
+    /**
+     * Shows a repair that is taking a while: "reconnecting to X" only while X can be seen on the
+     * network; otherwise the phone is looking for it, which is all it can honestly claim.
+     */
+    private fun showRepairProgress(service: MacService) {
+        if (!repairInProgress || !repairShown) return
+        val visible = repository.services.value.any { it.id == service.id }
+        _uiState.update {
+            it.copy(
+                connectionStatus = AndroidConnectionStatus.Connecting,
+                headerStatusText = if (visible) CarrierCopy.Sender.connectReconnecting(service.name) else CarrierCopy.Sender.searchSearching,
+            ).withDerivedValues(repository)
+        }
+    }
+
+    /** On return to the foreground, repairs a connection that has been silent too long to trust. */
+    private fun repairIfStale(service: MacService?) {
+        if (service == null || !repository.isPaired(service)) return
+        val lastHeard = repository.lastHeardFrom(service)
+        val silentFor = lastHeard?.let { System.currentTimeMillis() - it }
+        if (!repairOnResume && silentFor != null && silentFor <= STALE_CONNECTION_MILLIS) return
+        repairOnResume = false
+        repairSilently(service, if (silentFor == null) "goneAfterResume" else "silentFor=${silentFor}ms")
+    }
+
+    /** Makes sure [target] has a live connection, repairing it quietly; throws with copy if it cannot. */
+    private suspend fun ensureConnected(target: MacService) {
+        repairSilently(target, "send").join()
+        if (repository.connectedServices.value.none { it.id == target.id }) {
+            throw CarrierUserFacingException(
+                _uiState.value.connectionFailureMessage ?: connectionFailureMessage(target),
+            )
+        }
+    }
+
+    /**
+     * Sends on the live connection without touching the shown status. Reconnects first only when
+     * there is no live connection, and sends again once when the connection turned out to be
+     * closed before anything was written (so the receiver cannot paste it twice).
+     */
+    private suspend fun sendOnLiveConnection(
+        target: MacService,
+        text: String,
+        senderDisplayName: String,
+        postPasteAction: CarrierPostPasteAction?,
+    ): CarrierDeliveryReceipt? {
+        repairJob?.takeIf { it.isActive }?.join()
+        if (repository.connectedServices.value.none { it.id == target.id }) {
+            ensureConnected(target)
+        }
+        val liveTarget = connectedMac ?: target
+        return try {
+            repository.sendText(liveTarget, text, senderDisplayName, postPasteAction)
+        } catch (closed: CarrierConnectionClosedException) {
+            recordDiagnostic("send.connectionClosed", "Connection closed before writing; reconnecting and sending again.")
+            ensureConnected(liveTarget)
+            repository.sendText(connectedMac ?: liveTarget, text, senderDisplayName, postPasteAction)
+        }
+    }
+
+    private sealed interface EstablishOutcome {
+        data class Connected(val service: MacService) : EstablishOutcome
+        /** [message] is written for the person; the raw cause is already in diagnostics. */
+        data class Failed(val message: String, val kind: AndroidConnectionFailureKind) : EstablishOutcome
+    }
+
+    /**
+     * Connects to [service] the way the iPhone does:
+     * 1. try the last known address, briefly when the receiver is paired;
+     * 2. if the network fails, restart discovery: Android resolves a service only when it is first
+     *    found, so after waking the receiver may listen on a new port that discovery does not
+     *    report until it restarts (iOS resolves at dial time and needs no restart);
+     * 3. dial again after each shared backoff pause, at the address discovery lists now. A fresh
+     *    resolution ends the pause early. Off the LAN, an unlisted receiver is not dialed at all;
+     * 4. give up and show an error once [reconnectWindowMillis] has passed since the first attempt.
+     * A receiver that answers and closes the session (rejected, not paired, …) is not retried.
+     */
+    private suspend fun establish(service: MacService): EstablishOutcome {
+        var target = service
+        var attempt = 1
+        /** Whether discovery listed the receiver after it restarted; null before the restart. */
+        var rediscovered: Boolean? = null
+        val deadline = System.nanoTime() + reconnectWindowMillis * 1_000_000
+        while (true) {
+            val connectTimeout = if (attempt == 1 && repository.isPaired(target)) {
+                CACHED_ADDRESS_CONNECT_TIMEOUT_MILLIS
+            } else {
+                AndroidV2CarrierClient.CONNECT_TIMEOUT_MS
+            }
+            val result = try {
+                repository.connect(service = target, connectTimeoutMillis = connectTimeout)
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (error: CarrierUserFacingException) {
+                recordDiagnostic("connection.failed", error.message.orEmpty())
+                return EstablishOutcome.Failed(
+                    error.message ?: CarrierCopy.Sender.connectUnreachable(target.name),
+                    AndroidConnectionFailureKind.Refused,
+                )
+            } catch (error: Exception) {
+                AndroidConnectResult.Unreachable(error.localizedMessage ?: error.javaClass.simpleName)
+            }
+            when (result) {
+                AndroidConnectResult.Connected -> {
+                    val connectedService = repository.connectedServices.value.firstOrNull {
+                        it.host == target.host && it.port == target.port &&
+                            it.appBundleID == target.appBundleID && it.appVariant == target.appVariant
+                    } ?: target
+                    recordDiagnostic("connection.accepted", "Connected to ${connectedService.name} on attempt $attempt.")
+                    return EstablishOutcome.Connected(connectedService)
+                }
+                is AndroidConnectResult.Rejected -> {
+                    repository.closeConnection(target)
+                    recordDiagnostic("connection.rejected", "reason=${result.reason} pairingRemoved=${result.pairingRemoved}")
+                    return EstablishOutcome.Failed(rejectionMessage(result, target), AndroidConnectionFailureKind.Refused)
+                }
+                is AndroidConnectResult.PairingUnfinished -> {
+                    repository.closeConnection(target)
+                    recordDiagnostic("pairing.unfinished", result.detail)
+                    return EstablishOutcome.Failed(CarrierCopy.Sender.pairingUnfinished, AndroidConnectionFailureKind.Refused)
+                }
+                is AndroidConnectResult.Unreachable -> {
+                    repository.closeConnection(target)
+                    recordDiagnostic(
+                        "connection.failed",
+                        "attempt=$attempt host=${target.host} port=${target.port} timeoutMs=$connectTimeout ${result.detail}",
+                    )
+                    if (target.isManualMac()) {
+                        return EstablishOutcome.Failed(connectionFailureMessage(target), AndroidConnectionFailureKind.Unreachable)
+                    }
+                    if (rediscovered == null) {
+                        repository.refreshDiscovery()
+                        rediscovered = false
+                        recordDiagnostic("connection.rediscover", "Re-resolving ${target.name} after a network failure.")
+                    }
+                    val failed = target
+                    val next = if (System.nanoTime() < deadline) nextRetryTarget(failed, attempt, deadline) else null
+                    if (repository.services.value.any { it.id == failed.id }) rediscovered = true
+                    if (next == null) {
+                        // Not found again, or no Wi-Fi/wired network at all: a LAN problem, not the
+                        // receiver's. (A phone sharing its hotspot has neither but is still a LAN,
+                        // so connecting is always tried; the network only shapes the message.)
+                        recordDiagnostic("connection.gaveUp", "${failed.name}: nothing connected within $reconnectWindowMillis ms.")
+                        val lostFromNetwork = rediscovered == false || !hasLocalNetwork()
+                        return if (lostFromNetwork) {
+                            EstablishOutcome.Failed(CarrierCopy.Sender.connectNotFound(failed.name), AndroidConnectionFailureKind.NotFound)
+                        } else {
+                            EstablishOutcome.Failed(connectionFailureMessage(failed), AndroidConnectionFailureKind.Unreachable)
+                        }
+                    }
+                    target = next
+                    showRepairProgress(target)
+                    attempt += 1
+                    _uiState.update { it.copy(selectedMac = target).withDerivedValues(repository) }
+                    recordDiagnostic("connection.retry", "attempt=$attempt host=${target.host} port=${target.port}")
+                }
+            }
+        }
+    }
+
+    /**
+     * Waits the backoff pause before redial number [attempt] (ended early by a fresh resolution of
+     * [failed]) and returns the address to dial: the one discovery lists now, else the last one.
+     * Returns null when the window ran out, or the phone is off the LAN and the receiver unlisted
+     * until then: dialing the old address would only wait out timeouts (possibly over mobile data).
+     */
+    private suspend fun nextRetryTarget(failed: MacService, attempt: Int, deadline: Long): MacService? {
+        fun remainingMillis() = (deadline - System.nanoTime()) / 1_000_000
+        val pause = backoffMillis(attempt - 1).coerceAtMost(remainingMillis()).coerceAtLeast(0)
+        withTimeoutOrNull(pause) {
+            repository.services.first { services -> services.any { it.id == failed.id && it != failed } }
+        }
+        repository.services.value.firstOrNull { it.id == failed.id }?.let { return it }
+        if (hasLocalNetwork()) return failed
+        val listed = withTimeoutOrNull(remainingMillis().coerceAtLeast(0)) {
+            repository.services.first { services -> services.any { it.id == failed.id } }
+                .first { it.id == failed.id }
+        }
+        if (listed == null) {
+            recordDiagnostic("connection.notFound", "${failed.name} not found and no Wi-Fi or wired LAN; giving up.")
+        }
+        return listed
+    }
+
+    private fun hasLocalNetwork(): Boolean =
+        repository.discoveryPrecondition.value == AndroidDiscoveryPrecondition.Available
+
+
+    /** Sends the editor text; with [pressesReturn] the Mac presses Return after pasting. */
+    fun send(pressesReturn: Boolean = false): Job = scope.launch {
         val state = _uiState.value
         if (!state.canSend) {
-            failSend("文本为空")
+            failSend(CarrierCopy.Sender.sendEmpty)
             return@launch
         }
 
@@ -553,27 +1116,28 @@ class AndroidComposerViewModel(
             text = textToSend,
             createdAt = now,
             updatedAt = now,
-            detail = "等待发送",
+            detail = CarrierCopy.Sender.deliveryQueued,
         )
 
         recordStore.upsert(record)
         syncRecords()
         _uiState.update { it.copy(isBusy = true, sendState = AndroidSendState.Sending).withDerivedValues(repository) }
 
+        val target = state.selectedMac ?: connectedMac
         runCatching {
-            refreshTrustedConnectionBeforeSend(state)
-            repository.sendText(
-                service = state.selectedMac ?: connectedMac ?: error("请选择发送目标"),
+            sendOnLiveConnection(
+                target = target ?: throw CarrierUserFacingException(CarrierCopy.Sender.sendTargetRequired),
                 text = textToSend,
                 senderDisplayName = state.senderDisplayName.ifBlank { state.deviceName },
-                postPasteAction = if (state.enablesSendReturnGesture && state.sendsReturnAfterPaste) {
+                postPasteAction = if (pressesReturn) {
                     CarrierPostPasteAction.PressReturn
                 } else {
                     null
                 },
             )
         }.onSuccess { receipt ->
-            val detail = receipt?.detail ?: "已发送"
+            receipt?.detail?.let { recordDiagnostic("send.receiptDetail", it) }
+            val detail = if (receipt == null) CarrierCopy.Sender.deliverySent else CarrierCopy.Sender.deliveryReceived
             updateRecord(
                 record.copy(
                     status = statusForReceipt(receipt),
@@ -592,9 +1156,12 @@ class AndroidComposerViewModel(
             textHistory.reset()
             recordDiagnostic("send.succeeded", detail)
         }.onFailure { error ->
-            val message = error.localizedMessage ?: "发送失败"
-            state.selectedMac?.let(repository::closeConnection)
-            connectedMac = null
+            val message = when (error) {
+                is CarrierUserFacingException -> error.message ?: CarrierCopy.Sender.sendFailed
+                is TimeoutCancellationException -> CarrierCopy.Sender.sendNoReceipt
+                else -> CarrierCopy.Sender.sendFailed
+            }
+            recordDiagnostic("send.error", "${error.javaClass.simpleName}: ${error.localizedMessage}")
             updateRecord(
                 record.copy(
                     status = AndroidRecordStatus.Failed,
@@ -602,78 +1169,27 @@ class AndroidComposerViewModel(
                     updatedAt = Instant.now().toString(),
                 ),
             )
+            // The connection status is not the send result: it stays as it is unless the
+            // connection itself is suspect, which is then repaired quietly like any drop.
             _uiState.update {
                 it.copy(
                     isBusy = false,
                     sendState = AndroidSendState.Failed(message),
-                    connectionStatus = AndroidConnectionStatus.Idle,
-                    headerStatusText = "发送失败",
                     connectionFailureMessage = message,
                 ).withDerivedValues(repository)
             }
             recordDiagnostic("send.failed", message)
-        }
-    }
-
-    private suspend fun refreshTrustedConnectionBeforeSend(state: AndroidComposerUiState) {
-        val service = state.selectedMac ?: connectedMac ?: manualService(state.manualHost, state.manualPort) ?: return
-        if (!repository.isPaired(service)) {
-            return
-        }
-
-        _uiState.update {
-            it.copy(
-                connectionStatus = AndroidConnectionStatus.Connecting,
-                headerStatusText = connectingStatusText(service),
-                connectionFailureMessage = null,
-                selectedMac = service,
-            ).withDerivedValues(repository)
-        }
-        recordDiagnostic(
-            "connection.presendAttempt",
-            "target=${service.name} host=${service.host} port=${service.port} macID=${service.macID ?: "unknown"} auth=pairedKey",
-        )
-
-        val result = repository.connect(service = service)
-        if (result is AndroidConnectResult.Rejected) {
-            val message = result.message
-            repository.closeConnection(service)
-            connectedMac = null
-            _uiState.update {
-                it.copy(
-                    connectionStatus = AndroidConnectionStatus.Idle,
-                    headerStatusText = "连接失败",
-                    connectionFailureMessage = message,
-                    trustedMacs = repository.trustedMacs,
-                ).withDerivedValues(repository)
+            val connectionSuspect = error !is CarrierUserFacingException
+            if (connectionSuspect && target != null) {
+                repository.closeConnection(target)
             }
-            recordDiagnostic("connection.rejected", message)
-            throw IllegalStateException(message)
         }
-
-        val trustedMacs = repository.trustedMacs
-        val connectedService = repository.connectedServices.value.firstOrNull {
-            it.host == service.host && it.port == service.port &&
-                it.appBundleID == service.appBundleID && it.appVariant == service.appVariant
-        } ?: service
-        connectedMac = connectedService
-        autoSelectedServiceID = null
-        _uiState.update {
-            it.copy(
-                connectionStatus = AndroidConnectionStatus.Connected,
-                headerStatusText = connectedService.name,
-                connectionFailureMessage = null,
-                selectedMac = connectedService,
-                trustedMacs = trustedMacs,
-            ).withDerivedValues(repository)
-        }
-        recordDiagnostic("connection.accepted", "Connected to ${connectedService.name}.")
     }
 
     fun saveDraft(): Job = scope.launch {
         val state = _uiState.value
         if (!CarrierPayloadPolicy.canSend(state.text)) {
-            failSend("文本为空")
+            failSend(CarrierCopy.Sender.sendEmpty)
             return@launch
         }
 
@@ -746,6 +1262,9 @@ class AndroidComposerViewModel(
 
     fun close() {
         cancelSearchTimeout()
+        backgroundDisconnectJob?.cancel()
+        redialJobs.values.forEach { it.cancel() }
+        redialJobs.clear()
         servicesJob.cancel()
         connectionsJob.cancel()
         discoveryErrorJob.cancel()
@@ -825,7 +1344,8 @@ class AndroidComposerViewModel(
         }
 
         val trustedServices = services.filter { service ->
-            service.id !in autoConnectAttemptedServiceIDs && repository.isPaired(service)
+            service.id !in autoConnectAttemptedServiceIDs && repository.isPaired(service) &&
+                !isUserDisconnected(service)
         }
         return trustedServices.singleOrNull()
     }
@@ -853,11 +1373,27 @@ class AndroidComposerViewModel(
     }
 
     /** What the person sees when a connection fails; the raw network error goes to diagnostics only. */
-    private fun connectionFailureMessage(service: MacService, rawMessage: String): String {
-        if (!service.isManualMac()) {
-            return "连接 ${service.name} 失败。确认它上面的 TypeCarrier 已打开、两台设备在同一网络，然后点刷新重试。"
+    private fun connectionFailureMessage(service: MacService): String =
+        if (service.isManualMac()) {
+            CarrierCopy.Sender.connectManualUnreachable
+        } else {
+            CarrierCopy.Sender.connectUnreachable(service.name)
         }
-        return "无法连接到手动输入的设备。请确认连接管理里的设备地址是当前这台设备的局域网地址。"
+
+    /** What the person sees when the receiver closes the session; the reason goes to diagnostics. */
+    private fun rejectionMessage(result: AndroidConnectResult.Rejected, service: MacService): String {
+        if (result.pairingRemoved) return CarrierCopy.Sender.pairingInvalid(service.name)
+        return when (result.reason) {
+            CoreCloseReason.PAIRING_REJECTED -> CarrierCopy.Sender.pairingRejected(service.name)
+            CoreCloseReason.PAIRING_NOT_OPEN -> CarrierCopy.Sender.pairingBusy(service.name)
+            CoreCloseReason.UNSUPPORTED_VERSION -> CarrierCopy.Sender.pairingVersionIncompatible
+            // Not yet paired: the receiver declined or the key exchange failed, so pairing did not finish.
+            CoreCloseReason.NOT_PAIRED, CoreCloseReason.HANDSHAKE_FAILED -> CarrierCopy.Sender.pairingUnfinished
+            CoreCloseReason.REPLACED,
+            CoreCloseReason.HEARTBEAT_TIMEOUT,
+            CoreCloseReason.PROTOCOL_VIOLATION,
+            CoreCloseReason.SHUTDOWN -> connectionFailureMessage(service)
+        }
     }
 
     private val AndroidDiscoveryPrecondition.diagnosticMessage: String

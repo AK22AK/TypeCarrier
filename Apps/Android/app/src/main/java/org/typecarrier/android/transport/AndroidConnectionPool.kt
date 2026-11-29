@@ -8,6 +8,8 @@ import org.typecarrier.android.protocol.CarrierPostPasteAction
 
 interface CarrierConnection : Closeable {
     val isOpen: Boolean get() = true
+    /** Wall-clock time anything (data or a heartbeat) last arrived on this connection. */
+    val lastReceivedAtMillis: Long get() = System.currentTimeMillis()
     suspend fun sendText(text: String, deviceName: String, postPasteAction: CarrierPostPasteAction? = null): CarrierDeliveryReceipt?
 }
 
@@ -40,7 +42,7 @@ class AndroidConnectionPool : Closeable {
     }
 
     suspend fun send(service: MacService, text: String, deviceName: String, action: CarrierPostPasteAction?): CarrierDeliveryReceipt? {
-        val entry = synchronized(this) { entry(service) } ?: error("所选设备已离线，请重新连接或选择发送目标")
+        val entry = synchronized(this) { entry(service) } ?: throw CarrierConnectionClosedException()
         return try {
             entry.connection.sendText(text, deviceName, action)
         } catch (error: Exception) {
@@ -71,6 +73,9 @@ class AndroidConnectionPool : Closeable {
         publish()
         previous.forEach { it.connection.close() }
     }
+
+    @Synchronized
+    fun lastReceivedAt(service: MacService): Long? = entry(service)?.connection?.lastReceivedAtMillis
 
     private fun entry(service: MacService): Entry? = entries[service.id]
         ?: entries.values.firstOrNull { service.macID == null && it.service.host == service.host && it.service.port == service.port }

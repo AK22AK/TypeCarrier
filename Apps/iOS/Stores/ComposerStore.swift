@@ -59,7 +59,12 @@ final class ComposerStore: ObservableObject {
             textHistory.recordChange(from: oldValue, to: text)
         }
     }
-    @Published private(set) var sendState: SendState = .idle
+    @Published private(set) var sendState: SendState = .idle {
+        didSet { sendFailureMessage = nil }
+    }
+    /// Why the last send did not go through, shown under the header like Android does. Only send
+    /// failures with user-facing copy; storage errors stay out of the composer.
+    @Published private(set) var sendFailureMessage: String?
     @Published private(set) var records: [CarrierRecord] = []
     @Published private(set) var editorResetGeneration = 0
     @Published private(set) var draftLimitErrorMessage: String?
@@ -71,6 +76,8 @@ final class ComposerStore: ObservableObject {
     let debugDiagnosticLogFileURL: URL?
     private let recordStore: ComposerRecordStore?
     private let systemDeviceName: String
+    /// The system gave only the model name, not the one the person set.
+    let systemDeviceNameIsGeneric: Bool
     private let senderDeviceID: String
     @Published private(set) var targetSelection: ReceiverTargetSelection
     private let userDefaults: UserDefaults
@@ -80,19 +87,27 @@ final class ComposerStore: ObservableObject {
     private var pendingSendPreservesActiveInputSession = false
     private var hasStarted = false
     private let backgroundDisconnectGraceSeconds: TimeInterval
-    private let resumeRecoverySearchTimeout: Duration = .seconds(25)
     private var backgroundStopTask: Task<Void, Never>?
+    /// Keeps the app running through the background grace so the disconnect at its end happens on
+    /// time and the receiver sees it at once. Without it iOS suspends the app within seconds.
+    private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
+    /// Receivers connected when the app went to the background; any of them gone on return is
+    /// reconnected silently, the same as a drop while the app is open.
+    private var receiversAtBackground: [CarrierPeer] = []
     private var foregroundRecovery: ForegroundConnectionRecovery
     private var textHistory = TextEditHistory()
     private var shouldRecordTextChange = true
     private var carrierServiceCancellables: Set<AnyCancellable> = []
     private var cancellables: Set<AnyCancellable> = []
+    /// A receiver that dropped on its own looks connected for a short grace (same as Android).
+    private let reconnectHold = SilentReconnectHold()
 
     init(
-        backgroundDisconnectGraceSeconds: TimeInterval = 12,
-        deliveryConfirmationTimeout: Duration = .seconds(5),
+        backgroundDisconnectGraceSeconds: TimeInterval = ForegroundConnectionRecovery.defaultBackgroundDisconnectGraceSeconds,
+        deliveryConfirmationTimeout: Duration = CarrierTiming.deliveryReceiptTimeout,
         userDefaults: UserDefaults = .standard,
-        systemDeviceName: String = UIDevice.current.name
+        systemDeviceName: String = UIDevice.current.name,
+        systemDeviceModel: String = UIDevice.current.model
     ) {
         let namePreference = DeviceNamePreference(defaults: userDefaults, key: ComposerPreferenceKeys.senderDisplayName)
         displayNamePreference = namePreference
@@ -101,6 +116,8 @@ final class ComposerStore: ObservableObject {
         deliveryConfirmationWait = DeliveryConfirmationWait(timeout: deliveryConfirmationTimeout)
         self.userDefaults = userDefaults
         self.systemDeviceName = systemDeviceName
+        // Without the user-assigned-device-name entitlement iOS reports only the model ("iPhone").
+        systemDeviceNameIsGeneric = systemDeviceName.trimmingCharacters(in: .whitespacesAndNewlines) == systemDeviceModel
         let deviceID = userDefaults.string(forKey: "senderStableDeviceID") ?? UUID().uuidString
         senderDeviceID = deviceID
         userDefaults.set(deviceID, forKey: "senderStableDeviceID")
@@ -130,6 +147,9 @@ final class ComposerStore: ObservableObject {
         }
 
         bindCarrierService()
+        #if DEBUG
+        applyDebugScenario()
+        #endif
 
         NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)
             .sink { [weak self] _ in
@@ -188,7 +208,12 @@ final class ComposerStore: ObservableObject {
     }
 
     var canRestartConnection: Bool {
-        guard sendState != .sending else {
+        #if DEBUG
+        if let debugScenario { return debugScenario.status != .connected }
+        #endif
+        // Same rule on Android: retry only while not connected and not sending. A receiver held
+        // through a silent reconnect still counts as connected.
+        guard sendState != .sending, reconnectHold.heldPeers.isEmpty else {
             return false
         }
 
@@ -196,7 +221,10 @@ final class ComposerStore: ObservableObject {
     }
 
     var connectionStatus: ConnectionStatus {
-        if !connectedReceivers.isEmpty { return .connected }
+        #if DEBUG
+        if let debugScenario { return debugScenario.status }
+        #endif
+        if !connectedReceivers.isEmpty || !reconnectHold.heldPeers.isEmpty { return .connected }
         if !connectingReceivers.isEmpty { return .connecting }
         return switch connectionState {
         case .connected:
@@ -225,8 +253,20 @@ final class ComposerStore: ObservableObject {
 
     var showsTargetPicker: Bool { connectedReceivers.count >= 2 }
 
+    /// The one receiver being reconnected after the grace, if that is all that is going on.
+    private var reconnectingReceiver: CarrierPeer? {
+        guard connectedReceivers.isEmpty, connectingReceivers.count == 1,
+              let peer = connectingReceivers.first, reconnectHold.reconnectingIDs.contains(peer.id) else { return nil }
+        return peer
+    }
+
     var headerStatusText: String {
+        #if DEBUG
+        if let debugScenario { return debugScenario.headerText }
+        #endif
         if let target = selectedTarget { return target.displayName }
+        if let held = reconnectHold.heldPeers.first, connectedReceivers.isEmpty { return held.displayName }
+        if let peer = reconnectingReceiver { return CarrierCopy.Sender.connectReconnecting(device: peer.displayName) }
         if connectingReceivers.count > 1 { return "连接 \(connectingReceivers.count) 台" }
         if let peer = connectingReceivers.first { return peer.displayName }
         if let name = connectionState.peerName { return name }
@@ -235,7 +275,12 @@ final class ComposerStore: ObservableObject {
     }
 
     var headerAccessibilityText: String {
+        #if DEBUG
+        if let debugScenario { return debugScenario.headerText }
+        #endif
         if let target = selectedTarget { return "已连接 \(target.displayName)" }
+        if let held = reconnectHold.heldPeers.first, connectedReceivers.isEmpty { return "已连接 \(held.displayName)" }
+        if let peer = reconnectingReceiver { return CarrierCopy.Sender.connectReconnecting(device: peer.displayName) }
         if connectingReceivers.count > 1 { return "正在连接 \(connectingReceivers.count) 台设备" }
         if let peer = connectingReceivers.first { return "正在连接 \(peer.displayName)" }
         if let name = connectionState.peerName { return "正在连接 \(name)" }
@@ -252,6 +297,9 @@ final class ComposerStore: ObservableObject {
     }
 
     var connectionFailureMessage: String? {
+        #if DEBUG
+        if let debugScenario { return debugScenario == .notFound ? CarrierCopy.Sender.searchTimedOutTitle : nil }
+        #endif
         if carrierService.searchTimedOut, !nearbyUnpairedMacs.isEmpty {
             return nil
         }
@@ -262,8 +310,11 @@ final class ComposerStore: ObservableObject {
     }
 
     var connectionRecoverySuggestion: String? {
+        #if DEBUG
+        if let debugScenario { return debugScenario == .notFound ? CarrierCopy.Sender.searchTimedOut : nil }
+        #endif
         if carrierService.searchTimedOut {
-            return "已停止搜索。确认对方的 TypeCarrier 已打开，然后点右侧重试。"
+            return CarrierCopy.Sender.searchTimedOut
         }
         return diagnostics.connectionRecoverySuggestion
     }
@@ -337,7 +388,7 @@ final class ComposerStore: ObservableObject {
 
     func restartConnection() {
         cancelBackgroundStop()
-        carrierService.stop()
+        stopCarrierService()
         hasStarted = false
         sendState = .idle
         start()
@@ -387,7 +438,7 @@ final class ComposerStore: ObservableObject {
 
     private func rebuildSenderService(rebuiltReason: String) {
         let shouldRestart = hasStarted
-        carrierService.stop()
+        stopCarrierService()
         carrierServiceCancellables.removeAll()
         carrierService = Self.makeCarrierService(
             displayName: senderDisplayName,
@@ -409,8 +460,19 @@ final class ComposerStore: ObservableObject {
         )
     }
 
+    /// Stops the service on purpose: the drop that follows is not a silent reconnect.
+    private func stopCarrierService() {
+        reconnectHold.reset()
+        carrierService.stop()
+    }
+
     private func bindCarrierService() {
         carrierServiceCancellables.removeAll()
+        reconnectHold.reset()
+
+        reconnectHold.objectWillChange
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &carrierServiceCancellables)
 
         carrierService.objectWillChange
             .sink { [weak self] _ in self?.objectWillChange.send() }
@@ -427,7 +489,10 @@ final class ComposerStore: ObservableObject {
             .sink { [weak self] peers in
                 // Consume each published snapshot directly so rapid disconnect/reconnect
                 // events cannot be collapsed into a later service state.
-                self?.targetSelection.reconcile(connected: peers)
+                guard let self else { return }
+                self.targetSelection.reconcile(connected: peers)
+                let intended = Set(self.carrierService.disconnectedReceiverIDs.map(CarrierV2Client.peerID(forDeviceID:)))
+                self.reconnectHold.update(connected: peers.filter { $0.role == .receiver }, intendedDisconnects: intended)
             }
             .store(in: &carrierServiceCancellables)
     }
@@ -469,29 +534,42 @@ final class ComposerStore: ObservableObject {
             return
         }
 
-        carrierService.stop()
+        stopCarrierService()
         hasStarted = false
         start()
     }
 
+    /// Same rule as Android: stop searching at once, keep established sessions for the background
+    /// grace, then disconnect them all.
     private func handleAppDidEnterBackground() {
         cancelBackgroundStop()
         foregroundRecovery.didEnterBackground(at: Date())
+        receiversAtBackground = connectedReceivers
 
         guard hasStarted, sendState != .sending else {
             return
         }
 
+        carrierService.suspendSearch()
         carrierService.recordDiagnosticMarker(
             "app.backgroundGraceStarted",
-            message: "Will disconnect after \(backgroundDisconnectGraceSeconds) seconds in background."
+            message: "Stopped searching; will disconnect after \(backgroundDisconnectGraceSeconds) seconds in background."
         )
 
+        backgroundTaskID = UIApplication.shared.beginBackgroundTask(withName: "TypeCarrier.backgroundGrace") { [weak self] in
+            // The system is out of background time before the grace ended: disconnect now.
+            MainActor.assumeIsolated {
+                self?.disconnectAfterBackgroundGrace()
+                self?.endBackgroundTask()
+            }
+        }
         let graceSeconds = backgroundDisconnectGraceSeconds
         backgroundStopTask = Task { @MainActor [weak self] in
             let nanoseconds = UInt64(max(0, graceSeconds) * 1_000_000_000)
             try? await Task.sleep(nanoseconds: nanoseconds)
+            guard !Task.isCancelled else { return }
             self?.disconnectAfterBackgroundGrace()
+            self?.endBackgroundTask()
         }
     }
 
@@ -500,12 +578,27 @@ final class ComposerStore: ObservableObject {
     /// usual recovery decision and finds the sender already started.
     private func handleAppWillEnterForeground() {
         cancelBackgroundStop()
-        guard !hasStarted, sendState != .sending else { return }
-        start()
-        carrierService.recordDiagnosticMarker(
-            "app.earlyForegroundStart",
-            message: "Started connecting on willEnterForeground."
-        )
+        guard sendState != .sending else { return }
+        if hasStarted {
+            carrierService.resumeSearch()
+        } else {
+            start()
+            carrierService.recordDiagnosticMarker(
+                "app.earlyForegroundStart",
+                message: "Started connecting on willEnterForeground."
+            )
+        }
+        holdReceiversLostInBackground()
+    }
+
+    /// Receivers lost while in the background keep looking connected through the silent-reconnect
+    /// grace, as on Android, instead of flashing "searching" on return.
+    private func holdReceiversLostInBackground() {
+        let connectedIDs = Set(connectedReceivers.map(\.id))
+        let intended = Set(carrierService.disconnectedReceiverIDs.map(CarrierV2Client.peerID(forDeviceID:)))
+        let lost = receiversAtBackground.filter { !connectedIDs.contains($0.id) && !intended.contains($0.id) }
+        receiversAtBackground = []
+        reconnectHold.hold(lost)
     }
 
     private func handleAppDidBecomeActive() {
@@ -526,6 +619,9 @@ final class ComposerStore: ObservableObject {
                 "app.resumeFastPath",
                 message: message
             )
+            // Same check as Android: a session silent past the heartbeat is repaired quietly now
+            // rather than failing the first send.
+            carrierService.reconnectSilentSessions()
             return
         case .resumeFreshConnect(let restartsExistingService, let message):
             carrierService.recordDiagnosticMarker(
@@ -565,18 +661,24 @@ final class ComposerStore: ObservableObject {
             restartsExistingService: restartsExistingService,
             keepsRetryBudget: keepsRetryBudget
         )
+        // A reconnect the person did not ask for: whoever looked connected stays so through the grace.
+        var stillShown = connectedReceivers
+        for peer in reconnectHold.heldPeers where !stillShown.contains(where: { $0.id == peer.id }) {
+            stillShown.append(peer)
+        }
         if restartsExistingService, hasStarted {
-            carrierService.stop()
+            stopCarrierService()
             hasStarted = false
         }
 
         sendState = .idle
         start()
-        carrierService.extendCurrentSearchTimeoutForResumeRecovery(to: resumeRecoverySearchTimeout)
+        reconnectHold.hold(stillShown)
     }
 
     private func handleAppWillTerminate() {
         cancelBackgroundStop()
+        endBackgroundTask()
         foregroundRecovery.didTerminate()
 
         guard hasStarted else {
@@ -587,7 +689,7 @@ final class ComposerStore: ObservableObject {
             "app.willTerminateDisconnect",
             message: "Disconnecting before app termination."
         )
-        carrierService.stop()
+        stopCarrierService()
         hasStarted = false
     }
 
@@ -596,7 +698,7 @@ final class ComposerStore: ObservableObject {
             return
         }
 
-        carrierService.stop()
+        stopCarrierService()
         hasStarted = false
         foregroundRecovery.didDisconnectAfterBackgroundGrace()
         carrierService.recordDiagnosticMarker(
@@ -608,6 +710,13 @@ final class ComposerStore: ObservableObject {
     private func cancelBackgroundStop() {
         backgroundStopTask?.cancel()
         backgroundStopTask = nil
+        endBackgroundTask()
+    }
+
+    private func endBackgroundTask() {
+        guard backgroundTaskID != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(backgroundTaskID)
+        backgroundTaskID = .invalid
     }
 
     func send(
@@ -615,19 +724,19 @@ final class ComposerStore: ObservableObject {
         postPasteAction: CarrierPostPasteAction? = nil
     ) {
         guard CarrierPayload.hasContent(text) else {
-            sendState = .failed("文本为空")
+            sendState = .failed(CarrierCopy.Sender.sendEmpty)
             return
         }
 
         guard CarrierPayload.isWithinLengthLimit(text) else {
-            sendState = .failed("超过 \(CarrierPayload.maximumCharacterCount) 字，请删减后再发送")
+            failSend(CarrierCopy.Sender.sendTooLong)
             return
         }
 
         guard sendState != .sending else { return }
         reconcileTargets()
         guard let target = selectedTarget else {
-            sendState = .failed("目标设备未连接")
+            failSend(CarrierCopy.Sender.sendNoConnection)
             return
         }
         let textToSend = text
@@ -640,7 +749,7 @@ final class ComposerStore: ObservableObject {
             text: textToSend,
             createdAt: now,
             updatedAt: now,
-            detail: "等待发送"
+            detail: CarrierCopy.Sender.deliveryQueued
         )
 
         guard let recordStore else {
@@ -671,18 +780,21 @@ final class ComposerStore: ObservableObject {
             updateRecord(
                 id: record.id,
                 status: .sent,
-                detail: "已发送到设备"
+                detail: CarrierCopy.Sender.deliverySent
             )
         } catch {
             deliveryConfirmationWait.cancel()
             pendingRecordID = nil
             pendingSendPreservesActiveInputSession = false
+            // Known send errors carry copy; anything else is raw and only goes to diagnostics.
+            let message = (error as? CarrierServiceError)?.errorDescription ?? CarrierCopy.Sender.sendFailed
+            carrierService.recordDiagnosticMarker("send.failed", message: String(describing: error))
             updateRecord(
                 id: record.id,
                 status: .failed,
-                detail: error.localizedDescription
+                detail: message
             )
-            sendState = .failed(error.localizedDescription)
+            failSend(message)
             reconcileTargets()
         }
     }
@@ -692,9 +804,14 @@ final class ComposerStore: ObservableObject {
         send()
     }
 
+    private func failSend(_ message: String) {
+        sendState = .failed(message)
+        sendFailureMessage = message
+    }
+
     func saveDraft(preservesActiveInputSession: Bool = false) {
         guard CarrierPayload.hasContent(text) else {
-            sendState = .failed("文本为空")
+            sendState = .failed(CarrierCopy.Sender.sendEmpty)
             return
         }
 
@@ -876,27 +993,30 @@ final class ComposerStore: ObservableObject {
            deliveryConfirmationWait.confirm(payloadID: ackID, sourceID: sourceID) {
             finishPendingSend(
                 status: .received,
-                detail: "设备已确认收到",
+                detail: CarrierCopy.Sender.deliveryReceived,
                 pasteStatus: .received
             )
         } else if envelope.kind == .receipt, let receipt = envelope.receipt,
                   deliveryConfirmationWait.confirm(payloadID: receipt.payloadID, sourceID: sourceID) {
+            if let detail = receipt.detail {
+                carrierService.recordDiagnosticMarker("send.receiptDetail", message: detail)
+            }
             finishPendingSend(
                 status: .received,
-                detail: receipt.detail ?? "设备已接收文本",
+                detail: CarrierCopy.Sender.deliveryReceived,
                 pasteStatus: receipt.pasteStatus
             )
         }
     }
 
     private func handleDeliveryConfirmationTimeout() {
-        let detail = "发送超时，请检查设备上的接收结果"
+        let detail = CarrierCopy.Sender.sendNoReceipt
         if let pendingRecordID {
             updateRecord(id: pendingRecordID, status: .failed, detail: detail)
         }
         pendingRecordID = nil
         pendingSendPreservesActiveInputSession = false
-        sendState = .failed(detail)
+        failSend(detail)
         reconcileTargets()
     }
 
@@ -949,6 +1069,9 @@ final class ComposerStore: ObservableObject {
 
     private func syncRecords() {
         records = recordStore?.records ?? []
+        #if DEBUG
+        if let debugScenario { records = debugScenario.sampleRecords + records }
+        #endif
     }
 
     private func replaceEditorText(
@@ -1031,3 +1154,56 @@ final class ComposerStore: ObservableObject {
         )
     }
 }
+
+#if DEBUG
+/// Debug builds only: a made-up connection state for screenshots, chosen with the launch argument
+/// `-TCDebugScenario <name>`. It only changes what the composer shows; nothing is stored or sent.
+enum ComposerDebugScenario: String {
+    case notFound, connecting, connected, reconnecting, sendFailed
+
+    static let sampleDevice = "MacBook Pro"
+
+    var status: ComposerStore.ConnectionStatus {
+        switch self {
+        case .notFound: .notFound
+        case .connecting, .reconnecting: .connecting
+        case .connected, .sendFailed: .connected
+        }
+    }
+
+    var headerText: String {
+        switch self {
+        case .notFound: CarrierCopy.Sender.searchTimedOutTitle
+        case .reconnecting: CarrierCopy.Sender.connectReconnecting(device: Self.sampleDevice)
+        case .connecting, .connected, .sendFailed: Self.sampleDevice
+        }
+    }
+
+    /// History rows in every status, kept in memory only.
+    var sampleRecords: [CarrierRecord] {
+        guard self == .sendFailed else { return [] }
+        let now = Date()
+        return [
+            CarrierRecord(kind: .outgoing, status: .failed, text: "示例：没有收到接收端确认的一条", createdAt: now, updatedAt: now),
+            CarrierRecord(kind: .outgoing, status: .queued, text: "示例：正在发出的一条", createdAt: now, updatedAt: now.addingTimeInterval(-60)),
+            CarrierRecord(kind: .outgoing, status: .sent, text: "示例：已发出、等待确认的一条", createdAt: now, updatedAt: now.addingTimeInterval(-120)),
+            CarrierRecord(kind: .outgoing, status: .received, text: "示例：已送达的一条，只显示时间", createdAt: now, updatedAt: now.addingTimeInterval(-180)),
+        ]
+    }
+}
+
+extension ComposerStore {
+    var debugScenario: ComposerDebugScenario? {
+        UserDefaults.standard.string(forKey: "TCDebugScenario").flatMap(ComposerDebugScenario.init(rawValue:))
+    }
+
+    fileprivate func applyDebugScenario() {
+        guard let debugScenario else { return }
+        syncRecords()
+        if debugScenario == .sendFailed {
+            sendState = .failed(CarrierCopy.Sender.sendNoReceipt)
+            sendFailureMessage = CarrierCopy.Sender.sendNoReceipt
+        }
+    }
+}
+#endif

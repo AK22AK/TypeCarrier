@@ -5,13 +5,13 @@ import UIKit
 enum ComposerPreferenceKeys {
     static let launchesIntoInputMode = "launchesIntoInputMode"
     static let senderDisplayName = "senderDisplayName"
-    static let enablesSendReturnGesture = "enablesSendReturnGesture"
+    static let longPressSendsReturn = "longPressSendsReturn"
 }
 
 struct ComposerView: View {
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage(ComposerPreferenceKeys.launchesIntoInputMode) private var launchesIntoInputMode = true
-    @AppStorage(ComposerPreferenceKeys.enablesSendReturnGesture) private var enablesSendReturnGesture = false
+    @AppStorage(ComposerPreferenceKeys.longPressSendsReturn) private var longPressSendsReturn = false
     @StateObject private var store = ComposerStore()
     @State private var isEditorFocused = false
     private enum Route: Hashable {
@@ -23,7 +23,6 @@ struct ComposerView: View {
     @State private var isHeaderCollapsed = false
     @State private var pendingEditorRefocus = false
     @State private var hasRequestedInitialEditorFocus = false
-    @State private var sendsReturnAfterPaste = false
 
     init() {
         let launchesIntoInputMode = UserDefaults.standard.object(
@@ -107,11 +106,6 @@ struct ComposerView: View {
             }
 
             restoreEditorFocusAfterRebuild()
-        }
-        .onChange(of: enablesSendReturnGesture) { _, isEnabled in
-            if !isEnabled {
-                sendsReturnAfterPaste = false
-            }
         }
     }
 
@@ -333,60 +327,26 @@ struct ComposerView: View {
         }
     }
 
+    /// One short explanation under the header (a warning `StatusNote`). The header already shows
+    /// the status with its mark and the retry button, so the note repeats none of them. A send
+    /// failure is newer than the connection state, so it wins when both are present.
     @ViewBuilder
     private var connectionFailureNotice: some View {
-        if let message = store.connectionFailureMessage {
-            HStack(alignment: .top, spacing: 10) {
-                Image(systemName: "exclamationmark.circle.fill")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(.red)
-                    .frame(width: 16, height: 16)
-                    .padding(.top, 2)
-
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(message.localizedDiagnosticMessageText)
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(2)
-                        .minimumScaleFactor(0.82)
-
-                    if let suggestion = store.connectionRecoverySuggestion {
-                        Text(suggestion.localizedDiagnosticMessageText)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-
-                Spacer(minLength: 0)
-
-                if store.canRestartConnection {
-                    Button {
-                        store.restartConnection()
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.footnote.weight(.semibold))
-                            .frame(width: 30, height: 30)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("重试连接")
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .glassEffect(.regular, in: .rect(cornerRadius: 18))
-            .accessibilityElement(children: .combine)
-            .accessibilityLabel(connectionFailureAccessibilityLabel(message: message))
+        if let text = store.sendFailureMessage ?? connectionFailureNoticeText {
+            StatusNote(text, level: .warning)
         }
     }
 
-    private func connectionFailureAccessibilityLabel(message: String) -> String {
-        if let suggestion = store.connectionRecoverySuggestion {
-            return "连接异常：\(message.localizedDiagnosticMessageText) \(suggestion.localizedDiagnosticMessageText)"
+    /// The failure message, unless it only repeats the header's status, followed by the suggestion.
+    private var connectionFailureNoticeText: String? {
+        guard let message = store.connectionFailureMessage?.localizedDiagnosticMessageText else { return nil }
+        let suggestion = store.connectionRecoverySuggestion?.localizedDiagnosticMessageText
+        let repeatsHeader = message == store.headerStatusText
+        switch (repeatsHeader, suggestion) {
+        case (true, let suggestion?): return suggestion
+        case (false, let suggestion?): return "\(message) \(suggestion)"
+        case (_, nil): return message
         }
-
-        return "连接异常：\(message.localizedDiagnosticMessageText)"
     }
 
     private var editor: some View {
@@ -500,7 +460,7 @@ struct ComposerView: View {
                     let isOverLimit = store.textLengthIndicator.isOverLimit
                     Text(lengthText)
                         .font(.caption.monospacedDigit())
-                        .foregroundStyle(isOverLimit ? Color.red : Color.secondary)
+                        .foregroundStyle(isOverLimit ? StatusLevel.error.color : Color.secondary)
                         .accessibilityLabel(
                             isOverLimit
                                 ? "已超过字数上限，\(lengthText)"
@@ -573,9 +533,8 @@ struct ComposerView: View {
 
     private var footer: some View {
         GlassEffectContainer(spacing: 12) {
+            // Draft sits on its own at the leading edge, apart from the send group (Return toggle + Send).
             HStack(spacing: 12) {
-                Spacer(minLength: 0)
-
                 Button {
                     performEditorActionPreservingFocus {
                         store.saveDraft(preservesActiveInputSession: true)
@@ -591,28 +550,24 @@ struct ComposerView: View {
                 .disabled(!store.canSaveDraft)
                 .accessibilityLabel("保存草稿")
 
-                SendSplitButton(
-                    title: sendsReturnAfterPaste && enablesSendReturnGesture ? "发送+回车" : store.sendButtonText,
-                    includesReturn: sendsReturnAfterPaste && enablesSendReturnGesture,
-                    showsBehaviorMenu: enablesSendReturnGesture,
+                Spacer(minLength: 0)
+
+                SendButton(
+                    title: store.sendButtonText,
                     isEnabled: store.canSend,
+                    longPressSendsReturn: longPressSendsReturn,
                     height: footerControlHeight,
-                    sendsReturnAfterPaste: $sendsReturnAfterPaste,
-                    onSend: {
+                    onSend: { pressesReturn in
                         performEditorActionPreservingFocus {
-                            if sendsReturnAfterPaste, enablesSendReturnGesture {
-                                store.send(
-                                    preservesActiveInputSession: true,
-                                    postPasteAction: .pressReturn
-                                )
-                            } else {
-                                store.send(preservesActiveInputSession: true)
-                            }
+                            store.send(
+                                preservesActiveInputSession: true,
+                                postPasteAction: pressesReturn ? .pressReturn : nil
+                            )
                         }
                     }
                 )
             }
-            .frame(maxWidth: .infinity, alignment: .trailing)
+            .frame(maxWidth: .infinity)
         }
     }
 
@@ -745,100 +700,195 @@ struct ComposerView: View {
 
 }
 
-private struct SendSplitButton: View {
+/// Sends on a tap. With "长按发送并回车" on, a long press sends and then presses Return on the
+/// Mac: past `SendButtonPressTiming.holdArmed` the hold fill runs and releasing cancels; at
+/// `returnReady` a bubble says that releasing sends with Return. Return is the weightier action
+/// (it can submit a chat or run a command), so it takes the deliberate gesture, and a long press
+/// that falls short sends nothing at all. With the setting off this is a plain button.
+private struct SendButton: View {
     let title: String
-    let includesReturn: Bool
-    let showsBehaviorMenu: Bool
     let isEnabled: Bool
+    let longPressSendsReturn: Bool
     let height: CGFloat
-    @Binding var sendsReturnAfterPaste: Bool
-    let onSend: () -> Void
+    let onSend: (_ pressesReturn: Bool) -> Void
 
-    var body: some View {
-        HStack(spacing: 0) {
-            Button(action: onSend) {
-                mainLabel
-            }
-            .buttonStyle(.plain)
-            .disabled(!isEnabled)
-            .accessibilityLabel(includesReturn ? "发送并回车" : title)
-
-            if showsBehaviorMenu {
-                Rectangle()
-                    .fill(Color.secondary.opacity(0.18))
-                    .frame(width: 1, height: height * 0.5)
-                    .accessibilityHidden(true)
-
-                behaviorMenu
-            }
-        }
-        .fixedSize(horizontal: true, vertical: false)
-        .glassEffect(.regular.interactive(), in: .capsule)
-        .overlay {
-            Capsule()
-                .stroke(includesReturn ? Color.accentColor.opacity(0.46) : Color.clear, lineWidth: 1)
-        }
+    private enum PressPhase {
+        case idle
+        /// Finger down, still short enough that releasing sends without Return.
+        case pressing
+        /// Past the safety threshold: the hold fill runs and releasing cancels.
+        case armed
+        /// The ring completed and the bubble shows: releasing sends with Return.
+        case returnReady
+        /// The finger left the button; releasing does nothing.
+        case abandoned
     }
 
-    private var mainLabel: some View {
+    @State private var phase: PressPhase = .idle
+    @State private var holdProgress: CGFloat = 0
+    @State private var pressTask: Task<Void, Never>?
+    @State private var armedFeedback = 0
+    @State private var readyFeedback = 0
+    @GestureState private var isTouching = false
+
+    private let width: CGFloat = 116
+    /// How far the finger may drift outside the button before the press is abandoned.
+    private let touchSlop: CGFloat = 24
+
+    var body: some View {
+        let returnReady = phase == .returnReady
         HStack(spacing: 8) {
-            Image(systemName: includesReturn ? "return" : "paperplane.fill")
-                .font(.system(size: includesReturn ? 16 : 15, weight: .semibold))
-                .frame(width: 18, height: 18)
+            Image(systemName: "paperplane.fill")
+                .font(.system(size: 15, weight: .semibold))
+                .frame(width: 24, height: 24)
             Text(title)
-                .font(.subheadline.weight(includesReturn ? .bold : .semibold))
+                .font(.subheadline.weight(.semibold))
                 .lineLimit(1)
                 .minimumScaleFactor(0.86)
         }
-        .foregroundStyle(foregroundStyle)
-        .padding(.leading, 18)
-        .padding(.trailing, showsBehaviorMenu ? 12 : 18)
-        .frame(minWidth: includesReturn ? 136 : 96, minHeight: height)
-    }
-
-    private var behaviorMenu: some View {
-        Menu {
-            Button {
-                sendsReturnAfterPaste = false
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            } label: {
-                if sendsReturnAfterPaste {
-                    Text("发送")
-                } else {
-                    Label("发送", systemImage: "checkmark")
+        .foregroundStyle(isEnabled ? Color.primary : Color.secondary.opacity(0.45))
+        .frame(width: width, height: height)
+        // Hold progress fills the capsule from the leading edge. It is part of the button's own
+        // content, so it moves with the interactive glass instead of drifting off its edge.
+        .background(alignment: .leading) {
+            Rectangle()
+                .fill(Color.accentColor.opacity(0.18))
+                .frame(width: width * holdProgress)
+        }
+        .clipShape(Capsule())
+        .contentShape(Capsule())
+        .glassEffect(.regular.interactive(), in: .capsule)
+        .overlay(alignment: .topTrailing) {
+            if returnReady {
+                GlassEffectContainer {
+                    ReleaseToSendWithReturnBubble()
+                }
+                    .fixedSize()
+                    // Right-aligned with the button, its bottom clear of the button's top.
+                    .offset(y: -(ReleaseToSendWithReturnBubble.height + 14))
+                    .transition(.scale(scale: 0.8, anchor: .bottomTrailing).combined(with: .opacity))
+                    .allowsHitTesting(false)
+            }
+        }
+        .animation(.snappy(duration: 0.2), value: phase)
+        .gesture(pressGesture)
+        .onChange(of: isTouching) { _, touching in
+            guard !touching else { return }
+            // The gesture ended or was cancelled; onEnded (if any) has already decided.
+            Task { @MainActor in
+                await Task.yield()
+                if !isTouching { reset() }
+            }
+        }
+        .sensoryFeedback(.impact(weight: .light), trigger: armedFeedback)
+        .sensoryFeedback(.impact(weight: .medium), trigger: readyFeedback)
+        .accessibilityElement()
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction {
+            if isEnabled { onSend(false) }
+        }
+        .accessibilityActions {
+            if longPressSendsReturn {
+                Button("发送并回车") {
+                    if isEnabled { onSend(true) }
                 }
             }
-
-            Button {
-                sendsReturnAfterPaste = true
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            } label: {
-                if sendsReturnAfterPaste {
-                    Label("发送+回车", systemImage: "checkmark")
-                } else {
-                    Text("发送+回车")
-                }
-            }
-        } label: {
-            Image(systemName: "chevron.down")
-                .font(.system(size: 11, weight: .bold))
-                .foregroundStyle(includesReturn ? Color.accentColor : Color.secondary.opacity(0.72))
-                .frame(width: 38, height: height)
-                .contentShape(Rectangle())
         }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .accessibilityLabel("发送方式")
-        .accessibilityValue(sendsReturnAfterPaste ? "发送加回车" : "发送")
-        .accessibilityHint("选择发送按钮的行为，不会立即发送")
     }
 
-    private var foregroundStyle: Color {
-        guard isEnabled else {
-            return Color.secondary.opacity(0.45)
-        }
+    private var pressGesture: some Gesture {
+        DragGesture(minimumDistance: 0, coordinateSpace: .local)
+            .updating($isTouching) { _, touching, _ in touching = true }
+            .onChanged { value in
+                switch phase {
+                case .idle:
+                    beginPress()
+                case .pressing, .armed, .returnReady:
+                    let bounds = CGRect(x: 0, y: 0, width: width, height: height)
+                        .insetBy(dx: -touchSlop, dy: -touchSlop)
+                    if !bounds.contains(value.location) { abandonPress() }
+                case .abandoned:
+                    break
+                }
+            }
+            .onEnded { value in
+                // Lifting outside the button cancels, even without a move reported first.
+                let bounds = CGRect(x: 0, y: 0, width: width, height: height)
+                    .insetBy(dx: -touchSlop, dy: -touchSlop)
+                let endedPhase = bounds.contains(value.location) ? phase : .abandoned
+                reset()
+                guard isEnabled else { return }
+                switch endedPhase {
+                case .pressing: onSend(false)
+                case .returnReady: onSend(true)
+                case .idle, .armed, .abandoned: break
+                }
+            }
+    }
 
-        return includesReturn ? .accentColor : .primary
+    private func beginPress() {
+        phase = .pressing
+        pressTask?.cancel()
+        // With the setting off, or nothing to send, this is a plain button.
+        guard longPressSendsReturn, isEnabled else { return }
+        pressTask = Task { @MainActor in
+            try? await Task.sleep(for: SendButtonPressTiming.holdArmed)
+            guard !Task.isCancelled, phase == .pressing else { return }
+            phase = .armed
+            armedFeedback += 1
+            let fillDuration = SendButtonPressTiming.returnReady - SendButtonPressTiming.holdArmed
+            holdProgress = 0
+            withAnimation(.linear(duration: fillDuration.seconds)) { holdProgress = 1 }
+
+            try? await Task.sleep(for: fillDuration)
+            guard !Task.isCancelled, phase == .armed else { return }
+            phase = .returnReady
+            readyFeedback += 1
+        }
+    }
+
+    private func abandonPress() {
+        pressTask?.cancel()
+        phase = .abandoned
+        holdProgress = 0
+    }
+
+    private func reset() {
+        pressTask?.cancel()
+        pressTask = nil
+        phase = .idle
+        holdProgress = 0
+    }
+}
+
+/// Shown above the send button once a long press is ready to send with Return.
+private struct ReleaseToSendWithReturnBubble: View {
+    static let height: CGFloat = 36
+
+    var body: some View {
+        // Liquid Glass like the footer buttons, in a container of its own: inside the footer's
+        // GlassEffectContainer it would merge into the send button and vanish. Accent only on
+        // the icon.
+        HStack(spacing: 6) {
+            Image(systemName: "return")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Color.accentColor)
+            Text("松开即发送并回车")
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(.primary)
+        }
+        .padding(.horizontal, 14)
+        .frame(height: Self.height)
+        .glassEffect(.regular, in: .capsule)
+        .shadow(color: .black.opacity(0.12), radius: 10, y: 4)
+        .accessibilityHidden(true)
+    }
+}
+
+private extension Duration {
+    var seconds: Double {
+        Double(components.seconds) + Double(components.attoseconds) / 1e18
     }
 }
 
@@ -883,7 +933,7 @@ private struct HeaderHistoryButtonLabel: View {
     }
 }
 
-private struct ConnectionStatusIndicator: View {
+struct ConnectionStatusIndicator: View {
     let status: ComposerStore.ConnectionStatus
     @State private var isBreathing = false
 
@@ -892,30 +942,26 @@ private struct ConnectionStatusIndicator: View {
             switch status {
             case .searching:
                 Circle()
-                    .stroke(Color.blue.opacity(isBreathing ? 0.18 : 0.45), lineWidth: 1.6)
+                    .stroke(StatusLevel.inProgress.color.opacity(isBreathing ? 0.18 : 0.45), lineWidth: 1.6)
                     .frame(width: isBreathing ? 16 : 9, height: isBreathing ? 16 : 9)
                 Circle()
-                    .fill(Color.blue.opacity(0.8))
+                    .fill(StatusLevel.inProgress.color.opacity(0.8))
                     .frame(width: 5, height: 5)
             case .connecting:
                 Circle()
-                    .fill(Color.orange.opacity(isBreathing ? 0.18 : 0.4))
+                    .fill(StatusLevel.inProgress.color.opacity(isBreathing ? 0.18 : 0.4))
                     .frame(width: isBreathing ? 16 : 10, height: isBreathing ? 16 : 10)
                 Circle()
-                    .fill(Color.orange)
+                    .fill(StatusLevel.inProgress.color)
                     .frame(width: 7, height: 7)
             case .connected:
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(.green)
+                StatusMark(.ok)
             case .idle:
                 Circle()
                     .fill(Color.secondary)
                     .frame(width: 7, height: 7)
             case .notFound:
-                Image(systemName: "exclamationmark.circle.fill")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(.orange)
+                StatusMark(.warning)
             }
         }
         .frame(width: 16, height: 16)
@@ -1037,68 +1083,30 @@ private struct PlatformDownloadRow: View {
 private struct ComposerSettingsView: View {
     @ObservedObject var store: ComposerStore
     @AppStorage(ComposerPreferenceKeys.launchesIntoInputMode) private var launchesIntoInputMode = true
-    @AppStorage(ComposerPreferenceKeys.enablesSendReturnGesture) private var enablesSendReturnGesture = false
-    @State private var nameEditor = DeviceNameEditState()
-    @State private var showsNameGuidance = false
+    @AppStorage(ComposerPreferenceKeys.longPressSendsReturn) private var longPressSendsReturn = false
 
     var body: some View {
         List {
             Section {
-                if nameEditor.isEditing {
-                    TextField("设备显示名称", text: $nameEditor.draft)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .accessibilityIdentifier("senderNameDraft")
-                    HStack {
-                        Button("取消") { nameEditor.cancel() }
-                        Button("保存") {
-                            guard store.sendState != .sending else { return }
-                            if let name = nameEditor.savedName() { store.setCustomSenderDisplayName(name) }
-                        }
-                        .disabled(store.sendState == .sending || !nameEditor.canSave)
-                        Button("使用系统名称") {
-                            guard store.sendState != .sending else { return }
-                            nameEditor.selectSystemName(store.systemSenderDisplayName)
-                        }
-                        .disabled(store.sendState == .sending || store.customSenderDisplayName.isEmpty || nameEditor.pendingSource == .system)
-                    }
-                    .buttonStyle(.borderless)
-                } else {
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack(alignment: .top) {
-                            Text(store.senderDisplayName)
-                                .font(.headline)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .layoutPriority(1)
-                                .accessibilityIdentifier("senderEffectiveName")
-                            Spacer(minLength: 8)
-                            Button("编辑") {
-                                nameEditor.begin(effectiveName: store.senderDisplayName, hasCustomName: !store.customSenderDisplayName.isEmpty)
-                            }
-                            .buttonStyle(.borderless)
-                            .fixedSize()
-                            .disabled(store.sendState == .sending)
-                        }
-                        Text(store.customSenderDisplayName.isEmpty ? "系统名称" : "自定义名称")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
+                NavigationLink {
+                    DeviceNameEditorView(
+                        effectiveName: store.senderDisplayName,
+                        customName: store.customSenderDisplayName,
+                        systemName: store.systemSenderDisplayName,
+                        onSave: store.setCustomSenderDisplayName
+                    )
+                } label: {
+                    Text(store.senderDisplayName)
+                        .lineLimit(2)
+                        .accessibilityIdentifier("senderEffectiveName")
                 }
+                .disabled(store.sendState == .sending)
             } header: {
-                HStack {
-                    Text("发送端名称")
-                    Button { showsNameGuidance = true } label: {
-                        Image(systemName: "info.circle")
-                    }
-                    .buttonStyle(.borderless)
-                    .accessibilityLabel("名称长度建议")
-                    .accessibilityIdentifier("senderNameHelp")
-                }
-            }
-            .alert("设备显示名称", isPresented: $showsNameGuidance) {
-                Button("好", role: .cancel) {}
-            } message: {
-                Text("建议中文 10 字、英文 18 字符；过长会省略显示。")
+                Text("本机名称")
+            } footer: {
+                Text(store.customSenderDisplayName.isEmpty && store.systemDeviceNameIsGeneric
+                     ? CarrierCopy.Shared.deviceNameGenericSystemName
+                     : CarrierCopy.Shared.deviceNameFooter)
             }
 
             Section {
@@ -1138,7 +1146,7 @@ private struct ComposerSettingsView: View {
                     }
                 }
                 if let message = store.historyRetentionErrorMessage {
-                    Text(message).foregroundStyle(.red)
+                    Text(message).foregroundStyle(StatusLevel.error.color)
                 }
             } header: {
                 Text("发送历史")
@@ -1147,12 +1155,11 @@ private struct ComposerSettingsView: View {
             }
 
             Section {
-                Toggle("发送方式选择", isOn: $enablesSendReturnGesture)
+                Toggle("长按发送并回车", isOn: $longPressSendsReturn)
             } footer: {
-                Text("打开后，发送按钮旁会显示发送方式菜单；选择只改变发送按钮行为，不会立即发送。")
+                Text("打开后，长按发送按钮到出现提示再松开，文本粘贴到 Mac 后会再按一次回车。")
             }
         }
-        .onDisappear { nameEditor.cancel() }
         .softTopScrollEdge()
         .navigationTitle("设置")
         .navigationBarTitleDisplayMode(.inline)
@@ -1348,31 +1355,8 @@ private struct DiagnosticEventRow: View {
 }
 
 private extension SelfCheckFinding {
-    var systemImageName: String {
-        switch severity {
-        case .ok:
-            "checkmark.circle.fill"
-        case .warning:
-            "exclamationmark.triangle.fill"
-        case .blocking:
-            "xmark.octagon.fill"
-        case .unknown:
-            "questionmark.circle.fill"
-        }
-    }
-
-    var tint: Color {
-        switch severity {
-        case .ok:
-            .green
-        case .warning:
-            .orange
-        case .blocking:
-            .red
-        case .unknown:
-            .secondary
-        }
-    }
+    var systemImageName: String { severity.symbolName }
+    var tint: Color { severity.statusLevel.color }
 }
 
 private struct CarrierHistoryView: View {
@@ -1679,20 +1663,23 @@ private struct CarrierRecordRow: View {
         }
     }
 
+    /// The time, and on the trailing side a status tag unless the record was delivered.
     private var historyMetadataRow: some View {
         HStack(spacing: 7) {
-            if !record.status.isCompactSuccess {
-                Text(record.status.localizedDisplayText)
-                    .foregroundStyle(record.status.tint)
+            // Same marks as the header: only a record that is not delivered gets one, and the
+            // detail page says what happened. The trailing side stays for the chevron.
+            if let level = record.status.senderMarkLevel {
+                StatusMark(level, size: 12)
+                    .accessibilityLabel(record.status.senderLabel)
             }
 
             Text(updatedTimestampText)
+                .font(.caption)
                 .monospacedDigit()
+                .foregroundStyle(.secondary)
 
             Spacer(minLength: 0)
         }
-        .font(.caption)
-        .foregroundStyle(.secondary)
     }
 
     private var updatedTimestampText: String {
@@ -1722,7 +1709,7 @@ private struct CarrierRecordDetailView: View {
 
             Section("状态") {
                 LabeledContent("类型", value: record.kind.localizedDisplayText)
-                LabeledContent("状态", value: record.status.localizedDisplayText)
+                LabeledContent("状态", value: record.status.senderLabel)
                 LabeledContent("更新时间", value: record.updatedAt.formatted(date: .abbreviated, time: .shortened))
                 if let detail = record.detail {
                     Text(detail.localizedDiagnosticMessageText)
@@ -1938,62 +1925,75 @@ private extension CarrierRecord.Kind {
     }
 }
 
-private extension CarrierRecord.Status {
-    var isCompactSuccess: Bool {
-        switch self {
-        case .received:
-            true
-        default:
-            false
-        }
-    }
-
-    var localizedDisplayText: String {
-        switch self {
-        case .draft:
-            "草稿"
-        case .queued:
-            "排队中"
-        case .sent:
-            "已发送"
-        case .received:
-            "已接收"
-        case .pastePosted, .pasteUnverified, .pasteFailed:
-            "已接收"
-        case .failed:
-            "失败"
-        }
-    }
-
-    var systemImage: String {
-        switch self {
-        case .draft:
-            "tray"
-        case .queued:
-            "clock"
-        case .sent:
-            "paperplane"
-        case .received, .pastePosted, .pasteUnverified, .pasteFailed:
-            "checkmark.circle"
-        case .failed:
-            "exclamationmark.triangle.fill"
-        }
-    }
-
-    var tint: Color {
-        switch self {
-        case .failed:
-            .red
-        case .received, .pastePosted, .pasteUnverified, .pasteFailed:
-            .green
-        case .queued:
-            .orange
-        default:
-            .secondary
-        }
-    }
-}
-
 #Preview {
     ComposerView()
+}
+
+/// Edits this device's name: the same fields and actions as the Mac and Android editors. The field
+/// starts with the name in use. "使用系统名称" (only while a custom name is set) only fills the field;
+/// like any edit, it takes effect on 保存, and leaving the page keeps the old name.
+private struct DeviceNameEditorView: View {
+    let effectiveName: String
+    let customName: String
+    let systemName: String
+    let onSave: (String) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var editor = DeviceNameEditState()
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        Form {
+            Section {
+                HStack {
+                    TextField(systemName, text: $editor.draft)
+                        .focused($isFocused)
+                        .submitLabel(.done)
+                        .onSubmit(save)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .accessibilityIdentifier("senderNameDraft")
+                    if !editor.draft.isEmpty {
+                        Button {
+                            editor.draft = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("清空")
+                    }
+                }
+            } footer: {
+                Text(CarrierCopy.Shared.deviceNameLengthHint)
+            }
+
+            if !customName.isEmpty {
+                Section {
+                    Button("使用系统名称") {
+                        editor.selectSystemName(systemName)
+                    }
+                    .disabled(editor.pendingSource == .system)
+                } footer: {
+                    Text("系统名称：\(systemName)")
+                }
+            }
+        }
+        .navigationTitle("本机名称")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("保存", action: save).disabled(!editor.canSave)
+            }
+        }
+        .onAppear {
+            editor.begin(effectiveName: effectiveName, hasCustomName: !customName.isEmpty)
+            isFocused = true
+        }
+    }
+
+    private func save() {
+        guard let name = editor.savedName() else { return }
+        onSave(name)
+        dismiss()
+    }
 }

@@ -24,6 +24,7 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:screenOrientation="portrait"
             android:theme="@style/Theme.TypeCarrier.Starting"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
