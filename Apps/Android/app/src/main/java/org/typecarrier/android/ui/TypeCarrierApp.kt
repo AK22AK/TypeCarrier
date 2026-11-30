@@ -2,6 +2,9 @@
 
 package org.typecarrier.android.ui
 
+import org.typecarrier.android.domain.CarrierPayloadPolicy
+import org.typecarrier.android.domain.CarrierTextLengthIndicator
+
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
@@ -37,13 +40,13 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -72,25 +75,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardReturn
-import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Redo
-import androidx.compose.material.icons.filled.LightMode
-import androidx.compose.material.icons.filled.Save
-import androidx.compose.material.icons.outlined.LightMode as OutlinedLightMode
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.Undo
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
@@ -100,6 +88,10 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.MenuDefaults
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalIconButton
@@ -362,10 +354,6 @@ fun TypeCarrierApp(viewModel: AndroidComposerViewModel) {
                 state = state,
                 diagnosticsText = viewModel.exportDiagnosticsText(),
                     onBack = { navController.popBackStack() },
-                onCopyDiagnostics = {
-                    clipboard.setText(AnnotatedString(viewModel.exportDiagnosticsText()))
-                    Toast.makeText(context, "日志文本已复制到剪贴板", Toast.LENGTH_SHORT).show()
-                },
                 onExportDiagnostics = {
                     shareDiagnosticsFile(context, viewModel.exportDiagnosticsFile(File(context.cacheDir, "diagnostics")))
                 },
@@ -670,7 +658,7 @@ private fun TargetRow(
         DropdownMenu(expanded = pickerOpen && showsPicker, onDismissRequest = { pickerOpen = false }) {
             state.connectedMacs.forEach { mac ->
                 CompactMenuItem(
-                    icon = if (mac.id == state.selectedMac?.id) Icons.Default.Check else Icons.Default.Computer,
+                    icon = if (mac.id == state.selectedMac?.id) Icons.Default.Check else AppIcons.Device,
                     text = mac.name,
                     onClick = {
                         pickerOpen = false
@@ -711,13 +699,13 @@ private fun HeaderActions(
                     }
                 },
             ) {
-                Icon(Icons.Default.History, contentDescription = "历史和草稿")
+                Icon(AppIcons.History, contentDescription = "历史和草稿")
             }
         }
 
         Box {
             HeaderActionButton(onClick = onOpenMenu) {
-                Icon(Icons.Default.MoreVert, contentDescription = "更多")
+                Icon(AppIcons.More, contentDescription = "更多")
             }
             DropdownMenu(
                 expanded = menuOpen,
@@ -726,23 +714,16 @@ private fun HeaderActions(
                 properties = PopupProperties(focusable = false),
             ) {
                 CompactMenuItem(
-                    icon = Icons.Default.Computer,
+                    icon = AppIcons.Device,
                     text = "设备",
                     onClick = {
                         onDismissMenu()
                         onOpenConnection()
                     },
                 )
+                // Same order as iOS.
                 CompactMenuItem(
-                    icon = Icons.Default.Info,
-                    text = "关于",
-                    onClick = {
-                        onDismissMenu()
-                        onOpenAbout()
-                    },
-                )
-                CompactMenuItem(
-                    icon = Icons.Default.Settings,
+                    icon = AppIcons.Settings,
                     text = "设置",
                     onClick = {
                         onDismissMenu()
@@ -750,7 +731,15 @@ private fun HeaderActions(
                     },
                 )
                 CompactMenuItem(
-                    icon = Icons.Default.BugReport,
+                    icon = AppIcons.About,
+                    text = "关于",
+                    onClick = {
+                        onDismissMenu()
+                        onOpenAbout()
+                    },
+                )
+                CompactMenuItem(
+                    icon = AppIcons.Debug,
                     text = "调试功能",
                     onClick = {
                         onDismissMenu()
@@ -1032,7 +1021,7 @@ private fun PairedDeviceRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Icon(Icons.Default.Computer, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(26.dp))
+            Icon(AppIcons.Device, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(26.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     name,
@@ -1096,7 +1085,7 @@ private fun NearbyDeviceRow(name: String, enabled: Boolean, onPair: () -> Unit) 
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Icon(Icons.Default.Computer, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(26.dp))
+        Icon(AppIcons.Device, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(26.dp))
         Text(name, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(
             "配对",
@@ -1349,20 +1338,42 @@ private fun EditorPanel(
                     .padding(top = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                EditorActionButton(onClick = onUndo, enabled = state.canUndo) {
-                    Icon(Icons.Default.Undo, contentDescription = "撤销文本编辑", modifier = Modifier.size(20.dp))
+                // Same as iOS: undo and redo only once there is something to undo or redo, then
+                // copy; clear sits alone at the end.
+                if (state.canUndo || state.canRedo) {
+                    EditorActionButton(onClick = onUndo, enabled = state.canUndo) {
+                        Icon(AppIcons.Undo, contentDescription = "撤销文本编辑", modifier = Modifier.size(20.dp))
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    EditorActionButton(onClick = onRedo, enabled = state.canRedo) {
+                        Icon(AppIcons.Redo, contentDescription = "重做文本编辑", modifier = Modifier.size(20.dp))
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
                 }
-                Spacer(modifier = Modifier.width(8.dp))
-                EditorActionButton(onClick = onRedo, enabled = state.canRedo) {
-                    Icon(Icons.Default.Redo, contentDescription = "重做文本编辑", modifier = Modifier.size(20.dp))
+                EditorActionButton(onClick = onCopy, enabled = state.text.isNotBlank()) {
+                    Icon(AppIcons.Copy, contentDescription = "复制文本", modifier = Modifier.size(20.dp))
                 }
                 Spacer(modifier = Modifier.weight(1f))
-                EditorActionButton(onClick = onCopy, enabled = state.text.isNotBlank()) {
-                    Icon(Icons.Default.ContentCopy, contentDescription = "复制文本", modifier = Modifier.size(20.dp))
+                // Same as iOS: the count shows only near the limit, red once over it.
+                val lengthIndicator = remember(state.text) { CarrierTextLengthIndicator.of(state.text) }
+                lengthIndicator?.let { indicator ->
+                    Text(
+                        indicator.displayText,
+                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                        color = if (indicator.isOverLimit) StatusLevel.Error.color else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .padding(end = 10.dp)
+                            .semantics {
+                                contentDescription = if (indicator.isOverLimit) {
+                                    "已超过字数上限，${indicator.displayText}"
+                                } else {
+                                    "字数 ${indicator.displayText}"
+                                }
+                            },
+                    )
                 }
-                Spacer(modifier = Modifier.width(8.dp))
                 EditorActionButton(onClick = onClear, enabled = state.text.isNotBlank()) {
-                    Icon(Icons.Default.Close, contentDescription = "清空文本", modifier = Modifier.size(20.dp))
+                    Icon(AppIcons.Delete, contentDescription = "清空文本", modifier = Modifier.size(20.dp))
                 }
             }
         }
@@ -1414,7 +1425,7 @@ private fun KeepScreenOnToggle(checked: Boolean, onCheckedChange: (Boolean) -> U
         ),
     ) {
         Icon(
-            if (checked) Icons.Filled.LightMode else Icons.Outlined.OutlinedLightMode,
+            if (checked) AppIcons.KeepScreenOn else AppIcons.KeepScreenOff,
             contentDescription = if (checked) "屏幕常亮：已开启" else "屏幕常亮：已关闭",
         )
     }
@@ -1444,7 +1455,7 @@ private fun Footer(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             FilledTonalIconButton(onClick = onSaveDraft, enabled = state.canSaveDraft) {
-                Icon(Icons.Default.Save, contentDescription = "保存草稿")
+                Icon(AppIcons.SaveDraft, contentDescription = "保存草稿")
             }
             Spacer(modifier = Modifier.weight(1f))
             if (state.showsKeepScreenOnToggle) {
@@ -1640,7 +1651,7 @@ private fun SendButton(
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(20.dp))
+                    Icon(AppIcons.Send, contentDescription = null, modifier = Modifier.size(20.dp))
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(title, style = MaterialTheme.typography.labelLarge)
                 }
@@ -1705,7 +1716,8 @@ private fun HistoryScreen(
 ) {
     var selectedTab by remember { mutableStateOf(if (state.drafts.isEmpty()) HistoryTab.History else HistoryTab.Drafts) }
     var confirmClear by remember { mutableStateOf(false) }
-    val records = if (selectedTab == HistoryTab.Drafts) state.drafts else state.outgoingHistory
+    var actionMenuOpen by remember { mutableStateOf(false) }
+    val records =if (selectedTab == HistoryTab.Drafts) state.drafts else state.outgoingHistory
     val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior()
 
     Scaffold(
@@ -1717,6 +1729,30 @@ private fun HistoryScreen(
                 title = if (selectedTab == HistoryTab.Drafts) "草稿" else "历史",
                 onBack = onBack,
                 scrollBehavior = scrollBehavior,
+                // Same as iOS: the count under the title, clearing in the more menu at the end.
+                subtitle = if (selectedTab == HistoryTab.Drafts) "${state.draftCount} 条草稿" else "${state.outgoingHistory.size} 条发送记录",
+                actions = {
+                    Box {
+                        IconButton(onClick = { actionMenuOpen = true }) {
+                            Icon(AppIcons.More, contentDescription = "历史操作")
+                        }
+                        DropdownMenu(expanded = actionMenuOpen, onDismissRequest = { actionMenuOpen = false }) {
+                            DropdownMenuItem(
+                                text = { Text(if (selectedTab == HistoryTab.Drafts) "清空草稿" else "清空历史") },
+                                leadingIcon = { Icon(AppIcons.Delete, contentDescription = null) },
+                                enabled = records.isNotEmpty(),
+                                colors = MenuDefaults.itemColors(
+                                    textColor = MaterialTheme.colorScheme.error,
+                                    leadingIconColor = MaterialTheme.colorScheme.error,
+                                ),
+                                onClick = {
+                                    actionMenuOpen = false
+                                    confirmClear = true
+                                },
+                            )
+                        }
+                    }
+                },
             )
         },
         containerColor = MaterialTheme.colorScheme.background,
@@ -1736,27 +1772,10 @@ private fun HistoryScreen(
                 }
             }
 
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        if (selectedTab == HistoryTab.Drafts) "${state.draftCount} 条草稿" else "${state.outgoingHistory.size} 条发送记录",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    TextButton(onClick = { confirmClear = true }, enabled = records.isNotEmpty()) {
-                        Text(if (selectedTab == HistoryTab.Drafts) "清空草稿" else "清空历史")
-                    }
-                }
-            }
-
             if (records.isEmpty()) {
                 item {
                     EmptyState(
-                        icon = if (selectedTab == HistoryTab.Drafts) Icons.Default.Save else Icons.Default.History,
+                        icon = if (selectedTab == HistoryTab.Drafts) AppIcons.Drafts else AppIcons.SentHistory,
                         title = if (selectedTab == HistoryTab.Drafts) "暂无草稿" else "暂无发送记录",
                     )
                 }
@@ -1790,12 +1809,40 @@ private fun HistoryScreen(
     }
 }
 
+/** Same as iOS: swipe toward the start to delete; the row itself only opens the detail. */
 @Composable
 private fun RecordRow(record: AndroidCarrierRecord, onOpen: () -> Unit, onDelete: () -> Unit) {
+    val dismissState = rememberSwipeToDismissBoxState()
+    SwipeToDismissBox(
+        state = dismissState,
+        enableDismissFromStartToEnd = false,
+        onDismiss = { value -> if (value == SwipeToDismissBoxValue.EndToStart) onDelete() },
+        modifier = Modifier.clip(RoundedCornerShape(18.dp)),
+        backgroundContent = {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(StatusLevel.Error.color)
+                    .padding(horizontal = 22.dp),
+                contentAlignment = Alignment.CenterEnd,
+            ) {
+                Text("删除", color = Color.White, style = MaterialTheme.typography.labelLarge)
+            }
+        },
+    ) {
+        RecordRowContent(record = record, onOpen = onOpen, onDelete = onDelete)
+    }
+}
+
+@Composable
+private fun RecordRowContent(record: AndroidCarrierRecord, onOpen: () -> Unit, onDelete: () -> Unit) {
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onOpen),
+            .clickable(onClick = onOpen)
+            .semantics {
+                customActions = listOf(CustomAccessibilityAction("删除") { onDelete(); true })
+            },
         shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surface,
         tonalElevation = 1.dp,
@@ -1818,9 +1865,12 @@ private fun RecordRow(record: AndroidCarrierRecord, onOpen: () -> Unit, onDelete
                 }
             },
             trailingContent = {
-                IconButton(onClick = onDelete) {
-                    Icon(Icons.Default.Delete, contentDescription = "删除")
-                }
+                Icon(
+                    Icons.Default.ChevronRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp),
+                )
             },
             colors = ListItemDefaults.colors(containerColor = Color.Transparent),
         )
@@ -1924,19 +1974,19 @@ private fun RecordDetailScreen(
 
         SectionCard {
             Button(onClick = { onLoadIntoEditor(editedText) }, modifier = Modifier.fillMaxWidth()) {
-                Icon(Icons.Default.Edit, contentDescription = null)
+                Icon(AppIcons.LoadIntoEditor, contentDescription = null)
                 Text("载入编辑器")
             }
-            Button(onClick = { onSendAgain(editedText) }, enabled = editedText.trim().isNotEmpty(), modifier = Modifier.fillMaxWidth()) {
-                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null)
+            Button(onClick = { onSendAgain(editedText) }, enabled = CarrierPayloadPolicy.canSend(editedText), modifier = Modifier.fillMaxWidth()) {
+                Icon(AppIcons.Send, contentDescription = null)
                 Text("再次发送")
             }
             OutlinedButton(onClick = { onCopy(editedText) }, modifier = Modifier.fillMaxWidth()) {
-                Icon(Icons.Default.ContentCopy, contentDescription = null)
+                Icon(AppIcons.Copy, contentDescription = null)
                 Text("复制")
             }
             OutlinedButton(onClick = onDelete, modifier = Modifier.fillMaxWidth()) {
-                Icon(Icons.Default.Delete, contentDescription = null)
+                Icon(AppIcons.Delete, contentDescription = null)
                 Text("删除")
             }
         }
@@ -2175,12 +2225,22 @@ private fun DebugScreen(
     state: AndroidComposerUiState,
     diagnosticsText: String,
     onBack: () -> Unit,
-    onCopyDiagnostics: () -> Unit,
     onExportDiagnostics: () -> Unit,
 ) {
     Scaffold(
         topBar = {
-            TypeCarrierTopAppBar(title = "调试日志", onBack = onBack)
+            // Same as iOS: export sits at the top end; the system share sheet also offers copying.
+            TypeCarrierTopAppBar(
+                title = "调试日志",
+                onBack = onBack,
+                actions = {
+                    if (diagnosticsText.isNotBlank()) {
+                        IconButton(onClick = onExportDiagnostics) {
+                            Icon(AppIcons.Export, contentDescription = "导出日志")
+                        }
+                    }
+                },
+            )
         },
         containerColor = MaterialTheme.colorScheme.background,
         modifier = Modifier.fillMaxSize(),
@@ -2223,26 +2283,12 @@ private fun DebugScreen(
             }
 
             item {
-                SectionCard {
-                    Text("日志", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    Button(onClick = onExportDiagnostics, enabled = diagnosticsText.isNotBlank(), modifier = Modifier.fillMaxWidth()) {
-                        Icon(Icons.Default.Share, contentDescription = null)
-                        Text("导出日志文件")
-                    }
-                    OutlinedButton(onClick = onCopyDiagnostics, enabled = diagnosticsText.isNotBlank(), modifier = Modifier.fillMaxWidth()) {
-                        Icon(Icons.Default.ContentCopy, contentDescription = null)
-                        Text("复制日志文本")
-                    }
-                }
-            }
-
-            item {
                 Text("最近调试事件", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             }
 
             if (state.diagnostics.isEmpty()) {
                 item {
-                    EmptyState(icon = Icons.Default.BugReport, title = "暂无调试事件")
+                    EmptyState(icon = AppIcons.Debug, title = "暂无调试事件")
                 }
             } else {
                 items(state.diagnostics, key = { it.id }) { event ->
@@ -2296,11 +2342,25 @@ private fun TypeCarrierTopAppBar(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
     scrollBehavior: TopAppBarScrollBehavior? = null,
+    subtitle: String? = null,
+    actions: @Composable RowScope.() -> Unit = {},
 ) {
     TopAppBar(
         title = {
-            Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Column {
+                Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                subtitle?.let {
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
         },
+        actions = actions,
         navigationIcon = {
             IconButton(onClick = onBack) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")

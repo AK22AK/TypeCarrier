@@ -1121,8 +1121,15 @@ class AndroidComposerViewModel(
     /** Sends the editor text; with [pressesReturn] the Mac presses Return after pasting. */
     fun send(pressesReturn: Boolean = false): Job = scope.launch {
         val state = _uiState.value
+        // Same order as iOS: empty, then too long, then the rest.
         if (!state.canSend) {
-            failSend(CarrierCopy.Sender.sendEmpty)
+            failSend(
+                if (CarrierPayloadPolicy.hasContent(state.text) && !CarrierPayloadPolicy.isWithinLengthLimit(state.text)) {
+                    CarrierCopy.Sender.sendTooLong
+                } else {
+                    CarrierCopy.Sender.sendEmpty
+                },
+            )
             return@launch
         }
 
@@ -1209,7 +1216,7 @@ class AndroidComposerViewModel(
 
     fun saveDraft(): Job = scope.launch {
         val state = _uiState.value
-        if (!CarrierPayloadPolicy.canSend(state.text)) {
+        if (!CarrierPayloadPolicy.hasContent(state.text)) {
             failSend(CarrierCopy.Sender.sendEmpty)
             return@launch
         }
@@ -1445,7 +1452,7 @@ class AndroidComposerViewModel(
         val connected = connectionStatus == AndroidConnectionStatus.Connected
         return copy(
             canSend = CarrierPayloadPolicy.canSend(text) && connected && sendState != AndroidSendState.Sending && !isBusy,
-            canSaveDraft = CarrierPayloadPolicy.canSend(text),
+            canSaveDraft = CarrierPayloadPolicy.hasContent(text),
             canUndo = textHistory.canUndo,
             canRedo = textHistory.canRedo,
             canConnect = canConnect,

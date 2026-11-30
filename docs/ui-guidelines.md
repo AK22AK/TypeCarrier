@@ -71,15 +71,47 @@
 ## 手机首页布局
 
 - **顶部**：标题、连接状态行（状态标记加目标设备名）、历史和更多菜单。
-- **输入卡片**：大输入框；底部左侧撤销、重做，右侧复制、清空。
+- **输入卡片**：大输入框；底部左侧撤销、重做（有可撤销或可重做的内容时才出现）和复制，右侧字数和清空。
 - **底部一行**：左侧保存草稿；右侧发送。可选功能按钮放在发送按钮左侧，只有在设置里打开后才显示，目前只有屏幕常亮开关。
+- **字数**：一次最多发送 9999 字（同时不超过 48000 字节）。到 9000 字才在清空按钮左侧显示「字数/9999」，超出后变红，发送按钮不可用。规则定义在 `CarrierPayload.swift` 和 Android `domain/CarrierPayloadPolicy.kt`，两端同值。
 - **长按发送**：轻点即发送。在设置里打开「长按发送并回车」后，按住超过 0.3 秒开始填充，这时松开会取消；按到 1 秒出现提示，松开即发送并回车。两种手机用同一组时长。
+
+## 历史页布局
+
+- 标题下一行显示条数（「N 条草稿」「N 条发送记录」）。
+- 清空草稿、清空历史放在右上角「更多」菜单里，用红色删除图标和文字，点击后确认。
+- 每条记录点击进入详情，右侧只有箭头；向左滑删除，不确认。
+
+## 图标
+
+同一语义在各端用同一个图标。以 iOS 的 SF Symbols 为准，Android 用最接近的 Material 图标，统一定义在 `ui/AppIcons.kt`，不在调用处另选。线条图标用空心（Outlined），只有 iOS 用实心符号的地方或开关开启时用实心。
+
+| 语义 | iOS | Android |
+|---|---|---|
+| 保存草稿 | `tray.and.arrow.down` | 自绘，照 SF Symbol 画（Material 没有同形图标） |
+| 草稿（空状态） | `tray` | 自绘，与保存草稿同一托盘 |
+| 历史和草稿入口 | `clock.arrow.circlepath` | `History` |
+| 发送 / 发送记录（空状态） | `paperplane.fill` / `paperplane` | `Send` 实心 / 空心 |
+| 撤销、重做 | `arrow.uturn.backward` / `forward` | `Undo` / `Redo` |
+| 复制 | `doc.on.doc` | `ContentCopy` |
+| 清空文本、删除、清空列表 | `trash` | `Delete` |
+| 载入编辑器 | `square.and.pencil` | `Edit` |
+| 设备 | `desktopcomputer` | `Computer` |
+| 设置 | `gearshape` | `Settings` |
+| 关于 | `info.circle` | `Info` |
+| 调试功能 | `wrench.and.screwdriver` | `Build` |
+| 更多 | `ellipsis` / `ellipsis.circle` | `MoreHoriz` |
+| 导出 | `square.and.arrow.up` | `IosShare` |
+| 屏幕常亮 | `sun.max.fill` / `sun.max` | `LightMode` 实心 / 空心 |
+
+- 「更多」菜单顺序：设备、设置、关于、调试功能。
+- 返回箭头、输入框内的清除按钮按平台惯例。
 
 ## 待对齐
 
 实现与本文不一致、尚未修正的地方记在这里，统一处理后删除对应条目。
 
-- Android 调试日志、导出、打开链接的提示仍用系统 Toast（`ui/TypeCarrierApp.kt`），应改为应用内短提示。
+- Android 导出、打开链接失败的提示仍用系统 Toast（`ui/TypeCarrierApp.kt`），应改为应用内短提示。
 - iOS 设置页的开关打开时是系统默认的绿色，不是强调色蓝色（`ComposerSettingsView` 里的 `Toggle`）。
 - iOS「不可用」按钮的图标透明度不统一：不同按钮分别为 0.42、0.45、0.48，应统一为一个值（`Apps/iOS/Views/ComposerView.swift`）。
 
