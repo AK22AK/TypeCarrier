@@ -17,7 +17,8 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Install XcodeGen
-        run: brew install xcodegen
+        # The version pinned in Configs/xcodegen.env; generated schemes differ between versions.
+        run: script/install_xcodegen.sh "$RUNNER_TEMP/xcodegen"
 
       - name: Run project sanity checks
         run: script/ci_sanity.sh
@@ -34,7 +35,8 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Install XcodeGen
-        run: brew install xcodegen
+        # The version pinned in Configs/xcodegen.env; generated schemes differ between versions.
+        run: script/install_xcodegen.sh "$RUNNER_TEMP/xcodegen"
 
       - name: Install Rust targets for the protocol core
         run: rustup target add $CARRIER_CORE_APPLE_TARGETS

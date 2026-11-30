@@ -38,6 +38,8 @@ Install XcodeGen and Rust (via [rustup](https://rustup.rs)):
 brew install xcodegen
 ```
 
+The project is generated with the XcodeGen version pinned in `Configs/xcodegen.env`, which `script/ci_sanity.sh` checks. If Homebrew has a different version, install the pinned one with `export PATH="$(script/install_xcodegen.sh):$PATH"`.
+
 Add the Rust targets the Apple apps need:
 
 ```sh

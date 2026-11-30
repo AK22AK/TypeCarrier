@@ -46,7 +46,8 @@ jobs:
           echo "NOTES_FILE=$notes_file" >> "$GITHUB_ENV"
 
       - name: Install XcodeGen
-        run: brew install xcodegen
+        # The version pinned in Configs/xcodegen.env; generated schemes differ between versions.
+        run: script/install_xcodegen.sh "$RUNNER_TEMP/xcodegen"
 
       - name: Install Rust targets and cargo-ndk for the protocol core
         run: |
