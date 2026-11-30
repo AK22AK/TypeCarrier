@@ -160,7 +160,8 @@ jobs:
         run: |
           mkdir -p dist
           cp Apps/Android/app/build/outputs/apk/release/app-release.apk "dist/TypeCarrier-Android-${RELEASE_TAG}.apk"
-          shasum -a 256 "dist/TypeCarrier-Android-${RELEASE_TAG}.apk" > "dist/TypeCarrier-Android-${RELEASE_TAG}.apk.sha256"
+          # Hash from inside dist so the file names only the APK and `shasum -c` works beside the download.
+          (cd dist && shasum -a 256 "TypeCarrier-Android-${RELEASE_TAG}.apk" > "TypeCarrier-Android-${RELEASE_TAG}.apk.sha256")
           echo "ANDROID_APK=dist/TypeCarrier-Android-${RELEASE_TAG}.apk" >> "$GITHUB_ENV"
           echo "ANDROID_APK_SHA256=dist/TypeCarrier-Android-${RELEASE_TAG}.apk.sha256" >> "$GITHUB_ENV"
 
