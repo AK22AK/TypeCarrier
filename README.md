@@ -104,6 +104,7 @@ GitHub Actions perform baseline checks. Apple tests and builds run only when the
 - [Technical Notes](docs/technical-notes.md) (Chinese): architecture and the v2 transport protocol
 - [Roadmap](docs/roadmap.md) (Chinese)
 - [Design Goals](docs/design-goals.md) (Chinese)
+- [UI Guidelines](docs/ui-guidelines.md) (Chinese)
 - [Distribution](docs/distribution.en.md): building, signing and releasing
 - [Release Notes](https://github.com/AK22AK/TypeCarrier/releases) (sources in [docs/releases](docs/releases))
 - [Open Source and Official Build Policy](docs/open-source-policy.md) (Chinese) · [Brand Policy](BRANDING.md)
