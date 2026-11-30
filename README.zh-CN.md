@@ -38,6 +38,8 @@ macOS 发布流程支持 Developer ID 签名及公证 DMG；本地 development �
 brew install xcodegen
 ```
 
+工程用 `Configs/xcodegen.env` 固定的 XcodeGen 版本生成，`script/ci_sanity.sh` 会检查。Homebrew 的版本与之不同时，用 `export PATH="$(script/install_xcodegen.sh):$PATH"` 安装固定版本。
+
 添加 Apple 端需要的 Rust 编译目标：
 
 ```sh
