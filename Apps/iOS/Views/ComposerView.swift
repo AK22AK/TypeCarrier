@@ -6,12 +6,16 @@ enum ComposerPreferenceKeys {
     static let launchesIntoInputMode = "launchesIntoInputMode"
     static let senderDisplayName = "senderDisplayName"
     static let longPressSendsReturn = "longPressSendsReturn"
+    static let showsKeepScreenOnToggle = "showsKeepScreenOnToggle"
+    static let keepsScreenOn = "keepsScreenOn"
 }
 
 struct ComposerView: View {
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage(ComposerPreferenceKeys.launchesIntoInputMode) private var launchesIntoInputMode = true
     @AppStorage(ComposerPreferenceKeys.longPressSendsReturn) private var longPressSendsReturn = false
+    @AppStorage(ComposerPreferenceKeys.showsKeepScreenOnToggle) private var showsKeepScreenOnToggle = false
+    @AppStorage(ComposerPreferenceKeys.keepsScreenOn) private var keepsScreenOn = false
     @StateObject private var store = ComposerStore()
     @State private var isEditorFocused = false
     private enum Route: Hashable {
@@ -23,6 +27,8 @@ struct ComposerView: View {
     @State private var isHeaderCollapsed = false
     @State private var pendingEditorRefocus = false
     @State private var hasRequestedInitialEditorFocus = false
+    @State private var shortNotice: String?
+    @State private var shortNoticeTask: Task<Void, Never>?
 
     init() {
         let launchesIntoInputMode = UserDefaults.standard.object(
@@ -106,6 +112,26 @@ struct ComposerView: View {
             }
 
             restoreEditorFocusAfterRebuild()
+        }
+        // The screen stays on only while the toggle is both shown on the home screen and on.
+        // iOS honours this only while the app is in the foreground, so no other handling is needed.
+        .onAppear { applyScreenStaysOn() }
+        .onChange(of: showsKeepScreenOnToggle) { _, _ in applyScreenStaysOn() }
+        .onChange(of: keepsScreenOn) { _, _ in applyScreenStaysOn() }
+    }
+
+    private func applyScreenStaysOn() {
+        UIApplication.shared.isIdleTimerDisabled = showsKeepScreenOnToggle && keepsScreenOn
+    }
+
+    /// Shows a one-line notice above the footer for a moment (the Android Toast's counterpart).
+    private func showShortNotice(_ text: String) {
+        shortNoticeTask?.cancel()
+        withAnimation(.snappy(duration: 0.2)) { shortNotice = text }
+        shortNoticeTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled else { return }
+            withAnimation(.snappy(duration: 0.2)) { shortNotice = nil }
         }
     }
 
@@ -552,6 +578,15 @@ struct ComposerView: View {
 
                 Spacer(minLength: 0)
 
+                if showsKeepScreenOnToggle {
+                    KeepScreenOnToggle(isOn: keepsScreenOn, size: footerControlHeight) {
+                        keepsScreenOn.toggle()
+                        showShortNotice(keepsScreenOn
+                                        ? CarrierCopy.Sender.screenKeepOnEnabled
+                                        : CarrierCopy.Sender.screenKeepOnDisabled)
+                    }
+                }
+
                 SendButton(
                     title: store.sendButtonText,
                     isEnabled: store.canSend,
@@ -568,6 +603,18 @@ struct ComposerView: View {
                 )
             }
             .frame(maxWidth: .infinity)
+        }
+        .overlay(alignment: .top) {
+            if let shortNotice {
+                // A container of its own, or it would merge into the footer's glass.
+                GlassEffectContainer {
+                    ShortNotice(text: shortNotice)
+                }
+                .fixedSize()
+                .offset(y: -(ShortNotice.height + 14))
+                .transition(.opacity.combined(with: .scale(scale: 0.9, anchor: .bottom)))
+                .allowsHitTesting(false)
+            }
         }
     }
 
@@ -862,6 +909,49 @@ private struct SendButton: View {
     }
 }
 
+/// Keep-screen-on toggle beside Send. Off looks like the other footer buttons; on takes the
+/// accent colour with a light accent fill, per docs/ui-guidelines.md.
+private struct KeepScreenOnToggle: View {
+    let isOn: Bool
+    let size: CGFloat
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: isOn ? "sun.max.fill" : "sun.max")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(isOn ? Color(uiColor: .systemBlue) : Color.primary)
+                .frame(width: size, height: size)
+                .glassEffect(
+                    isOn
+                        ? .regular.tint(Color(uiColor: .systemBlue).opacity(0.18)).interactive()
+                        : .regular.interactive(),
+                    in: .circle
+                )
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("屏幕常亮")
+        .accessibilityValue(isOn ? "已开启" : "已关闭")
+        .accessibilityAddTraits(isOn ? .isSelected : [])
+    }
+}
+
+/// A one-line notice that floats above the footer for a moment.
+private struct ShortNotice: View {
+    static let height: CGFloat = 36
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(.primary)
+            .padding(.horizontal, 16)
+            .frame(height: Self.height)
+            .glassEffect(.regular, in: .capsule)
+            .shadow(color: .black.opacity(0.12), radius: 10, y: 4)
+    }
+}
+
 /// Shown above the send button once a long press is ready to send with Return.
 private struct ReleaseToSendWithReturnBubble: View {
     static let height: CGFloat = 36
@@ -1084,6 +1174,7 @@ private struct ComposerSettingsView: View {
     @ObservedObject var store: ComposerStore
     @AppStorage(ComposerPreferenceKeys.launchesIntoInputMode) private var launchesIntoInputMode = true
     @AppStorage(ComposerPreferenceKeys.longPressSendsReturn) private var longPressSendsReturn = false
+    @AppStorage(ComposerPreferenceKeys.showsKeepScreenOnToggle) private var showsKeepScreenOnToggle = false
 
     var body: some View {
         List {
@@ -1158,6 +1249,12 @@ private struct ComposerSettingsView: View {
                 Toggle("长按发送并回车", isOn: $longPressSendsReturn)
             } footer: {
                 Text("打开后，长按发送按钮到出现提示再松开，文本粘贴到 Mac 后会再按一次回车。")
+            }
+
+            Section {
+                Toggle("显示屏幕常亮开关", isOn: $showsKeepScreenOnToggle)
+            } footer: {
+                Text("在发送按钮旁显示开关，开启后停留在应用内时屏幕不会熄灭。")
             }
         }
         .softTopScrollEdge()

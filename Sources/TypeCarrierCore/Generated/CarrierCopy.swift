@@ -102,6 +102,14 @@ public enum CarrierCopy {
         /// 记录列表和详情里的状态标签：发送失败，或等不到回执（可能已送达，也可能没有）。可以再次发送。
         /// Key: sender.record.failed
         public static let recordFailed = "未送达"
+
+        /// 点首页发送按钮旁的屏幕常亮开关、把它打开时的短提示。只在应用停留在屏幕上时有效。
+        /// Key: sender.screen.keepOnEnabled
+        public static let screenKeepOnEnabled = "屏幕将保持常亮"
+
+        /// 点首页发送按钮旁的屏幕常亮开关、把它关闭时的短提示。
+        /// Key: sender.screen.keepOnDisabled
+        public static let screenKeepOnDisabled = "屏幕恢复自动熄灭"
     }
 
     public enum Receiver {

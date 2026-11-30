@@ -71,6 +71,9 @@ data class AndroidComposerUiState(
     val senderDisplayName: String = "",
     val launchesIntoInputMode: Boolean = true,
     val longPressSendsReturn: Boolean = false,
+    val showsKeepScreenOnToggle: Boolean = false,
+    /** The toggle's own state; see [screenStaysOn] for whether the screen is actually kept on. */
+    val keepsScreenOn: Boolean = false,
     val deviceName: String = "Android",
     /** The system gave no user-assigned name, so [deviceName] is only the model. */
     val deviceNameIsGeneric: Boolean = false,
@@ -103,6 +106,10 @@ sealed interface AndroidSendState {
     data object Sent : AndroidSendState
     data class Failed(val message: String) : AndroidSendState
 }
+
+/** The screen is kept on only while its toggle is both shown on the home screen and switched on. */
+val AndroidComposerUiState.screenStaysOn: Boolean
+    get() = showsKeepScreenOnToggle && keepsScreenOn
 
 /** The header's retry button shows only while nothing is connected and no send is running (as on iOS). */
 val AndroidComposerUiState.canRetryFromHeader: Boolean
@@ -199,6 +206,8 @@ class AndroidComposerViewModel(
             senderDisplayName = repository.senderDisplayName,
             launchesIntoInputMode = repository.launchesIntoInputMode,
             longPressSendsReturn = repository.longPressSendsReturn,
+            showsKeepScreenOnToggle = repository.showsKeepScreenOnToggle,
+            keepsScreenOn = repository.keepsScreenOn,
             deviceName = repository.deviceName,
             deviceNameIsGeneric = repository.deviceNameIsGeneric,
             records = recordStore.records,
@@ -764,6 +773,18 @@ class AndroidComposerViewModel(
         repository.longPressSendsReturn = value
         _uiState.update { it.copy(longPressSendsReturn = value).withDerivedValues(repository) }
         recordDiagnostic("settings.longPressSendsReturn.updated", "longPressSendsReturn=$value")
+    }
+
+    fun updateShowsKeepScreenOnToggle(value: Boolean) {
+        repository.showsKeepScreenOnToggle = value
+        _uiState.update { it.copy(showsKeepScreenOnToggle = value).withDerivedValues(repository) }
+        recordDiagnostic("settings.showsKeepScreenOnToggle.updated", "showsKeepScreenOnToggle=$value")
+    }
+
+    fun updateKeepsScreenOn(value: Boolean) {
+        repository.keepsScreenOn = value
+        _uiState.update { it.copy(keepsScreenOn = value).withDerivedValues(repository) }
+        recordDiagnostic("settings.keepsScreenOn.updated", "keepsScreenOn=$value")
     }
 
     fun updateText(value: String) {

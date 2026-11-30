@@ -109,6 +109,44 @@ class AndroidComposerViewModelTest {
     }
 
     @Test
+    fun keepScreenOnToggleIsHiddenAndOffByDefault() {
+        val state = makeViewModel().uiState.value
+
+        assertFalse(state.showsKeepScreenOnToggle)
+        assertFalse(state.keepsScreenOn)
+        assertFalse(state.screenStaysOn)
+    }
+
+    @Test
+    fun screenStaysOnOnlyWhileTheToggleIsShownAndOn() {
+        val repository = FakeAndroidCarrierRepository()
+        val viewModel = makeViewModel(repository = repository)
+
+        viewModel.updateKeepsScreenOn(true)
+        assertFalse(viewModel.uiState.value.screenStaysOn)
+
+        viewModel.updateShowsKeepScreenOnToggle(true)
+        assertTrue(viewModel.uiState.value.screenStaysOn)
+        assertTrue(repository.showsKeepScreenOnToggle)
+        assertTrue(repository.keepsScreenOn)
+
+        // Hiding the toggle lets the screen turn off again but remembers its state.
+        viewModel.updateShowsKeepScreenOnToggle(false)
+        assertFalse(viewModel.uiState.value.screenStaysOn)
+        assertTrue(viewModel.uiState.value.keepsScreenOn)
+    }
+
+    @Test
+    fun keepScreenOnStateIsRestoredOnLaunch() {
+        val repository = FakeAndroidCarrierRepository().apply {
+            showsKeepScreenOnToggle = true
+            keepsScreenOn = true
+        }
+
+        assertTrue(makeViewModel(repository = repository).uiState.value.screenStaysOn)
+    }
+
+    @Test
     fun sendingWhileConnectedUsesTheLiveConnectionAndKeepsTheStatus() = runBlocking {
         val repository = FakeAndroidCarrierRepository().apply { hasTrustToken = true }
         val viewModel = makeViewModel(repository = repository)
@@ -1198,6 +1236,8 @@ private class FakeAndroidCarrierRepository(
     override var senderDisplayName: String = ""
     override var launchesIntoInputMode: Boolean = true
     override var longPressSendsReturn: Boolean = false
+    override var showsKeepScreenOnToggle: Boolean = false
+    override var keepsScreenOn: Boolean = false
     override var disconnectedMacIDs: Set<String> = emptySet()
     var hasTrustToken = false
     var trustedServices: List<MacService>? = null

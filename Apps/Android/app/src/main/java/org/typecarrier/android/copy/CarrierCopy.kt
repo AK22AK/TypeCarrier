@@ -154,6 +154,18 @@ object CarrierCopy {
          * Key: sender.record.failed
          */
         const val recordFailed: String = "未送达"
+
+        /**
+         * 点首页发送按钮旁的屏幕常亮开关、把它打开时的短提示。只在应用停留在屏幕上时有效。
+         * Key: sender.screen.keepOnEnabled
+         */
+        const val screenKeepOnEnabled: String = "屏幕将保持常亮"
+
+        /**
+         * 点首页发送按钮旁的屏幕常亮开关、把它关闭时的短提示。
+         * Key: sender.screen.keepOnDisabled
+         */
+        const val screenKeepOnDisabled: String = "屏幕恢复自动熄灭"
     }
 
     object Receiver {

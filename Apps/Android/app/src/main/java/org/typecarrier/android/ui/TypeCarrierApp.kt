@@ -85,7 +85,9 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Redo
+import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.outlined.LightMode as OutlinedLightMode
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Undo
@@ -111,6 +113,8 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.FilledTonalIconToggleButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
@@ -190,6 +194,7 @@ import org.typecarrier.android.viewmodel.canRetryFromHeader
 import org.typecarrier.android.viewmodel.AndroidSelfCheckFinding
 import org.typecarrier.android.viewmodel.AndroidSelfCheckSeverity
 import org.typecarrier.android.viewmodel.AndroidSendState
+import org.typecarrier.android.viewmodel.screenStaysOn
 import org.typecarrier.android.viewmodel.AndroidComposerViewModel
 
 private object AppRoutes {
@@ -236,6 +241,8 @@ fun TypeCarrierApp(viewModel: AndroidComposerViewModel) {
             lifecycleOwner.lifecycle.removeObserver(observer)
         }
     }
+
+    KeepScreenOn(enabled = state.screenStaysOn)
 
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         NavHost(
@@ -300,6 +307,7 @@ fun TypeCarrierApp(viewModel: AndroidComposerViewModel) {
                 onClear = { viewModel.clearText() },
                 onSaveDraft = { viewModel.saveDraft() },
                 onSend = { pressesReturn -> viewModel.send(pressesReturn) },
+                onKeepsScreenOnChange = viewModel::updateKeepsScreenOn,
                 )
             }
 
@@ -323,6 +331,7 @@ fun TypeCarrierApp(viewModel: AndroidComposerViewModel) {
                 onSenderDisplayNameChange = viewModel::updateSenderDisplayName,
                 onLaunchesIntoInputModeChange = viewModel::updateLaunchesIntoInputMode,
                 onLongPressSendsReturnChange = viewModel::updateLongPressSendsReturn,
+                onShowsKeepScreenOnToggleChange = viewModel::updateShowsKeepScreenOnToggle,
                 )
             }
 
@@ -418,6 +427,7 @@ private fun HomeScreen(
     onClear: () -> Unit,
     onSaveDraft: () -> Unit,
     onSend: (pressesReturn: Boolean) -> Unit,
+    onKeepsScreenOnChange: (Boolean) -> Unit,
 ) {
     val density = LocalDensity.current
     val focusManager = LocalFocusManager.current
@@ -492,6 +502,7 @@ private fun HomeScreen(
             state = state,
             onSaveDraft = onSaveDraft,
             onSend = onSend,
+            onKeepsScreenOnChange = onKeepsScreenOnChange,
         )
     }
 }
@@ -1372,26 +1383,126 @@ private fun EditorActionButton(
     )
 }
 
+/**
+ * Keeps the screen from turning off while this window is visible, on every page. The system drops
+ * the flag by itself when the app leaves the screen, so no permission or wake lock is involved.
+ */
+@Composable
+private fun KeepScreenOn(enabled: Boolean) {
+    val view = LocalView.current
+    DisposableEffect(view, enabled) {
+        view.keepScreenOn = enabled
+        onDispose { view.keepScreenOn = false }
+    }
+}
+
+/**
+ * Off looks like any other button (grey, dark outlined icon); on takes the theme blue, as the
+ * settings switches do (docs/ui-guidelines.md). The footer shows a short notice for each tap.
+ */
+@Composable
+private fun KeepScreenOnToggle(checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    FilledTonalIconToggleButton(
+        checked = checked,
+        onCheckedChange = onCheckedChange,
+        colors = IconButtonDefaults.filledTonalIconToggleButtonColors(
+            containerColor = colors.secondaryContainer,
+            contentColor = colors.onSecondaryContainer,
+            checkedContainerColor = colors.primaryContainer,
+            checkedContentColor = colors.primary,
+        ),
+    ) {
+        Icon(
+            if (checked) Icons.Filled.LightMode else Icons.Outlined.OutlinedLightMode,
+            contentDescription = if (checked) "屏幕常亮：已开启" else "屏幕常亮：已关闭",
+        )
+    }
+}
+
 @Composable
 private fun Footer(
     state: AndroidComposerUiState,
     onSaveDraft: () -> Unit,
     onSend: (pressesReturn: Boolean) -> Unit,
+    onKeepsScreenOnChange: (Boolean) -> Unit,
 ) {
-    // Draft sits on its own at the start, apart from Send.
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        FilledTonalIconButton(onClick = onSaveDraft, enabled = state.canSaveDraft) {
-            Icon(Icons.Default.Save, contentDescription = "保存草稿")
+    // A short notice floats above the footer for a moment, moving with it when the keyboard
+    // opens, like the iOS one. The system Toast can't be placed, so it would cover the keyboard.
+    var shortNotice by remember { mutableStateOf<ShortNoticeRequest?>(null) }
+    LaunchedEffect(shortNotice) {
+        if (shortNotice != null) {
+            delay(SHORT_NOTICE_MILLIS)
+            shortNotice = null
         }
-        Spacer(modifier = Modifier.weight(1f))
-        SendButton(
-            title = sendButtonText(state.sendState, state.text),
-            enabled = state.canSend,
-            longPressSendsReturn = state.longPressSendsReturn,
-            onSend = onSend,
+    }
+
+    Box(modifier = Modifier.fillMaxWidth()) {
+        // Draft sits on its own at the start, apart from Send; the screen toggle sits beside Send.
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            FilledTonalIconButton(onClick = onSaveDraft, enabled = state.canSaveDraft) {
+                Icon(Icons.Default.Save, contentDescription = "保存草稿")
+            }
+            Spacer(modifier = Modifier.weight(1f))
+            if (state.showsKeepScreenOnToggle) {
+                KeepScreenOnToggle(checked = state.keepsScreenOn) { value ->
+                    onKeepsScreenOnChange(value)
+                    shortNotice = ShortNoticeRequest(
+                        if (value) CarrierCopy.Sender.screenKeepOnEnabled else CarrierCopy.Sender.screenKeepOnDisabled,
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+            }
+            SendButton(
+                title = sendButtonText(state.sendState, state.text),
+                enabled = state.canSend,
+                longPressSendsReturn = state.longPressSendsReturn,
+                onSend = onSend,
+            )
+        }
+        shortNotice?.let { request ->
+            ShortNotice(
+                text = request.text,
+                // Centred 14dp above the buttons, without taking layout space. The buttons are 40dp
+                // tall but the row is 48dp (the minimum touch target), so their tops sit 4dp lower.
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .layout { measurable, constraints ->
+                        val placeable = measurable.measure(constraints.copy(minWidth = 0, minHeight = 0))
+                        layout(0, 0) {
+                            placeable.place(-placeable.width / 2, -placeable.height - 10.dp.roundToPx())
+                        }
+                    },
+            )
+        }
+    }
+}
+
+private const val SHORT_NOTICE_MILLIS = 2_000L
+
+/** A new instance per tap, so tapping again restarts the timer even with the same text. */
+private class ShortNoticeRequest(val text: String)
+
+/** A one-line notice above the footer: the same light capsule as the send-with-Return bubble. */
+@Composable
+private fun ShortNotice(text: String, modifier: Modifier = Modifier) {
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        shadowElevation = 6.dp,
+        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = modifier,
+    ) {
+        Text(
+            text,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
         )
     }
 }
@@ -1932,6 +2043,7 @@ private fun SettingsScreen(
     onSenderDisplayNameChange: (String) -> Unit,
     onLaunchesIntoInputModeChange: (Boolean) -> Unit,
     onLongPressSendsReturnChange: (Boolean) -> Unit,
+    onShowsKeepScreenOnToggleChange: (Boolean) -> Unit,
 ) {
     var editingName by remember { mutableStateOf(false) }
     val effectiveName = state.senderDisplayName.ifBlank { state.deviceName }
@@ -1984,6 +2096,17 @@ private fun SettingsScreen(
                     Switch(
                         checked = state.longPressSendsReturn,
                         onCheckedChange = onLongPressSendsReturnChange,
+                    )
+                },
+            )
+            HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+            SettingsListItem(
+                headline = "显示屏幕常亮开关",
+                supporting = "在发送按钮旁显示开关，开启后停留在应用内时屏幕不会熄灭。",
+                trailing = {
+                    Switch(
+                        checked = state.showsKeepScreenOnToggle,
+                        onCheckedChange = onShowsKeepScreenOnToggleChange,
                     )
                 },
             )

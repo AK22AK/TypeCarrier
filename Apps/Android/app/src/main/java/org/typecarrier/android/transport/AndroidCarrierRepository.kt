@@ -60,6 +60,10 @@ interface AndroidCarrierRepository : Closeable {
     var launchesIntoInputMode: Boolean
     /** When on, a long press on the send button sends and then presses Return on the Mac. */
     var longPressSendsReturn: Boolean
+    /** When on, the home screen shows the keep-screen-on toggle beside the send button. */
+    var showsKeepScreenOnToggle: Boolean
+    /** The keep-screen-on toggle's last state; only takes effect while the toggle is shown. */
+    var keepsScreenOn: Boolean
     /** Paired computers the person disconnected ([disconnectKey]); not connected again until they ask. */
     var disconnectedMacIDs: Set<String>
 
@@ -177,6 +181,18 @@ class AndroidCarrierRepositoryImpl(
         get() = prefs.getBoolean("long_press_sends_return", false)
         set(value) {
             prefs.edit().putBoolean("long_press_sends_return", value).apply()
+        }
+
+    override var showsKeepScreenOnToggle: Boolean
+        get() = prefs.getBoolean("shows_keep_screen_on_toggle", false)
+        set(value) {
+            prefs.edit().putBoolean("shows_keep_screen_on_toggle", value).apply()
+        }
+
+    override var keepsScreenOn: Boolean
+        get() = prefs.getBoolean("keeps_screen_on", false)
+        set(value) {
+            prefs.edit().putBoolean("keeps_screen_on", value).apply()
         }
 
     private val deviceID: String
