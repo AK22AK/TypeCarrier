@@ -36,6 +36,7 @@ final class MacAppCoordinator: NSObject, ObservableObject {
         observePairingRequests()
         #if DEBUG
         DebugScreenCapture.install(coordinator: self)
+        DeliveryTargetPanelController.installIfRequested()
         #endif
     }
 
