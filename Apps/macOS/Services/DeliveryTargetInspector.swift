@@ -9,6 +9,9 @@ import TypeCarrierCore
 /// that takes about two seconds.
 @MainActor
 final class DeliveryTargetInspector {
+    /// One instance, so each app's accessibility tree is requested once however many places read.
+    static let shared = DeliveryTargetInspector()
+
     struct Reading: Equatable {
         var target: DeliveryTarget
         var facts: DeliveryTargetFacts

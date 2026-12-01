@@ -65,11 +65,6 @@ struct FunctionTestPage: View {
                     }
                 }
 
-                #if DEBUG
-                Divider()
-                DeliveryTargetPanelToggle()
-                #endif
-
                 DisclosureGroup("测试说明") {
                     Text("普通发送应把文本粘贴到输入框；发送后回车应同时更新回车状态。本机测试会主动聚焦此输入框，使用与接收端相同的辅助功能粘贴路径。")
                         .font(.system(size: 12)).foregroundStyle(.secondary)
@@ -107,24 +102,6 @@ struct FunctionTestPage: View {
         }
     }
 }
-
-#if DEBUG
-private struct DeliveryTargetPanelToggle: View {
-    @ObservedObject private var controller = DeliveryTargetPanelController.shared
-
-    var body: some View {
-        Toggle(isOn: Binding(get: { controller.isShown }, set: { controller.setShown($0) })) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text("目标悬浮窗")
-                Text("屏幕角落实时显示当前光标能否接收文本，不会抢走焦点。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .toggleStyle(.switch)
-    }
-}
-#endif
 
 private struct FunctionTestInputView: NSViewRepresentable {
     @Binding var text: String

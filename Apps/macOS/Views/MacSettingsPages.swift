@@ -142,6 +142,8 @@ struct SettingsDiagnosticsPage: View {
                 MacManagementGroup {
                     MacManagementActionRow(title: "功能测试", symbol: "checkmark.seal", action: showFunctionTest)
                     Divider().padding(.horizontal, 16)
+                    DeliveryTargetPanelToggleRow()
+                    Divider().padding(.horizontal, 16)
                     MacManagementActionRow(title: "导出诊断", symbol: "square.and.arrow.up") { store.exportConnectionDiagnosticsToFinder() }
                 }
                 if let error = store.lastDiagnosticExportErrorMessage { Text(error).font(.system(size: 12)).foregroundStyle(StatusLevel.error.color) }

@@ -9,7 +9,8 @@ import SwiftUI
 /// Post the distributed notification `org.typecarrier.debug.capture` with the object
 /// `"<page>[+<scenario>]|<absolute png path>"`, where page is a `MacManagementPage` raw value and
 /// scenario a `DebugScenario` raw value (made-up state, nothing persisted). Without a scenario the
-/// real state is shown.
+/// real state is shown. The page `targetPanel` (`targetPanel+hover` with the close button) saves
+/// the floating target panel instead.
 @MainActor
 enum DebugScreenCapture {
     static let notification = Notification.Name("org.typecarrier.debug.capture")
@@ -51,6 +52,10 @@ enum DebugScreenCapture {
             let scenario = spec.count > 1 ? DebugScenario(rawValue: spec[1]) : nil
             let path = parts[1]
             MainActor.assumeIsolated {
+                if spec[0] == "targetPanel" {
+                    DeliveryTargetPanelController.shared.captureForDebug(hovering: spec.count > 1, to: path)
+                    return
+                }
                 coordinator.store.applyDebugScenario(scenario)
                 coordinator.showMainWindow(page: page)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
