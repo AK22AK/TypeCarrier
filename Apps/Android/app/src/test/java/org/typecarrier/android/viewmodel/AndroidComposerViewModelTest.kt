@@ -33,6 +33,7 @@ import org.typecarrier.android.transport.AndroidDiscoveryPrecondition
 import org.typecarrier.android.transport.MacService
 import org.typecarrier.android.ui.connectionDisplayText
 import uniffi.carrier_core.CoreCloseReason
+import org.typecarrier.android.domain.SendWithReturnGesture
 
 class AndroidComposerViewModelTest {
     @get:Rule
@@ -193,6 +194,25 @@ class AndroidComposerViewModelTest {
 
         assertTrue(viewModel.uiState.value.longPressSendsReturn)
         assertTrue(repository.longPressSendsReturn)
+    }
+
+    @Test
+    fun sendWithReturnGestureDefaultsToLongPressAndIsPersisted() {
+        val repository = FakeAndroidCarrierRepository()
+        val viewModel = makeViewModel(repository = repository)
+        assertEquals(SendWithReturnGesture.LongPress, viewModel.uiState.value.sendWithReturnGesture)
+
+        viewModel.updateSendWithReturnGesture(SendWithReturnGesture.SwipeDown)
+
+        assertEquals(SendWithReturnGesture.SwipeDown, viewModel.uiState.value.sendWithReturnGesture)
+        assertEquals(SendWithReturnGesture.SwipeDown, repository.sendWithReturnGesture)
+    }
+
+    @Test
+    fun sendWithReturnGestureIsRestoredOnLaunch() {
+        val repository = FakeAndroidCarrierRepository().apply { sendWithReturnGesture = SendWithReturnGesture.SwipeDown }
+
+        assertEquals(SendWithReturnGesture.SwipeDown, makeViewModel(repository = repository).uiState.value.sendWithReturnGesture)
     }
 
     @Test
@@ -1334,6 +1354,7 @@ private class FakeAndroidCarrierRepository(
     override var senderDisplayName: String = ""
     override var launchesIntoInputMode: Boolean = true
     override var longPressSendsReturn: Boolean = false
+    override var sendWithReturnGesture: SendWithReturnGesture = SendWithReturnGesture.LongPress
     override var showsKeepScreenOnToggle: Boolean = false
     override var keepsScreenOn: Boolean = false
     override var disconnectedMacIDs: Set<String> = emptySet()

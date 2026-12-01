@@ -6,6 +6,7 @@ enum ComposerPreferenceKeys {
     static let launchesIntoInputMode = "launchesIntoInputMode"
     static let senderDisplayName = "senderDisplayName"
     static let longPressSendsReturn = "longPressSendsReturn"
+    static let sendWithReturnGesture = "sendWithReturnGesture"
     static let showsKeepScreenOnToggle = "showsKeepScreenOnToggle"
     static let keepsScreenOn = "keepsScreenOn"
 }
@@ -14,6 +15,7 @@ struct ComposerView: View {
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage(ComposerPreferenceKeys.launchesIntoInputMode) private var launchesIntoInputMode = true
     @AppStorage(ComposerPreferenceKeys.longPressSendsReturn) private var longPressSendsReturn = false
+    @AppStorage(ComposerPreferenceKeys.sendWithReturnGesture) private var sendWithReturnGesture = SendWithReturnGesture.longPress
     @AppStorage(ComposerPreferenceKeys.showsKeepScreenOnToggle) private var showsKeepScreenOnToggle = false
     @AppStorage(ComposerPreferenceKeys.keepsScreenOn) private var keepsScreenOn = false
     @StateObject private var store = ComposerStore()
@@ -618,6 +620,7 @@ struct ComposerView: View {
                     title: store.sendButtonText,
                     isEnabled: store.canSend,
                     longPressSendsReturn: longPressSendsReturn,
+                    returnGesture: sendWithReturnGesture,
                     height: footerControlHeight,
                     onSend: { pressesReturn in
                         performEditorActionPreservingFocus {
@@ -775,25 +778,33 @@ struct ComposerView: View {
 
 }
 
-/// Sends on a tap. With "长按发送并回车" on, a long press sends and then presses Return on the
-/// Mac: past `SendButtonPressTiming.holdArmed` the hold fill runs and releasing cancels; at
-/// `returnReady` a bubble says that releasing sends with Return. Return is the weightier action
-/// (it can submit a chat or run a command), so it takes the deliberate gesture, and a long press
-/// that falls short sends nothing at all. With the setting off this is a plain button.
+/// Sends on a tap. With "手势发送并回车" on, a deliberate gesture sends and then presses Return on
+/// the Mac. Return is the weightier action (it can submit a chat or run a command), so it never
+/// rides on a tap, and a gesture that falls short sends nothing at all.
+/// Both gestures share one shape: a light accent fill grows inside the capsule, and once ready a
+/// bubble above the button says that releasing sends with Return. The fill follows the action:
+/// - Long press (`SendButtonPressTiming`): time held, past a short safety threshold. The fill
+///   spreads out from where the finger pressed, like ink soaking in under it.
+/// - Swipe down (`SendButtonSwipeDistance`): distance slid down, frame by frame with no easing.
+///   The fill comes down from the top edge with the finger. Downward, so the finger never covers
+///   the bubble.
+/// The button never moves or changes size during a gesture, so nothing around it moves.
+/// With the setting off this is a plain button.
 private struct SendButton: View {
     let title: String
     let isEnabled: Bool
     let longPressSendsReturn: Bool
+    let returnGesture: SendWithReturnGesture
     let height: CGFloat
     let onSend: (_ pressesReturn: Bool) -> Void
 
     private enum PressPhase {
         case idle
-        /// Finger down, still short enough that releasing sends without Return.
+        /// Finger down, still short or close enough that releasing sends without Return.
         case pressing
-        /// Past the safety threshold: the hold fill runs and releasing cancels.
+        /// Past the safety threshold: the fill runs and releasing cancels.
         case armed
-        /// The ring completed and the bubble shows: releasing sends with Return.
+        /// The fill completed and the bubble shows: releasing sends with Return.
         case returnReady
         /// The finger left the button; releasing does nothing.
         case abandoned
@@ -801,14 +812,19 @@ private struct SendButton: View {
 
     @State private var phase: PressPhase = .idle
     @State private var holdProgress: CGFloat = 0
+    /// Where the finger went down, in the button's space: the centre of the long-press fill.
+    @State private var pressPoint: CGPoint = .zero
     @State private var pressTask: Task<Void, Never>?
     @State private var armedFeedback = 0
     @State private var readyFeedback = 0
+    @State private var leftReadyFeedback = 0
     @GestureState private var isTouching = false
 
     private let width: CGFloat = 116
-    /// How far the finger may drift outside the button before the press is abandoned.
+    /// How far the finger may drift outside the button before a long press is abandoned.
     private let touchSlop: CGFloat = 24
+
+    private var swipes: Bool { longPressSendsReturn && returnGesture == .swipeDown }
 
     var body: some View {
         let returnReady = phase == .returnReady
@@ -823,13 +839,9 @@ private struct SendButton: View {
         }
         .foregroundStyle(isEnabled ? Color.primary : Color.secondary.opacity(0.45))
         .frame(width: width, height: height)
-        // Hold progress fills the capsule from the leading edge. It is part of the button's own
-        // content, so it moves with the interactive glass instead of drifting off its edge.
-        .background(alignment: .leading) {
-            Rectangle()
-                .fill(Color.accentColor.opacity(0.18))
-                .frame(width: width * holdProgress)
-        }
+        // The fill is part of the button's own content, so it moves with the interactive glass
+        // instead of drifting off its edge.
+        .background(alignment: .topLeading) { fill }
         .clipShape(Capsule())
         .contentShape(Capsule())
         .glassEffect(.regular.interactive(), in: .capsule)
@@ -838,11 +850,11 @@ private struct SendButton: View {
                 GlassEffectContainer {
                     ReleaseToSendWithReturnBubble()
                 }
-                    .fixedSize()
-                    // Right-aligned with the button, its bottom clear of the button's top.
-                    .offset(y: -(ReleaseToSendWithReturnBubble.height + 14))
-                    .transition(.scale(scale: 0.8, anchor: .bottomTrailing).combined(with: .opacity))
-                    .allowsHitTesting(false)
+                .fixedSize()
+                // Right-aligned with the button, its bottom clear of the button's top.
+                .offset(y: -(ReleaseToSendWithReturnBubble.height + 14))
+                .transition(.scale(scale: 0.8, anchor: .bottomTrailing).combined(with: .opacity))
+                .allowsHitTesting(false)
             }
         }
         .animation(.snappy(duration: 0.2), value: phase)
@@ -852,11 +864,12 @@ private struct SendButton: View {
             // The gesture ended or was cancelled; onEnded (if any) has already decided.
             Task { @MainActor in
                 await Task.yield()
-                if !isTouching { reset() }
+                if !isTouching && phase != .idle { reset() }
             }
         }
         .sensoryFeedback(.impact(weight: .light), trigger: armedFeedback)
         .sensoryFeedback(.impact(weight: .medium), trigger: readyFeedback)
+        .sensoryFeedback(.impact(weight: .light, intensity: 0.6), trigger: leftReadyFeedback)
         .accessibilityElement()
         .accessibilityLabel(title)
         .accessibilityAddTraits(.isButton)
@@ -872,26 +885,50 @@ private struct SendButton: View {
         }
     }
 
+    @ViewBuilder
+    private var fill: some View {
+        let color = Color.accentColor.opacity(0.18)
+        if swipes {
+            Rectangle()
+                .fill(color)
+                .frame(width: width, height: height * holdProgress)
+        } else {
+            // Large enough at full progress to reach the corner farthest from the press.
+            let reach = [CGPoint(x: 0, y: 0), CGPoint(x: width, y: 0), CGPoint(x: 0, y: height), CGPoint(x: width, y: height)]
+                .map { hypot($0.x - pressPoint.x, $0.y - pressPoint.y) }
+                .max() ?? width
+            let diameter = 2 * reach * holdProgress
+            Circle()
+                .fill(color)
+                .frame(width: diameter, height: diameter)
+                .position(pressPoint)
+                .frame(width: width, height: height, alignment: .topLeading)
+        }
+    }
+
     private var pressGesture: some Gesture {
         DragGesture(minimumDistance: 0, coordinateSpace: .local)
             .updating($isTouching) { _, touching, _ in touching = true }
             .onChanged { value in
-                switch phase {
-                case .idle:
+                if phase == .idle {
+                    pressPoint = value.startLocation
                     beginPress()
-                case .pressing, .armed, .returnReady:
-                    let bounds = CGRect(x: 0, y: 0, width: width, height: height)
-                        .insetBy(dx: -touchSlop, dy: -touchSlop)
-                    if !bounds.contains(value.location) { abandonPress() }
-                case .abandoned:
-                    break
+                }
+                if swipes {
+                    trackSwipe(value)
+                } else {
+                    switch phase {
+                    case .pressing, .armed, .returnReady:
+                        if !isInsideLongPressBounds(value.location) { abandonPress() }
+                    case .idle, .abandoned:
+                        break
+                    }
                 }
             }
             .onEnded { value in
                 // Lifting outside the button cancels, even without a move reported first.
-                let bounds = CGRect(x: 0, y: 0, width: width, height: height)
-                    .insetBy(dx: -touchSlop, dy: -touchSlop)
-                let endedPhase = bounds.contains(value.location) ? phase : .abandoned
+                let inside = swipes ? isInsideSwipeColumn(value.location) : isInsideLongPressBounds(value.location)
+                let endedPhase = inside ? phase : .abandoned
                 reset()
                 guard isEnabled else { return }
                 switch endedPhase {
@@ -902,11 +939,61 @@ private struct SendButton: View {
             }
     }
 
+    private func isInsideLongPressBounds(_ location: CGPoint) -> Bool {
+        CGRect(x: 0, y: 0, width: width, height: height)
+            .insetBy(dx: -touchSlop, dy: -touchSlop)
+            .contains(location)
+    }
+
+    /// Anywhere below the button, a little above it, and within a generous margin to either side.
+    private func isInsideSwipeColumn(_ location: CGPoint) -> Bool {
+        let side = CGFloat(SendButtonSwipeDistance.sideSlop)
+        return location.x >= -side && location.x <= width + side
+            && location.y >= -CGFloat(SendButtonSwipeDistance.upSlop)
+    }
+
+    private func trackSwipe(_ value: DragGesture.Value) {
+        guard phase != .abandoned else { return }
+        guard isInsideSwipeColumn(value.location) else {
+            abandonPress()
+            return
+        }
+        guard isEnabled else { return }
+        let down = max(0, Double(value.translation.height))
+        let moved = hypot(Double(value.translation.width), Double(value.translation.height))
+
+        switch phase {
+        case .pressing:
+            // Any real move ends the tap; only a downward one can go on to Return.
+            guard moved > SendButtonSwipeDistance.tapSlop else { return }
+            phase = .armed
+            armedFeedback += 1
+        case .armed:
+            if down >= SendButtonSwipeDistance.returnReady {
+                phase = .returnReady
+                readyFeedback += 1
+            }
+        case .returnReady:
+            if down < SendButtonSwipeDistance.leaveReady {
+                phase = .armed
+                leftReadyFeedback += 1
+            }
+        case .idle, .abandoned:
+            break
+        }
+        // The fill is the finger's distance on this frame, with no easing to lag behind it.
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            holdProgress = phase == .returnReady ? 1 : CGFloat(SendButtonSwipeDistance.progress(forDown: down))
+        }
+    }
+
     private func beginPress() {
         phase = .pressing
         pressTask?.cancel()
-        // With the setting off, or nothing to send, this is a plain button.
-        guard longPressSendsReturn, isEnabled else { return }
+        // With the setting off, the swipe gesture, or nothing to send, there is no timer.
+        guard longPressSendsReturn, !swipes, isEnabled else { return }
         pressTask = Task { @MainActor in
             try? await Task.sleep(for: SendButtonPressTiming.holdArmed)
             guard !Task.isCancelled, phase == .pressing else { return }
@@ -1206,6 +1293,7 @@ private struct ComposerSettingsView: View {
     @ObservedObject var store: ComposerStore
     @AppStorage(ComposerPreferenceKeys.launchesIntoInputMode) private var launchesIntoInputMode = true
     @AppStorage(ComposerPreferenceKeys.longPressSendsReturn) private var longPressSendsReturn = false
+    @AppStorage(ComposerPreferenceKeys.sendWithReturnGesture) private var sendWithReturnGesture = SendWithReturnGesture.longPress
     @AppStorage(ComposerPreferenceKeys.showsKeepScreenOnToggle) private var showsKeepScreenOnToggle = false
 
     var body: some View {
@@ -1278,9 +1366,22 @@ private struct ComposerSettingsView: View {
             }
 
             Section {
-                Toggle("长按发送并回车", isOn: $longPressSendsReturn)
+                Toggle("手势发送并回车", isOn: $longPressSendsReturn)
+                if longPressSendsReturn {
+                    HStack {
+                        Text("手势")
+                        Spacer()
+                        Picker("手势", selection: $sendWithReturnGesture) {
+                            Text("长按").tag(SendWithReturnGesture.longPress)
+                            Text("下滑").tag(SendWithReturnGesture.swipeDown)
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .fixedSize()
+                    }
+                }
             } footer: {
-                Text("打开后，长按发送按钮到出现提示再松开，文本粘贴到 Mac 后会再按一次回车。")
+                Text(sendWithReturnFooter)
             }
 
             Section {
@@ -1292,6 +1393,18 @@ private struct ComposerSettingsView: View {
         .softTopScrollEdge()
         .navigationTitle("设置")
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+private extension ComposerSettingsView {
+    var sendWithReturnFooter: String {
+        guard longPressSendsReturn else {
+            return "打开后，长按或下滑发送按钮到出现提示再松开，文本粘贴到 Mac 后会再按一次回车。"
+        }
+        switch sendWithReturnGesture {
+        case .longPress: return "长按发送按钮到出现提示再松开，文本粘贴到 Mac 后会再按一次回车。"
+        case .swipeDown: return "按住发送按钮向下滑到出现提示再松开，文本粘贴到 Mac 后会再按一次回车。"
+        }
     }
 }
 

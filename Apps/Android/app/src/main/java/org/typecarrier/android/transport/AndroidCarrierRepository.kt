@@ -14,6 +14,7 @@ import org.typecarrier.android.protocol.CarrierPostPasteAction
 import uniffi.carrier_core.CoreCloseReason
 import uniffi.carrier_core.CoreIdentity
 import uniffi.carrier_core.CorePlatform
+import org.typecarrier.android.domain.SendWithReturnGesture
 
 /** A failure whose message is written for the person; any other error's message is raw and stays in diagnostics. */
 open class CarrierUserFacingException(message: String) : Exception(message)
@@ -60,6 +61,8 @@ interface AndroidCarrierRepository : Closeable {
     var launchesIntoInputMode: Boolean
     /** When on, a long press on the send button sends and then presses Return on the Mac. */
     var longPressSendsReturn: Boolean
+    /** Which gesture sends with Return while [longPressSendsReturn] is on. */
+    var sendWithReturnGesture: SendWithReturnGesture
     /** When on, the home screen shows the keep-screen-on toggle beside the send button. */
     var showsKeepScreenOnToggle: Boolean
     /** The keep-screen-on toggle's last state; only takes effect while the toggle is shown. */
@@ -181,6 +184,12 @@ class AndroidCarrierRepositoryImpl(
         get() = prefs.getBoolean("long_press_sends_return", false)
         set(value) {
             prefs.edit().putBoolean("long_press_sends_return", value).apply()
+        }
+
+    override var sendWithReturnGesture: SendWithReturnGesture
+        get() = SendWithReturnGesture.fromStorage(prefs.getString("send_with_return_gesture", null))
+        set(value) {
+            prefs.edit().putString("send_with_return_gesture", value.storageValue).apply()
         }
 
     override var showsKeepScreenOnToggle: Boolean

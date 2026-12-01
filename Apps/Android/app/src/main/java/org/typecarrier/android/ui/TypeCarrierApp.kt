@@ -2,6 +2,14 @@
 
 package org.typecarrier.android.ui
 
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.draw.drawBehind
+import org.typecarrier.android.domain.SendWithReturnGesture
+import kotlin.math.hypot
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SegmentedButton
 import org.typecarrier.android.domain.CarrierPayloadPolicy
 import org.typecarrier.android.domain.CarrierTextLengthIndicator
 
@@ -331,6 +339,7 @@ fun TypeCarrierApp(viewModel: AndroidComposerViewModel) {
                 onSenderDisplayNameChange = viewModel::updateSenderDisplayName,
                 onLaunchesIntoInputModeChange = viewModel::updateLaunchesIntoInputMode,
                 onLongPressSendsReturnChange = viewModel::updateLongPressSendsReturn,
+                onSendWithReturnGestureChange = viewModel::updateSendWithReturnGesture,
                 onShowsKeepScreenOnToggleChange = viewModel::updateShowsKeepScreenOnToggle,
                 )
             }
@@ -1489,6 +1498,7 @@ private fun Footer(
                 title = sendButtonText(state.sendState),
                 enabled = state.canSend,
                 longPressSendsReturn = state.longPressSendsReturn,
+                returnGesture = state.sendWithReturnGesture,
                 onSend = onSend,
             )
         }
@@ -1559,27 +1569,38 @@ private enum class SendPressPhase {
 }
 
 /**
- * Sends on a tap. With "长按发送并回车" on, a long press sends and then presses Return on the
- * Mac: past [SendButtonPressTiming.HOLD_ARMED_MILLIS] the hold fill runs and releasing cancels;
- * at [SendButtonPressTiming.RETURN_READY_MILLIS] a bubble says that releasing sends with Return.
- * Return is the weightier action (it can submit a chat or run a command), so it takes the
- * deliberate gesture, and a long press that falls short sends nothing at all. With the setting
- * off this is a plain button. Mirrors `SendButton` on iOS.
+ * Sends on a tap. With "手势发送并回车" on, a deliberate gesture sends and then presses Return on
+ * the Mac. Return is the weightier action (it can submit a chat or run a command), so it never
+ * rides on a tap, and a gesture that falls short sends nothing at all.
+ * Both gestures share one shape: a light accent fill grows inside the capsule, the button shrinks
+ * a little, and once ready a bubble above it says that releasing sends with Return. The fill
+ * follows the action:
+ * - Long press ([SendButtonPressTiming]): time held, past a short safety threshold. The fill
+ *   spreads out from where the finger pressed, like ink soaking in under it.
+ * - Swipe down ([SendButtonSwipeDistance]): distance slid down, frame by frame with no easing. The
+ *   fill comes down from the top edge with the finger. Downward, so the finger never covers the
+ *   bubble.
+ * With the setting off this is a plain button. Mirrors `SendButton` on iOS.
  */
 @Composable
 private fun SendButton(
     title: String,
     enabled: Boolean,
     longPressSendsReturn: Boolean,
+    returnGesture: SendWithReturnGesture,
     onSend: (pressesReturn: Boolean) -> Unit,
 ) {
     val view = LocalView.current
     val scope = rememberCoroutineScope()
     var phase by remember { mutableStateOf(SendPressPhase.Idle) }
     val holdProgress = remember { Animatable(0f) }
+    /** Where the finger went down, in the button's space: the centre of the long-press fill. */
+    var pressPoint by remember { mutableStateOf(Offset.Zero) }
     val currentEnabled by rememberUpdatedState(enabled)
     val currentLongPressSendsReturn by rememberUpdatedState(longPressSendsReturn)
+    val currentReturnGesture by rememberUpdatedState(returnGesture)
     val currentOnSend by rememberUpdatedState(onSend)
+    val swipes = longPressSendsReturn && returnGesture == SendWithReturnGesture.SwipeDown
     val holding = phase == SendPressPhase.Armed || phase == SendPressPhase.ReturnReady
     val scale by animateFloatAsState(if (holding) 0.95f else 1f, label = "sendPressScale")
 
@@ -1618,10 +1639,13 @@ private fun SendButton(
                 .pointerInput(Unit) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
+                        pressPoint = down.position
                         phase = SendPressPhase.Pressing
+                        val swiping = currentLongPressSendsReturn &&
+                            currentReturnGesture == SendWithReturnGesture.SwipeDown
                         val timer = scope.launch {
-                            // With the setting off, or nothing to send, this is a plain button.
-                            if (!currentLongPressSendsReturn || !currentEnabled) return@launch
+                            // With the setting off, the swipe gesture, or nothing to send, no timer.
+                            if (!currentLongPressSendsReturn || swiping || !currentEnabled) return@launch
                             delay(SendButtonPressTiming.HOLD_ARMED_MILLIS)
                             if (phase != SendPressPhase.Pressing) return@launch
                             phase = SendPressPhase.Armed
@@ -1635,19 +1659,59 @@ private fun SendButton(
                             view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                         }
 
+                        val slop = 24.dp.toPx()
+                        val sideSlop = SendButtonSwipeDistance.SIDE_SLOP_DP.dp.toPx()
+                        val upSlop = SendButtonSwipeDistance.UP_SLOP_DP.dp.toPx()
+                        fun isOutside(p: Offset): Boolean = if (swiping) {
+                            // Anywhere below the button, a little above it, a generous margin aside.
+                            p.x < -sideSlop || p.x > size.width + sideSlop || p.y < -upSlop
+                        } else {
+                            p.x < -slop || p.y < -slop || p.x > size.width + slop || p.y > size.height + slop
+                        }
+
                         var endedPhase = SendPressPhase.Idle
                         try {
-                            val slop = 24.dp.toPx()
                             while (true) {
                                 val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
                                 // Checked on the release too: lifting outside the button cancels.
                                 val p = change.position
-                                val outside = p.x < -slop || p.y < -slop ||
-                                    p.x > size.width + slop || p.y > size.height + slop
-                                if (outside && phase != SendPressPhase.Abandoned) {
-                                    phase = SendPressPhase.Abandoned
-                                    timer.cancel()
-                                    scope.launch { holdProgress.snapTo(0f) }
+                                if (isOutside(p)) {
+                                    if (phase != SendPressPhase.Abandoned) {
+                                        phase = SendPressPhase.Abandoned
+                                        timer.cancel()
+                                        scope.launch { holdProgress.snapTo(0f) }
+                                    }
+                                } else if (swiping && currentEnabled && phase != SendPressPhase.Abandoned) {
+                                    val dx = (p.x - down.position.x).toDp().value
+                                    val dy = (p.y - down.position.y).toDp().value
+                                    val slid = maxOf(0f, dy)
+                                    when (phase) {
+                                        SendPressPhase.Pressing -> {
+                                            // Any real move ends the tap; only a downward one goes on.
+                                            if (hypot(dx, dy) > SendButtonSwipeDistance.TAP_SLOP_DP) {
+                                                phase = SendPressPhase.Armed
+                                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                            }
+                                        }
+                                        SendPressPhase.Armed -> if (slid >= SendButtonSwipeDistance.RETURN_READY_DP) {
+                                            phase = SendPressPhase.ReturnReady
+                                            view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                                        }
+                                        SendPressPhase.ReturnReady -> if (slid < SendButtonSwipeDistance.LEAVE_READY_DP) {
+                                            phase = SendPressPhase.Armed
+                                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                        }
+                                        else -> Unit
+                                    }
+                                    // The fill is the finger's distance on this frame, with no easing.
+                                    val target = when (phase) {
+                                        SendPressPhase.ReturnReady -> 1f
+                                        SendPressPhase.Armed -> SendButtonSwipeDistance.progress(slid)
+                                        else -> 0f
+                                    }
+                                    scope.launch { holdProgress.snapTo(target) }
+                                    // Past the tap, the slide is the button's: nothing behind it scrolls.
+                                    if (phase != SendPressPhase.Pressing) change.consume()
                                 }
                                 if (!change.pressed) break
                             }
@@ -1666,14 +1730,25 @@ private fun SendButton(
                     }
                 },
         ) {
-            // Hold progress fills the capsule from the leading edge, inside its clip.
-            Box(contentAlignment = Alignment.CenterStart) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxHeight()
-                        .fillMaxWidth(holdProgress.value)
-                        .background(primary.copy(alpha = 0.18f)),
-                )
+            // The fill is drawn inside the capsule's clip: down from the top edge for the swipe,
+            // out from the press for the long press.
+            Box(
+                contentAlignment = Alignment.CenterStart,
+                modifier = Modifier.drawBehind {
+                    val progress = holdProgress.value
+                    if (progress <= 0f) return@drawBehind
+                    val color = primary.copy(alpha = 0.18f)
+                    if (swipes) {
+                        drawRect(color, size = Size(size.width, size.height * progress))
+                    } else {
+                        // Large enough at full progress to reach the corner farthest from the press.
+                        val reach = listOf(
+                            Offset.Zero, Offset(size.width, 0f), Offset(0f, size.height), Offset(size.width, size.height),
+                        ).maxOf { (it - pressPoint).getDistance() }
+                        drawCircle(color, radius = reach * progress, center = pressPoint)
+                    }
+                },
+            ) {
                 Row(
                     modifier = Modifier.fillMaxSize(),
                     horizontalArrangement = Arrangement.Center,
@@ -2121,6 +2196,7 @@ private fun SettingsScreen(
     onSenderDisplayNameChange: (String) -> Unit,
     onLaunchesIntoInputModeChange: (Boolean) -> Unit,
     onLongPressSendsReturnChange: (Boolean) -> Unit,
+    onSendWithReturnGestureChange: (SendWithReturnGesture) -> Unit,
     onShowsKeepScreenOnToggleChange: (Boolean) -> Unit,
 ) {
     var editingName by remember { mutableStateOf(false) }
@@ -2168,8 +2244,8 @@ private fun SettingsScreen(
             )
             HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
             SettingsListItem(
-                headline = "长按发送并回车",
-                supporting = "打开后，长按发送按钮到出现提示再松开，文本粘贴到 Mac 后会再按一次回车。",
+                headline = "手势发送并回车",
+                supporting = sendWithReturnSupportingText(state.longPressSendsReturn, state.sendWithReturnGesture),
                 trailing = {
                     Switch(
                         checked = state.longPressSendsReturn,
@@ -2177,6 +2253,17 @@ private fun SettingsScreen(
                     )
                 },
             )
+            if (state.longPressSendsReturn) {
+                SettingsListItem(
+                    headline = "手势",
+                    trailing = {
+                        SendWithReturnGesturePicker(
+                            selected = state.sendWithReturnGesture,
+                            onSelect = onSendWithReturnGestureChange,
+                        )
+                    },
+                )
+            }
             HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
             SettingsListItem(
                 headline = "显示屏幕常亮开关",
@@ -2188,6 +2275,33 @@ private fun SettingsScreen(
                     )
                 },
             )
+        }
+    }
+}
+
+private fun sendWithReturnSupportingText(on: Boolean, gesture: SendWithReturnGesture): String = when {
+    !on -> "打开后，长按或下滑发送按钮到出现提示再松开，文本粘贴到 Mac 后会再按一次回车。"
+    gesture == SendWithReturnGesture.SwipeDown -> "按住发送按钮向下滑到出现提示再松开，文本粘贴到 Mac 后会再按一次回车。"
+    else -> "长按发送按钮到出现提示再松开，文本粘贴到 Mac 后会再按一次回车。"
+}
+
+/** Two-option segmented control, like the iOS segmented picker. */
+@Composable
+private fun SendWithReturnGesturePicker(
+    selected: SendWithReturnGesture,
+    onSelect: (SendWithReturnGesture) -> Unit,
+) {
+    val options = listOf(SendWithReturnGesture.LongPress to "长按", SendWithReturnGesture.SwipeDown to "下滑")
+    SingleChoiceSegmentedButtonRow {
+        options.forEachIndexed { index, (gesture, label) ->
+            SegmentedButton(
+                selected = gesture == selected,
+                onClick = { onSelect(gesture) },
+                shape = SegmentedButtonDefaults.itemShape(index = index, count = options.size),
+                icon = {},
+            ) {
+                Text(label)
+            }
         }
     }
 }

@@ -46,6 +46,7 @@ import org.typecarrier.android.transport.disconnectKey
 import org.typecarrier.android.transport.matchesReceiver
 import org.typecarrier.android.transport.manualService
 import uniffi.carrier_core.CoreCloseReason
+import org.typecarrier.android.domain.SendWithReturnGesture
 
 data class AndroidComposerUiState(
     val text: String = "",
@@ -78,6 +79,7 @@ data class AndroidComposerUiState(
     val senderDisplayName: String = "",
     val launchesIntoInputMode: Boolean = true,
     val longPressSendsReturn: Boolean = false,
+    val sendWithReturnGesture: SendWithReturnGesture = SendWithReturnGesture.LongPress,
     val showsKeepScreenOnToggle: Boolean = false,
     /** The toggle's own state; see [screenStaysOn] for whether the screen is actually kept on. */
     val keepsScreenOn: Boolean = false,
@@ -223,6 +225,7 @@ class AndroidComposerViewModel(
             senderDisplayName = repository.senderDisplayName,
             launchesIntoInputMode = repository.launchesIntoInputMode,
             longPressSendsReturn = repository.longPressSendsReturn,
+            sendWithReturnGesture = repository.sendWithReturnGesture,
             showsKeepScreenOnToggle = repository.showsKeepScreenOnToggle,
             keepsScreenOn = repository.keepsScreenOn,
             deviceName = repository.deviceName,
@@ -806,6 +809,12 @@ class AndroidComposerViewModel(
         repository.longPressSendsReturn = value
         _uiState.update { it.copy(longPressSendsReturn = value).withDerivedValues(repository) }
         recordDiagnostic("settings.longPressSendsReturn.updated", "longPressSendsReturn=$value")
+    }
+
+    fun updateSendWithReturnGesture(value: SendWithReturnGesture) {
+        repository.sendWithReturnGesture = value
+        _uiState.update { it.copy(sendWithReturnGesture = value).withDerivedValues(repository) }
+        recordDiagnostic("settings.sendWithReturnGesture.updated", "sendWithReturnGesture=${value.storageValue}")
     }
 
     fun updateShowsKeepScreenOnToggle(value: Boolean) {
