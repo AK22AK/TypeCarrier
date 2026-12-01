@@ -9,7 +9,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
@@ -108,7 +110,6 @@ enum class AndroidConnectionFailureKind {
 sealed interface AndroidSendState {
     data object Idle : AndroidSendState
     data object Sending : AndroidSendState
-    data object Sent : AndroidSendState
     data class Failed(val message: String) : AndroidSendState
 }
 
@@ -233,6 +234,13 @@ class AndroidComposerViewModel(
         ).let { if (it.text.isEmpty()) it else it.withDerivedValues(repository) },
     )
     val uiState: StateFlow<AndroidComposerUiState> = _uiState
+
+    private val _operationNotices = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    /**
+     * One-line notices for an operation that just succeeded (sent, draft saved), shown above the
+     * footer for a moment. The send button itself only ever reads 发送 or 发送中.
+     */
+    val operationNotices: SharedFlow<String> = _operationNotices
 
     private val servicesJob: Job = scope.launch {
         repository.services.collect { services ->
@@ -1224,10 +1232,11 @@ class AndroidComposerViewModel(
                 it.copy(
                     text = if (receipt == null || EditorTextReplacementPolicy.shouldClearEditorAfterDeliveryReceipt(receipt.pasteStatus)) "" else it.text,
                     isBusy = false,
-                    sendState = AndroidSendState.Sent,
+                    sendState = AndroidSendState.Idle,
                     connectionFailureMessage = null,
                 ).withDerivedValues(repository)
             }
+            _operationNotices.tryEmit(if (receipt == null) CarrierCopy.Sender.deliverySent else CarrierCopy.Sender.noticeDelivered)
             textHistory.reset()
             recordDiagnostic("send.succeeded", detail)
         }.onFailure { error ->
@@ -1288,8 +1297,9 @@ class AndroidComposerViewModel(
         val nextText = if (EditorTextReplacementPolicy.shouldClearEditorAfterDraftSave(succeeded = true)) "" else state.text
         textHistory.reset()
         _uiState.update {
-            it.copy(text = nextText, sendState = AndroidSendState.Sent).withDerivedValues(repository)
+            it.copy(text = nextText, sendState = AndroidSendState.Idle).withDerivedValues(repository)
         }
+        _operationNotices.tryEmit(CarrierCopy.Sender.noticeDraftSaved)
         syncRecords()
         recordDiagnostic("draft.saved", "Saved draft.")
     }

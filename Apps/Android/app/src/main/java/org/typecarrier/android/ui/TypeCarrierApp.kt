@@ -166,6 +166,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import java.io.File
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.foundation.text.KeyboardActions
@@ -303,6 +304,7 @@ fun TypeCarrierApp(viewModel: AndroidComposerViewModel) {
                 onSaveDraft = { viewModel.saveDraft() },
                 onSend = { pressesReturn -> viewModel.send(pressesReturn) },
                 onKeepsScreenOnChange = viewModel::updateKeepsScreenOn,
+                operationNotices = viewModel.operationNotices,
                 )
             }
 
@@ -419,6 +421,7 @@ private fun HomeScreen(
     onSaveDraft: () -> Unit,
     onSend: (pressesReturn: Boolean) -> Unit,
     onKeepsScreenOnChange: (Boolean) -> Unit,
+    operationNotices: Flow<String>,
 ) {
     val density = LocalDensity.current
     onEditorFocusLost: () -> Unit,
@@ -495,6 +498,7 @@ private fun HomeScreen(
             onSaveDraft = onSaveDraft,
             onSend = onSend,
             onKeepsScreenOnChange = onKeepsScreenOnChange,
+            operationNotices = operationNotices,
         )
     }
 }
@@ -1441,6 +1445,7 @@ private fun Footer(
     onSaveDraft: () -> Unit,
     onSend: (pressesReturn: Boolean) -> Unit,
     onKeepsScreenOnChange: (Boolean) -> Unit,
+    operationNotices: Flow<String>,
 ) {
     // A short notice floats above the footer for a moment, moving with it when the keyboard
     // opens, like the iOS one. The system Toast can't be placed, so it would cover the keyboard.
@@ -1450,6 +1455,10 @@ private fun Footer(
             delay(SHORT_NOTICE_MILLIS)
             shortNotice = null
         }
+    }
+    // Sent and draft saved are confirmed here; the send button only ever reads 发送 or 发送中.
+    LaunchedEffect(operationNotices) {
+        operationNotices.collect { text -> shortNotice = ShortNoticeRequest(text) }
     }
 
     Box(modifier = Modifier.fillMaxWidth()) {
@@ -1472,7 +1481,7 @@ private fun Footer(
                 Spacer(modifier = Modifier.width(8.dp))
             }
             SendButton(
-                title = sendButtonText(state.sendState, state.text),
+                title = sendButtonText(state.sendState),
                 enabled = state.canSend,
                 longPressSendsReturn = state.longPressSendsReturn,
                 onSend = onSend,
@@ -2417,10 +2426,9 @@ private fun EmptyState(icon: androidx.compose.ui.graphics.vector.ImageVector, ti
     }
 }
 
-private fun sendButtonText(sendState: AndroidSendState, text: String): String =
+private fun sendButtonText(sendState: AndroidSendState): String =
     when (sendState) {
         AndroidSendState.Sending -> "发送中"
-        AndroidSendState.Sent -> if (text.isBlank()) "已发送" else "发送"
         else -> "发送"
     }
 

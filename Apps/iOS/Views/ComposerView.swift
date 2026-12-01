@@ -121,6 +121,9 @@ struct ComposerView: View {
         .onAppear { applyScreenStaysOn() }
         .onChange(of: showsKeepScreenOnToggle) { _, _ in applyScreenStaysOn() }
         .onChange(of: keepsScreenOn) { _, _ in applyScreenStaysOn() }
+        .onChange(of: store.operationNotice) { _, notice in
+            if let notice { showShortNotice(notice.text) }
+        }
     }
 
     private func applyScreenStaysOn() {

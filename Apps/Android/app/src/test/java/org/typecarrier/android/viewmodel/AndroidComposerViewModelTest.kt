@@ -51,6 +51,55 @@ class AndroidComposerViewModelTest {
     }
 
     @Test
+    fun saveDraftConfirmsWithANoticeAndLeavesTheSendButtonIdle() = runBlocking {
+        val viewModel = makeViewModel()
+        val notices = mutableListOf<String>()
+        val collecting = launch(Dispatchers.Unconfined) { viewModel.operationNotices.collect { notices += it } }
+
+        viewModel.updateText("draft text")
+        viewModel.saveDraft().join()
+        collecting.cancel()
+
+        assertEquals(listOf(CarrierCopy.Sender.noticeDraftSaved), notices)
+        assertEquals(AndroidSendState.Idle, viewModel.uiState.value.sendState)
+    }
+
+    @Test
+    fun successfulSendConfirmsWithANoticeAndLeavesTheSendButtonIdle() = runBlocking {
+        val repository = FakeAndroidCarrierRepository().apply { hasTrustToken = true }
+        val viewModel = makeViewModel(repository = repository)
+        viewModel.selectMac(repository.mac)
+        viewModel.connect().join()
+        val notices = mutableListOf<String>()
+        val collecting = launch(Dispatchers.Unconfined) { viewModel.operationNotices.collect { notices += it } }
+
+        viewModel.updateText("hello")
+        viewModel.send().join()
+        collecting.cancel()
+
+        assertEquals(listOf(CarrierCopy.Sender.noticeDelivered), notices)
+        assertEquals(AndroidSendState.Idle, viewModel.uiState.value.sendState)
+    }
+
+    @Test
+    fun failedSendShowsNoSuccessNotice() = runBlocking {
+        val repository = FakeAndroidCarrierRepository().apply { hasTrustToken = true }
+        val viewModel = makeViewModel(repository = repository)
+        viewModel.selectMac(repository.mac)
+        viewModel.connect().join()
+        repository.sendFailure = IllegalStateException("boom")
+        val notices = mutableListOf<String>()
+        val collecting = launch(Dispatchers.Unconfined) { viewModel.operationNotices.collect { notices += it } }
+
+        viewModel.updateText("hello")
+        viewModel.send().join()
+        collecting.cancel()
+
+        assertTrue(notices.isEmpty())
+        assertTrue(viewModel.uiState.value.sendState is AndroidSendState.Failed)
+    }
+
+    @Test
     @Test
     fun editorTextSavedBeforeTheAppWasKilledIsRestored() {
         val file = temporaryFolder.newFile("editor.txt").apply { writeText("没发出去的话") }

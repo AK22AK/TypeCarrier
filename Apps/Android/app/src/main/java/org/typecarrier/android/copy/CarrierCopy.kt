@@ -166,6 +166,18 @@ object CarrierCopy {
          * Key: sender.screen.keepOnDisabled
          */
         const val screenKeepOnDisabled: String = "屏幕恢复自动熄灭"
+
+        /**
+         * 发送成功、收到接收端回执时的短提示。发送按钮只显示“发送”和“发送中”，成功只靠这句提示，不在按钮里留状态。
+         * Key: sender.notice.delivered
+         */
+        const val noticeDelivered: String = "已送达"
+
+        /**
+         * 保存草稿成功、输入框清空时的短提示，免得以为内容丢了。
+         * Key: sender.notice.draftSaved
+         */
+        const val noticeDraftSaved: String = "已存为草稿"
     }
 
     object Receiver {

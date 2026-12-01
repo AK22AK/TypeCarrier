@@ -10,7 +10,6 @@ final class ComposerStore: ObservableObject {
     enum SendState: Equatable {
         case idle
         case sending
-        case sent
         case failed(String)
 
         var diagnosticName: String {
@@ -19,12 +18,16 @@ final class ComposerStore: ObservableObject {
                 "idle"
             case .sending:
                 "sending"
-            case .sent:
-                "sent"
             case .failed:
                 "failed"
             }
         }
+    }
+
+    /// A new value per event, so the same text shown twice in a row still shows again.
+    struct OperationNotice: Equatable {
+        let id = UUID()
+        let text: String
     }
 
     enum ConnectionStatus: Equatable {
@@ -69,6 +72,9 @@ final class ComposerStore: ObservableObject {
     /// Why the last send did not go through, shown under the header like Android does. Only send
     /// failures with user-facing copy; storage errors stay out of the composer.
     @Published private(set) var sendFailureMessage: String?
+    /// A one-line notice for an operation that just succeeded (sent, draft saved), shown above the
+    /// footer for a moment. The send button itself only ever reads 发送 or 发送中.
+    @Published private(set) var operationNotice: OperationNotice?
     @Published private(set) var records: [CarrierRecord] = []
     @Published private(set) var editorResetGeneration = 0
     @Published private(set) var draftLimitErrorMessage: String?
@@ -349,14 +355,7 @@ final class ComposerStore: ObservableObject {
     }
 
     var sendButtonText: String {
-        switch sendState {
-        case .sending:
-            "发送中"
-        case .sent:
-            hasEditorText ? "发送" : "已发送"
-        default:
-            "发送"
-        }
+        sendState == .sending ? "发送中" : "发送"
     }
 
     var drafts: [CarrierRecord] {
@@ -855,7 +854,8 @@ final class ComposerStore: ObservableObject {
         do {
             try recordStore.upsert(record)
             syncRecords()
-            sendState = .sent
+            sendState = .idle
+            operationNotice = OperationNotice(text: CarrierCopy.Sender.noticeDraftSaved)
             if EditorTextReplacementPolicy.shouldClearEditorAfterDraftSave(succeeded: true) {
                 replaceEditorText(
                     "",
@@ -1081,7 +1081,8 @@ final class ComposerStore: ObservableObject {
         }
 
         pendingRecordID = nil
-        sendState = .sent
+        sendState = .idle
+        operationNotice = OperationNotice(text: CarrierCopy.Sender.noticeDelivered)
 
         if let pasteStatus, EditorTextReplacementPolicy.shouldClearEditorAfterDeliveryReceipt(pasteStatus) {
             let rebuildsEditorWhenEmptying = !pendingSendPreservesActiveInputSession
