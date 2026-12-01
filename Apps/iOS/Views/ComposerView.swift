@@ -84,6 +84,20 @@ struct ComposerView: View {
             store.start()
             await requestInitialEditorFocusIfNeeded()
         }
+        .overlay {
+            if let request = store.targetConfirmationRequest {
+                SendTargetConfirmationCard(
+                    request: request,
+                    current: store.selectedTarget,
+                    others: store.connectedReceivers.filter { $0.id != store.selectedTarget?.id },
+                    label: receiverLabel,
+                    onPick: { store.confirmSend(to: $0, request: request) },
+                    onCancel: { store.targetConfirmationRequest = nil }
+                )
+                .transition(.opacity.combined(with: .scale(scale: 0.96)))
+            }
+        }
+        .animation(.easeOut(duration: 0.18), value: store.targetConfirmationRequest)
         .alert(
             "草稿箱已满",
             isPresented: Binding(
@@ -790,6 +804,96 @@ struct ComposerView: View {
 ///   the bubble.
 /// The button never moves or changes size during a gesture, so nothing around it moves.
 /// With the setting off this is a plain button.
+/// Which receiver a send goes to, asked when several are connected (see SendTargetConfirmation).
+/// A small card in the middle of the screen (not of the space above the keyboard), moved up only
+/// when the keyboard would cover it; sized like a system popover. Only the device name is emphasized: on a line of its own, in bold. The buttons
+/// are alike; their text decides.
+private struct SendTargetConfirmationCard: View {
+    let request: TargetConfirmationRequest
+    let current: CarrierPeer?
+    let others: [CarrierPeer]
+    let label: (CarrierPeer) -> String
+    let onPick: (CarrierPeer) -> Void
+    let onCancel: () -> Void
+
+    @State private var cardHeight: CGFloat = 0
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.25)
+                .ignoresSafeArea()
+                .onTapGesture(perform: onCancel)
+                .accessibilityLabel("取消")
+                .accessibilityAddTraits(.isButton)
+
+            // In the middle of the screen; moved up only as far as needed to clear the keyboard.
+            GeometryReader { proxy in
+                let screenMiddle = (proxy.size.height + proxy.safeAreaInsets.top + proxy.safeAreaInsets.bottom) / 2
+                    - proxy.safeAreaInsets.top
+                let lowestMiddle = proxy.size.height - cardHeight / 2 - 12
+                card
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { cardHeight = $0 }
+                    .position(x: proxy.size.width / 2, y: min(screenMiddle, lowestMiddle))
+            }
+        }
+    }
+
+    private var card: some View {
+        VStack(spacing: 16) {
+            title
+            VStack(spacing: 8) {
+                if let current {
+                    choice(CarrierCopy.Sender.sendConfirmTargetSend) { onPick(current) }
+                }
+                ForEach(others) { peer in
+                    choice(CarrierCopy.Sender.sendConfirmTargetSwitch(device: label(peer))) { onPick(peer) }
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 20)
+        .padding(.bottom, 16)
+        .frame(width: 300)
+        .glassEffect(.regular, in: .rect(cornerRadius: 28))
+        .accessibilityAddTraits(.isModal)
+    }
+
+    private func choice(_ text: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(text)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .contentShape(.capsule)
+        }
+        .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: .capsule)
+    }
+
+    /// The copy is one sentence with the device in it; the device goes on a line of its own, and
+    /// so does what follows it (“并回车”).
+    private var title: some View {
+        let device = current.map(label) ?? ""
+        let marker = "\u{0}"
+        let parts = request.title(device: marker).components(separatedBy: marker)
+        let lead = parts.first?.trimmingCharacters(in: .whitespaces) ?? ""
+        let tail = parts.dropFirst().joined().trimmingCharacters(in: .whitespaces)
+        return VStack(spacing: 6) {
+            Text(lead)
+            Text(device)
+                .font(.title3.bold())
+                .lineLimit(2)
+            if !tail.isEmpty {
+                Text(tail)
+            }
+        }
+        .font(.body)
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .combine)
+    }
+}
+
 private struct SendButton: View {
     let title: String
     let isEnabled: Bool

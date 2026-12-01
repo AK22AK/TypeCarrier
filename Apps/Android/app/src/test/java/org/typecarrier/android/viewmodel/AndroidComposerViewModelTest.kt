@@ -31,6 +31,7 @@ import org.typecarrier.android.transport.AndroidV2CarrierClient
 import org.typecarrier.android.transport.CarrierConnectionClosedException
 import org.typecarrier.android.transport.AndroidDiscoveryPrecondition
 import org.typecarrier.android.transport.MacService
+import org.typecarrier.android.transport.disconnectKey
 import org.typecarrier.android.ui.connectionDisplayText
 import uniffi.carrier_core.CoreCloseReason
 import org.typecarrier.android.domain.SendWithReturnGesture
@@ -849,6 +850,105 @@ class AndroidComposerViewModelTest {
     }
 
     @Test
+    fun mostRecentlyUsedConnectedMacBecomesTheTargetAfterRestart() {
+        val firstMac = MacService(name = "First Mac", host = "127.0.0.3", port = 17641, macID = "mac-1")
+        val secondMac = MacService(name = "Other Mac", host = "127.0.0.2", port = 17641, macID = "mac-2")
+        val repository = FakeAndroidCarrierRepository(emptyList()).apply {
+            hasTrustToken = true
+            receiverLastUsedAt = mapOf("mac-1" to 100L, "mac-2" to 200L)
+        }
+        val viewModel = makeViewModel(repository = repository)
+
+        repository.publishServices(listOf(firstMac, secondMac))
+
+        assertEquals(2, viewModel.uiState.value.connectedMacs.size)
+        assertEquals(secondMac.id, viewModel.uiState.value.selectedMac?.id)
+    }
+
+    @Test
+    fun pickedTargetIsNotTakenOverByAMoreRecentlyUsedMac() {
+        val firstMac = MacService(name = "First Mac", host = "127.0.0.3", port = 17641, macID = "mac-1")
+        val secondMac = MacService(name = "Other Mac", host = "127.0.0.2", port = 17641, macID = "mac-2")
+        val repository = FakeAndroidCarrierRepository(emptyList()).apply {
+            hasTrustToken = true
+            receiverLastUsedAt = mapOf("mac-2" to 200L)
+        }
+        val viewModel = makeViewModel(repository = repository)
+        repository.publishServices(listOf(firstMac))
+        assertEquals(firstMac.id, viewModel.uiState.value.selectedMac?.id)
+
+        viewModel.selectMac(firstMac)
+        repository.publishServices(listOf(firstMac, secondMac))
+
+        assertEquals(2, viewModel.uiState.value.connectedMacs.size)
+        assertEquals(firstMac.id, viewModel.uiState.value.selectedMac?.id)
+        assertTrue(repository.receiverLastUsedAt.getValue("mac-1") > 200L)
+    }
+
+    @Test
+    fun sendingRecordsTheTargetAsMostRecentlyUsed() = runBlocking {
+        val repository = FakeAndroidCarrierRepository(emptyList()).apply { hasTrustToken = true }
+        val viewModel = makeViewModel(repository = repository)
+        repository.publishServices(listOf(repository.mac))
+        repository.receiverLastUsedAt = emptyMap()
+
+        viewModel.updateText("hello")
+        viewModel.send().join()
+
+        assertTrue(repository.mac.disconnectKey in repository.receiverLastUsedAt)
+    }
+
+    @Test
+    fun firstSendWithTwoConnectedMacsAsksWhichOneThenSendsThere() = runBlocking {
+        val firstMac = MacService(name = "First Mac", host = "127.0.0.3", port = 17641, macID = "mac-1")
+        val secondMac = MacService(name = "Other Mac", host = "127.0.0.2", port = 17641, macID = "mac-2")
+        val repository = FakeAndroidCarrierRepository(emptyList()).apply { hasTrustToken = true }
+        val viewModel = makeViewModel(repository = repository)
+        repository.publishServices(listOf(firstMac, secondMac))
+
+        viewModel.updateText("hello")
+        viewModel.send(pressesReturn = true).join()
+
+        assertEquals(0, repository.sendAttempts)
+        assertEquals(AndroidTargetConfirmation(pressesReturn = true), viewModel.uiState.value.targetConfirmation)
+
+        viewModel.confirmSend(secondMac)?.join()
+
+        assertNull(viewModel.uiState.value.targetConfirmation)
+        assertEquals(secondMac.id, repository.lastSendTarget?.id)
+        assertEquals(CarrierPostPasteAction.PressReturn, repository.lastPostPasteAction)
+
+        viewModel.updateText("again")
+        viewModel.send().join()
+        assertNull(viewModel.uiState.value.targetConfirmation)
+        assertEquals(2, repository.sendAttempts)
+    }
+
+    @Test
+    fun sendAfterIdleAsksAgainAndCancelKeepsText() = runBlocking {
+        var now = 0L
+        val firstMac = MacService(name = "First Mac", host = "127.0.0.3", port = 17641, macID = "mac-1")
+        val secondMac = MacService(name = "Other Mac", host = "127.0.0.2", port = 17641, macID = "mac-2")
+        val repository = FakeAndroidCarrierRepository(emptyList()).apply { hasTrustToken = true }
+        val viewModel = makeViewModel(repository = repository, nowMillis = { now }, sendTargetConfirmationIdleMillis = 100)
+        repository.publishServices(listOf(firstMac, secondMac))
+        viewModel.selectMac(firstMac)
+
+        viewModel.updateText("hello")
+        viewModel.send().join()
+        assertEquals(1, repository.sendAttempts)
+
+        now = 250
+        viewModel.updateText("later")
+        viewModel.send().join()
+        assertEquals(AndroidTargetConfirmation(pressesReturn = false), viewModel.uiState.value.targetConfirmation)
+        viewModel.dismissTargetConfirmation()
+        assertNull(viewModel.uiState.value.targetConfirmation)
+        assertEquals(1, repository.sendAttempts)
+        assertEquals("later", viewModel.uiState.value.text)
+    }
+
+    @Test
     fun disconnectedMacStaysDisconnectedUntilReconnected() {
         val secondMac = MacService(name = "Other Mac", host = "127.0.0.2", port = 17641, macID = "mac-2")
         val repository = FakeAndroidCarrierRepository(emptyList()).apply { hasTrustToken = true }
@@ -1315,6 +1415,8 @@ class AndroidComposerViewModelTest {
         backgroundDisconnectGraceMillis: Long = AndroidComposerViewModel.BACKGROUND_DISCONNECT_GRACE_MILLIS,
         editorAutosaveStore: AndroidEditorAutosaveStore? = null,
         editorAutosaveSchedule: EditorAutosaveSchedule = EditorAutosaveSchedule(),
+        nowMillis: () -> Long = { System.nanoTime() / 1_000_000 },
+        sendTargetConfirmationIdleMillis: Long = AndroidComposerViewModel.SEND_TARGET_CONFIRMATION_IDLE_MILLIS,
     ): AndroidComposerViewModel {
         val recordsFile = temporaryFolder.newFile("records.json").also(File::delete)
         val diagnosticsFile = temporaryFolder.newFile("diagnostics.jsonl").also(File::delete)
@@ -1330,6 +1432,8 @@ class AndroidComposerViewModelTest {
             backgroundDisconnectGraceMillis = backgroundDisconnectGraceMillis,
             editorAutosaveStore = editorAutosaveStore,
             editorAutosaveSchedule = editorAutosaveSchedule,
+            nowMillis = nowMillis,
+            sendTargetConfirmationIdleMillis = sendTargetConfirmationIdleMillis,
         )
     }
 }
@@ -1358,6 +1462,7 @@ private class FakeAndroidCarrierRepository(
     override var showsKeepScreenOnToggle: Boolean = false
     override var keepsScreenOn: Boolean = false
     override var disconnectedMacIDs: Set<String> = emptySet()
+    override var receiverLastUsedAt: Map<String, Long> = emptyMap()
     var hasTrustToken = false
     var trustedServices: List<MacService>? = null
     var sendFailure: Throwable? = null

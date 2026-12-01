@@ -92,6 +92,11 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
@@ -198,6 +203,7 @@ import org.typecarrier.android.viewmodel.AndroidSelfCheckFinding
 import org.typecarrier.android.viewmodel.AndroidSelfCheckSeverity
 import org.typecarrier.android.viewmodel.AndroidOperationNotice
 import org.typecarrier.android.viewmodel.AndroidSendState
+import org.typecarrier.android.viewmodel.AndroidTargetConfirmation
 import org.typecarrier.android.viewmodel.screenStaysOn
 import org.typecarrier.android.viewmodel.AndroidComposerViewModel
 
@@ -410,6 +416,86 @@ fun TypeCarrierApp(viewModel: AndroidComposerViewModel) {
                 }
             }
         }
+    }
+
+    state.targetConfirmation?.let { request ->
+        SendTargetConfirmationDialog(
+            state = state,
+            request = request,
+            onPick = { viewModel.confirmSend(it) },
+            onDismiss = viewModel::dismissTargetConfirmation,
+        )
+    }
+}
+
+/**
+ * Same as iOS: which connected receiver this send goes to, as a small card in the middle of the
+ * screen. Only the device name is emphasized: on a line of its own, in bold. The buttons are alike.
+ */
+@Composable
+private fun SendTargetConfirmationDialog(
+    state: AndroidComposerUiState,
+    request: AndroidTargetConfirmation,
+    onPick: (MacService) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val current = state.connectedMacs.firstOrNull { it.id == state.selectedMac?.id }
+    val others = state.connectedMacs.filter { it.id != current?.id }
+    val marker = "\u0000"
+    val parts = (
+        if (request.pressesReturn) {
+            CarrierCopy.Sender.sendConfirmTargetWithReturn(marker)
+        } else {
+            CarrierCopy.Sender.sendConfirmTarget(marker)
+        }
+    ).split(marker)
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(28.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            modifier = Modifier.width(300.dp),
+        ) {
+            Column(
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(parts.first().trim(), style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center)
+                Text(
+                    current?.name.orEmpty(),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    modifier = Modifier.padding(vertical = 6.dp),
+                )
+                // What follows the device (“并回车”) gets a line of its own too.
+                parts.drop(1).joinToString("").trim().takeIf { it.isNotEmpty() }?.let { tail ->
+                    Text(tail, style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center)
+                }
+                Spacer(Modifier.height(16.dp))
+                current?.let { mac ->
+                    ConfirmationChoice(CarrierCopy.Sender.sendConfirmTargetSend) { onPick(mac) }
+                }
+                others.forEach { mac ->
+                    Spacer(Modifier.height(8.dp))
+                    ConfirmationChoice(CarrierCopy.Sender.sendConfirmTargetSwitch(mac.name)) { onPick(mac) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConfirmationChoice(text: String, onClick: () -> Unit) {
+    FilledTonalButton(
+        onClick = onClick,
+        colors = ButtonDefaults.filledTonalButtonColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+        ),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
+    ) {
+        Text(text, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 

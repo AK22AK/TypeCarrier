@@ -75,6 +75,22 @@ public enum CarrierCopy {
         /// Key: sender.send.targetRequired
         public static let sendTargetRequired = "请选择发送目标。"
 
+        /// 连着多台接收端时，发送前确认目标的弹窗标题；{device} 是当前目标。界面把 {device} 单独放一行并加粗，前后的文字各占一行，所以不加问号或“吗”。下面一个按钮 send.confirmTargetSend 发给它，其余每台已连接的设备一个 send.confirmTargetSwitch。
+        /// Key: sender.send.confirmTarget
+        public static func sendConfirmTarget(device: String) -> String { "是否确认发送到 \(device)" }
+
+        /// 同 send.confirmTarget，用于发送并回车；“并回车”在设备名下面单独一行，回车发错设备的代价更大。
+        /// Key: sender.send.confirmTargetWithReturn
+        public static func sendConfirmTargetWithReturn(device: String) -> String { "是否确认发送到 \(device) 并回车" }
+
+        /// 发送目标确认弹窗里，发给当前目标的按钮。不说“发送”，标题已经说清是发送还是发送并回车。
+        /// Key: sender.send.confirmTargetSend
+        public static let sendConfirmTargetSend = "确认"
+
+        /// 发送目标确认弹窗里，改发到另一台已连接设备的按钮；点了它也成为之后的发送目标。
+        /// Key: sender.send.confirmTargetSwitch
+        public static func sendConfirmTargetSwitch(device: String) -> String { "改为 \(device)" }
+
         /// 文本已发出，但在等待时间内没有收到对方的确认回执。文本可能已送达，也可能没有，所以不自动重发。
         /// Key: sender.send.noReceipt
         public static let sendNoReceipt = "未收到接收端确认，文本可能未送达。"

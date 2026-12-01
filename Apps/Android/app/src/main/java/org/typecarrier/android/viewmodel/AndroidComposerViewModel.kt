@@ -29,6 +29,8 @@ import org.typecarrier.android.domain.AndroidRecordStatus
 import org.typecarrier.android.domain.CarrierPayloadPolicy
 import org.typecarrier.android.domain.EditorAutosaveSchedule
 import org.typecarrier.android.domain.EditorTextReplacementPolicy
+import org.typecarrier.android.domain.ReceiverTargetPreference
+import org.typecarrier.android.domain.SendTargetConfirmation
 import org.typecarrier.android.domain.TextEditHistory
 import org.typecarrier.android.protocol.CarrierDeliveryReceipt
 import org.typecarrier.android.protocol.CarrierPostPasteAction
@@ -92,7 +94,11 @@ data class AndroidComposerUiState(
     val diagnostics: List<AndroidDiagnosticEvent> = emptyList(),
     /** True after discovery ran out without a connection and was stopped until the person retries. */
     val searchTimedOut: Boolean = false,
+    /** A send waiting for the person to confirm which receiver it goes to (see SendTargetConfirmation). */
+    val targetConfirmation: AndroidTargetConfirmation? = null,
 )
+
+data class AndroidTargetConfirmation(val pressesReturn: Boolean)
 
 /**
  * Why connecting failed, from the person's point of view: what they should check differs.
@@ -150,12 +156,16 @@ class AndroidComposerViewModel(
     /** The editor text on disk, restored at launch after the app was killed or crashed. */
     private val editorAutosaveStore: AndroidEditorAutosaveStore? = null,
     private val editorAutosaveSchedule: EditorAutosaveSchedule = EditorAutosaveSchedule(),
-    /** Monotonic milliseconds, for when the editor text is due to be saved. */
+    /** Monotonic milliseconds, for when the editor text is due to be saved and sends were confirmed. */
     private val nowMillis: () -> Long = { System.nanoTime() / 1_000_000 },
+    sendTargetConfirmationIdleMillis: Long = SEND_TARGET_CONFIRMATION_IDLE_MILLIS,
 ) {
+    private val sendTargetConfirmation = SendTargetConfirmation(sendTargetConfirmationIdleMillis)
+
     companion object {
         private const val maximumDraftCount = 99
         const val SEARCH_TIMEOUT_MILLIS = CarrierTiming.SEARCH_TIMEOUT_MILLIS
+        const val SEND_TARGET_CONFIRMATION_IDLE_MILLIS = CarrierTiming.SEND_TARGET_CONFIRMATION_IDLE_MILLIS
         /** Wait before each redial of a paired receiver; the last value repeats (Configs/timing.toml). */
         val RECONNECT_BACKOFF_MILLIS: List<Long> = CarrierTiming.RECONNECT_BACKOFF_MILLIS
         /** Established connections survive this long in the background, then all close. */
@@ -195,6 +205,11 @@ class AndroidComposerViewModel(
     private var connectedMac: MacService? = null
     private var autoConnectAttemptedServiceIDs: Set<String> = emptySet()
     private var autoSelectedServiceID: String? = null
+    /**
+     * The person picked a target or sent in this session. Until then a more recently used computer
+     * that connects later takes over the target (see [ReceiverTargetPreference]).
+     */
+    private var targetSettled = false
     /** Paired computers being connected in the background (see connectOtherPairedMacs), by service ID. */
     private val backgroundDials = mutableSetOf<String>()
     /** Background connects already tried while the computer stayed listed; tried again when it reappears or drops. */
@@ -308,11 +323,19 @@ class AndroidComposerViewModel(
             lastConnectedIDs = connected.map { it.id }.toSet()
             _uiState.update { current ->
                 val holdsStatus = current.isBusy || repairInProgress
-                // Like iOS, the first computer to connect becomes the target when none is chosen yet.
+                // Like iOS: with no target yet, the most recently used connected computer becomes it
+                // (the first to connect when none was used); until the person picks or sends, one
+                // used more recently that connects later takes over.
                 val chosen = current.selectedMac?.takeUnless { selected ->
                     selected.id == autoSelectedServiceID && connected.none { it.id == selected.id }
                 }
-                val adopted = connected.firstOrNull()?.takeIf { chosen == null && !holdsStatus }
+                val lastUsed = repository.receiverLastUsedAt
+                val preferred = ReceiverTargetPreference.mostRecentlyUsed(connected, lastUsed) { it.disconnectKey }
+                val takesOver = chosen != null && preferred != null && !targetSettled &&
+                    connected.any { it.id == chosen.id } &&
+                    ReceiverTargetPreference.usedAt(preferred, lastUsed) { it.disconnectKey } >
+                    ReceiverTargetPreference.usedAt(chosen, lastUsed) { it.disconnectKey }
+                val adopted = preferred?.takeIf { !holdsStatus && (chosen == null || takesOver) }
                 if (adopted != null) autoSelectedServiceID = null
                 connectedMac = connected.firstOrNull { it.id == (adopted ?: current.selectedMac)?.id }
                 val selected = connectedMac ?: current.selectedMac
@@ -417,10 +440,10 @@ class AndroidComposerViewModel(
      * the phone leave right away. They are reconnected quietly when the app returns.
      */
     fun handleAppEnteredBackground() {
+        saveEditorTextNow()
         appInForeground = false
         backgroundEnteredAtNanos = System.nanoTime()
         cancelSearchTimeout()
-        saveEditorTextNow()
         repository.stopDiscovery()
         backgroundDisconnectJob?.cancel()
         backgroundDisconnectJob = scope.launch {
@@ -556,6 +579,9 @@ class AndroidComposerViewModel(
         userDisconnected = false
         connectedMac = repository.connectedServices.value.firstOrNull { it.id == service.id }
         autoSelectedServiceID = null
+        targetSettled = true
+        recordReceiverUse(service)
+        sendTargetConfirmation.confirm(service.id, _uiState.value.connectedMacs.map { it.id }, nowMillis())
         _uiState.update {
             it.copy(
                 selectedMac = service,
@@ -612,6 +638,14 @@ class AndroidComposerViewModel(
     private fun isUserDisconnected(service: MacService): Boolean =
         service.disconnectKey in repository.disconnectedMacIDs
 
+    private fun recordReceiverUse(service: MacService) {
+        repository.receiverLastUsedAt = ReceiverTargetPreference.recorded(
+            repository.receiverLastUsedAt,
+            service.disconnectKey,
+            System.currentTimeMillis(),
+        )
+    }
+
     private fun setUserDisconnected(service: MacService, disconnected: Boolean) {
         val key = service.disconnectKey
         val current = repository.disconnectedMacIDs
@@ -630,15 +664,15 @@ class AndroidComposerViewModel(
         live.filter { it.matchesReceiver(service) }.forEach(repository::closeConnection)
         val stillConnected = live.filterNot { it.matchesReceiver(service) }
         lastConnectedIDs = stillConnected.map { it.id }.toSet()
+        val next = ReceiverTargetPreference.mostRecentlyUsed(stillConnected, repository.receiverLastUsedAt) { it.disconnectKey }
         if (wasSelected) {
-            connectedMac = stillConnected.firstOrNull()
+            connectedMac = next
             autoSelectedServiceID = null
         }
         _uiState.update {
             if (!wasSelected) {
                 it.copy(trustedMacs = repository.trustedMacs, connectedMacs = stillConnected)
             } else {
-                val next = stillConnected.firstOrNull()
                 it.copy(
                     trustedMacs = repository.trustedMacs,
                     connectedMacs = stillConnected,
@@ -1189,7 +1223,23 @@ class AndroidComposerViewModel(
 
 
     /** Sends the editor text; with [pressesReturn] the Mac presses Return after pasting. */
-    fun send(pressesReturn: Boolean = false): Job = scope.launch {
+    /** The person picked [service] in the send confirmation: it becomes the target and the send goes on. */
+    fun confirmSend(service: MacService): Job? {
+        val request = _uiState.value.targetConfirmation ?: return null
+        _uiState.update { it.copy(targetConfirmation = null) }
+        if (_uiState.value.connectedMacs.none { it.id == service.id }) {
+            failSend(CarrierCopy.Sender.sendNoConnection)
+            return null
+        }
+        selectMac(service)
+        return send(request.pressesReturn, targetConfirmed = true)
+    }
+
+    fun dismissTargetConfirmation() {
+        _uiState.update { it.copy(targetConfirmation = null) }
+    }
+
+    fun send(pressesReturn: Boolean = false, targetConfirmed: Boolean = false): Job = scope.launch {
         val state = _uiState.value
         // Same order as iOS: empty, then too long, then the rest.
         if (!state.canSend) {
@@ -1201,6 +1251,16 @@ class AndroidComposerViewModel(
                 },
             )
             return@launch
+        }
+
+        val liveTarget = (state.selectedMac ?: connectedMac)?.takeIf { target -> state.connectedMacs.any { it.id == target.id } }
+        if (liveTarget != null) {
+            val receiverIDs = state.connectedMacs.map { it.id }
+            if (!targetConfirmed && sendTargetConfirmation.needsConfirmation(receiverIDs, liveTarget.id, nowMillis())) {
+                _uiState.update { it.copy(targetConfirmation = AndroidTargetConfirmation(pressesReturn)) }
+                return@launch
+            }
+            sendTargetConfirmation.confirm(liveTarget.id, receiverIDs, nowMillis())
         }
 
         val textToSend = state.text
@@ -1222,6 +1282,7 @@ class AndroidComposerViewModel(
         _uiState.update { it.copy(isBusy = true, sendState = AndroidSendState.Sending).withDerivedValues(repository) }
 
         val target = state.selectedMac ?: connectedMac
+        targetSettled = true
         runCatching {
             sendOnLiveConnection(
                 target = target ?: throw CarrierUserFacingException(CarrierCopy.Sender.sendTargetRequired),
@@ -1235,6 +1296,7 @@ class AndroidComposerViewModel(
             )
         }.onSuccess { receipt ->
             receipt?.detail?.let { recordDiagnostic("send.receiptDetail", it) }
+            target?.let(::recordReceiverUse)
             val detail = if (receipt == null) CarrierCopy.Sender.deliverySent else CarrierCopy.Sender.deliveryReceived
             updateRecord(
                 record.copy(
@@ -1367,6 +1429,8 @@ class AndroidComposerViewModel(
     fun exportDiagnosticsFile(directory: File): File = diagnosticLogStore.exportFile(directory)
 
     fun close() {
+        saveEditorTextNow()
+        editorTextJob.cancel()
         cancelSearchTimeout()
         backgroundDisconnectJob?.cancel()
         redialJobs.values.forEach { it.cancel() }
@@ -1376,8 +1440,6 @@ class AndroidComposerViewModel(
         discoveryErrorJob.cancel()
         discoveryPreconditionJob.cancel()
         pairingPromptJob.cancel()
-        saveEditorTextNow()
-        editorTextJob.cancel()
         repository.close()
     }
 

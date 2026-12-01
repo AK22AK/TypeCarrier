@@ -97,7 +97,11 @@ final class ComposerStore: ObservableObject {
     let systemDeviceNameIsGeneric: Bool
     private let senderDeviceID: String
     @Published private(set) var targetSelection: ReceiverTargetSelection
+    /// A send waiting for the person to confirm which receiver it goes to (see SendTargetConfirmation).
+    @Published var targetConfirmationRequest: TargetConfirmationRequest?
+    private var sendTargetConfirmation = SendTargetConfirmation()
     private let userDefaults: UserDefaults
+    private let receiverUsage: ReceiverUsageHistory
     private let displayNamePreference: DeviceNamePreference
     private let deliveryConfirmationWait: DeliveryConfirmationWait
     private var pendingRecordID: UUID?
@@ -134,6 +138,7 @@ final class ComposerStore: ObservableObject {
         self.backgroundDisconnectGraceSeconds = backgroundDisconnectGraceSeconds
         deliveryConfirmationWait = DeliveryConfirmationWait(timeout: deliveryConfirmationTimeout)
         self.userDefaults = userDefaults
+        receiverUsage = ReceiverUsageHistory(defaults: userDefaults)
         self.systemDeviceName = systemDeviceName
         // Without the user-assigned-device-name entitlement iOS reports only the model ("iPhone").
         systemDeviceNameIsGeneric = systemDeviceName.trimmingCharacters(in: .whitespacesAndNewlines) == systemDeviceModel
@@ -277,7 +282,10 @@ final class ComposerStore: ObservableObject {
     }
 
     var connectedReceivers: [CarrierPeer] {
-        carrierService.connectedPeers.filter { $0.role == .receiver }
+        #if DEBUG
+        if debugScenario == .confirmTarget { return ComposerDebugScenario.sampleReceivers }
+        #endif
+        return carrierService.connectedPeers.filter { $0.role == .receiver }
     }
 
     var selectedTarget: CarrierPeer? { targetSelection.target(in: connectedReceivers) }
@@ -325,10 +333,27 @@ final class ComposerStore: ObservableObject {
     func selectReceiver(_ peer: CarrierPeer) {
         guard connectedReceivers.contains(where: { $0.id == peer.id }) else { return }
         targetSelection.select(peer)
+        receiverUsage.record(peer.id)
+        sendTargetConfirmation.confirm(targetID: peer.id, receiverIDs: connectedReceivers.map(\.id))
+    }
+
+    /// The person picked `peer` in the send confirmation: it becomes the target and the send goes on.
+    func confirmSend(to peer: CarrierPeer, request: TargetConfirmationRequest) {
+        targetConfirmationRequest = nil
+        guard connectedReceivers.contains(where: { $0.id == peer.id }) else {
+            failSend(CarrierCopy.Sender.sendNoConnection)
+            return
+        }
+        selectReceiver(peer)
+        send(
+            preservesActiveInputSession: request.preservesActiveInputSession,
+            postPasteAction: request.postPasteAction,
+            targetConfirmed: true
+        )
     }
 
     private func reconcileTargets() {
-        targetSelection.reconcile(connected: connectedReceivers)
+        targetSelection.reconcile(connected: connectedReceivers, lastUsed: receiverUsage.lastUsed)
     }
 
     var connectionFailureMessage: String? {
@@ -510,7 +535,7 @@ final class ComposerStore: ObservableObject {
                 // Consume each published snapshot directly so rapid disconnect/reconnect
                 // events cannot be collapsed into a later service state.
                 guard let self else { return }
-                self.targetSelection.reconcile(connected: peers)
+                self.targetSelection.reconcile(connected: peers, lastUsed: self.receiverUsage.lastUsed)
                 let intended = Set(self.carrierService.disconnectedReceiverIDs.map(CarrierV2Client.peerID(forDeviceID:)))
                 self.reconnectHold.update(connected: peers.filter { $0.role == .receiver }, intendedDisconnects: intended)
             }
@@ -742,7 +767,8 @@ final class ComposerStore: ObservableObject {
 
     func send(
         preservesActiveInputSession: Bool = false,
-        postPasteAction: CarrierPostPasteAction? = nil
+        postPasteAction: CarrierPostPasteAction? = nil,
+        targetConfirmed: Bool = false
     ) {
         guard CarrierPayload.hasContent(text) else {
             sendState = .failed(CarrierCopy.Sender.sendEmpty)
@@ -760,6 +786,16 @@ final class ComposerStore: ObservableObject {
             failSend(CarrierCopy.Sender.sendNoConnection)
             return
         }
+        let receiverIDs = connectedReceivers.map(\.id)
+        if !targetConfirmed, sendTargetConfirmation.needsConfirmation(receiverIDs: receiverIDs, targetID: target.id) {
+            targetConfirmationRequest = TargetConfirmationRequest(
+                postPasteAction: postPasteAction,
+                preservesActiveInputSession: preservesActiveInputSession
+            )
+            return
+        }
+        sendTargetConfirmation.confirm(targetID: target.id, receiverIDs: receiverIDs)
+        targetSelection.markSent()
         let textToSend = text
         let payload = CarrierPayload(text: textToSend, postPasteAction: postPasteAction)
         let now = Date()
@@ -799,6 +835,7 @@ final class ComposerStore: ObservableObject {
                 payload,
                 sender: CarrierDeviceIdentity(displayName: senderDisplayName, deviceID: senderDeviceID)
             ), to: target.id)
+            receiverUsage.record(target.id)
             updateRecord(
                 id: record.id,
                 status: .sent,
@@ -1224,14 +1261,20 @@ final class ComposerStore: ObservableObject {
 /// `-TCDebugScenario <name>`. It only changes what the composer shows; nothing is stored or sent.
 enum ComposerDebugScenario: String {
     case notFound, connecting, connected, reconnecting, sendFailed
+    /// Two receivers connected and the send-and-Return confirmation open, for screenshots.
+    case confirmTarget
 
     static let sampleDevice = "MacBook Pro"
+    static let sampleReceivers = [
+        CarrierPeer(id: "v2:debug-macbook-pro", displayName: sampleDevice, role: .receiver),
+        CarrierPeer(id: "v2:debug-mac-mini", displayName: "Mac mini", role: .receiver),
+    ]
 
     var status: ComposerStore.ConnectionStatus {
         switch self {
         case .notFound: .notFound
         case .connecting, .reconnecting: .connecting
-        case .connected, .sendFailed: .connected
+        case .connected, .sendFailed, .confirmTarget: .connected
         }
     }
 
@@ -1239,7 +1282,7 @@ enum ComposerDebugScenario: String {
         switch self {
         case .notFound: CarrierCopy.Sender.searchTimedOutTitle
         case .reconnecting: CarrierCopy.Sender.connectReconnecting(device: Self.sampleDevice)
-        case .connecting, .connected, .sendFailed: Self.sampleDevice
+        case .connecting, .connected, .sendFailed, .confirmTarget: Self.sampleDevice
         }
     }
 
@@ -1268,6 +1311,26 @@ extension ComposerStore {
             sendState = .failed(CarrierCopy.Sender.sendNoReceipt)
             sendFailureMessage = CarrierCopy.Sender.sendNoReceipt
         }
+        if debugScenario == .confirmTarget {
+            text = "示例：要发到 Mac 上的一段文字"
+            targetSelection.reconcile(connected: ComposerDebugScenario.sampleReceivers)
+            // After the first frame, or the dialog would not be presented.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+                self?.targetConfirmationRequest = TargetConfirmationRequest(postPasteAction: .pressReturn, preservesActiveInputSession: false)
+            }
+        }
     }
 }
 #endif
+
+struct TargetConfirmationRequest: Identifiable, Equatable {
+    let id = UUID()
+    let postPasteAction: CarrierPostPasteAction?
+    let preservesActiveInputSession: Bool
+
+    func title(device: String) -> String {
+        postPasteAction == .pressReturn
+            ? CarrierCopy.Sender.sendConfirmTargetWithReturn(device: device)
+            : CarrierCopy.Sender.sendConfirmTarget(device: device)
+    }
+}

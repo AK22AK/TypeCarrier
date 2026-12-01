@@ -69,6 +69,8 @@ interface AndroidCarrierRepository : Closeable {
     var keepsScreenOn: Boolean
     /** Paired computers the person disconnected ([disconnectKey]); not connected again until they ask. */
     var disconnectedMacIDs: Set<String>
+    /** When each receiver ([disconnectKey]) was last picked or sent to, in epoch millis. */
+    var receiverLastUsedAt: Map<String, Long>
 
     fun startDiscovery()
     fun stopDiscovery()
@@ -172,6 +174,16 @@ class AndroidCarrierRepositoryImpl(
         get() = prefs.getStringSet("disconnected_mac_ids", emptySet()).orEmpty().toSet()
         set(value) {
             prefs.edit().putStringSet("disconnected_mac_ids", value).apply()
+        }
+
+    override var receiverLastUsedAt: Map<String, Long>
+        get() = prefs.getStringSet("receiver_last_used_at", emptySet()).orEmpty().mapNotNull { entry ->
+            val separator = entry.lastIndexOf('\t')
+            if (separator <= 0) return@mapNotNull null
+            entry.substring(separator + 1).toLongOrNull()?.let { entry.substring(0, separator) to it }
+        }.toMap()
+        set(value) {
+            prefs.edit().putStringSet("receiver_last_used_at", value.map { "${it.key}\t${it.value}" }.toSet()).apply()
         }
 
     override var launchesIntoInputMode: Boolean
