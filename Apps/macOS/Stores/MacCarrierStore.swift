@@ -389,6 +389,7 @@ final class MacCarrierStore: ObservableObject {
         pasteQueue.enqueue { [weak self] in
             guard let self else { return }
             self.refreshAccessibilityStatus()
+            let targetApp = NSWorkspace.shared.frontmostApplication
             let result = await self.pasteInjector.paste(text: text, restoreDelay: restoreDelay, postPasteAction: postPasteAction)
             self.lastPasteResult = result
             self.recordPasteDiagnostic(result, peerName: sourceDeviceName)
@@ -397,6 +398,8 @@ final class MacCarrierStore: ObservableObject {
                 record.status = Self.recordStatus(for: result.pasteStatus)
                 record.updatedAt = result.date
                 record.detail = result.status
+                record.targetAppName = targetApp?.localizedName
+                record.targetBundleIdentifier = targetApp?.bundleIdentifier
                 do {
                     try recordStore.upsert(record)
                     self.syncRecords()
@@ -587,7 +590,9 @@ extension MacCarrierStore {
                 status: .pasteFailed,
                 text: "截图用的示例文本：这条记录到达了，但自动粘贴没有成功。",
                 detail: "当前焦点 TextEdit AXTextArea 未接受 Command-V",
-                sourceDeviceName: "iPhone"
+                sourceDeviceName: "iPhone",
+                targetAppName: "微信",
+                targetBundleIdentifier: "com.tencent.xinWeChat"
             ), at: 0)
         }
         refreshAccessibilityStatus()

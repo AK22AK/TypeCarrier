@@ -25,6 +25,30 @@ final class CarrierRecordStoreTests: XCTestCase {
         XCTAssertEqual(reloaded.records.first?.sourceDeviceName, "jzj iPhone")
     }
 
+    func testTargetAppRoundTripsAndOlderRecordsDecodeWithoutIt() throws {
+        let url = try temporaryStoreURL()
+        let store = try CarrierRecordStore(fileURL: url, limit: 200)
+        let record = CarrierRecord(
+            kind: .incoming,
+            status: .pastePosted,
+            text: "hello",
+            targetAppName: "微信",
+            targetBundleIdentifier: "com.tencent.xinWeChat"
+        )
+        try store.upsert(record)
+        let reloaded = try CarrierRecordStore(fileURL: url, limit: 200)
+        XCTAssertEqual(reloaded.records.first?.targetAppName, "微信")
+        XCTAssertEqual(reloaded.records.first?.targetBundleIdentifier, "com.tencent.xinWeChat")
+
+        var legacy = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(record)) as? [String: Any])
+        legacy.removeValue(forKey: "targetAppName")
+        legacy.removeValue(forKey: "targetBundleIdentifier")
+        let decoded = try JSONDecoder().decode(CarrierRecord.self, from: JSONSerialization.data(withJSONObject: legacy))
+        XCTAssertNil(decoded.targetAppName)
+        XCTAssertNil(decoded.targetBundleIdentifier)
+        XCTAssertEqual(decoded.text, "hello")
+    }
+
     func testStoreUpdatesDeletesAndPrunesNewestRecords() throws {
         let url = try temporaryStoreURL()
         let store = try CarrierRecordStore(fileURL: url, limit: 3)

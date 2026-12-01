@@ -158,11 +158,17 @@ private struct ReceivedRecordRow: View {
                         .accessibilityLabel(CarrierCopy.Receiver.recordPasteFailed)
                 }
                 Text(recordMetadataText)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
                     .monospacedDigit()
+                if let targetAppName = record.targetAppName, !targetAppName.isEmpty {
+                    TargetAppLabel(name: targetAppName, bundleIdentifier: record.targetBundleIdentifier, iconSize: 13, iconOnly: true)
+                        .layoutPriority(1)
+                        .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 2 }
+                }
                 Spacer(minLength: 0)
             }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
         }
         .padding(.vertical, 6)
         .padding(.horizontal, 4)
@@ -297,6 +303,13 @@ struct ReceivedRecordDetail: View {
     private var timestampMetadata: some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(receivedMetadataText)
+
+            if let targetAppName = record.targetAppName, !targetAppName.isEmpty {
+                HStack(spacing: 4) {
+                    Text("粘贴到")
+                    TargetAppLabel(name: targetAppName, bundleIdentifier: record.targetBundleIdentifier)
+                }
+            }
 
             if hasVisibleModificationTimestamp {
                 Text("修改于 \(CarrierRecordTimestampFormatter.historyListText(for: record.updatedAt))")
