@@ -198,11 +198,11 @@ struct ComposerView: View {
         ToolbarItem(placement: .topBarTrailing) {
             historyButton
                 .overlay(alignment: .topTrailing) {
-                    // 角标放在按钮外层：放进 label 会被玻璃按钮的前景处理染成半透明。
+                    // 角标挂在按钮上，随按钮一起出现、隐藏和被菜单遮住。
                     if store.draftCount > 0 {
-                        // 按系统角标的位置：左缘过图标中线、骑在图标右上角上，而不是贴在按钮框外。
+                        // 和 Android 的 Material 角标一样：压住图标右上角一块。
                         DraftCountBadge(count: store.draftCount)
-                            .offset(x: 1, y: 0)
+                            .offset(x: -4, y: 0)
                             .allowsHitTesting(false)
                     }
                 }
@@ -1042,13 +1042,14 @@ private struct DraftCountBadge: View {
 
     var body: some View {
         Text(count > 99 ? "99+" : "\(count)")
-            .font(.system(size: 12, weight: .regular))
+            .font(.system(size: 12, weight: .semibold))
             .monospacedDigit()
             .foregroundStyle(.white)
             .lineLimit(1)
             .padding(.horizontal, 5)
             .frame(minWidth: 18, minHeight: 18)
-            .background(Color(uiColor: .systemRed), in: .capsule)
+            // 工具栏玻璃会把角标往白色提亮约三成：底色先取接近纯红，提亮后落在系统红附近，白字才清楚。
+            .background(Color(red: 1, green: 0.02, blue: 0), in: .capsule)
             .compositingGroup()
             .accessibilityHidden(true)
     }
