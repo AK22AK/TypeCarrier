@@ -102,8 +102,11 @@ struct ComposerView: View {
         .onChange(of: isEditorFocused) { _, isFocused in
             if isFocused {
                 collapseHeaderForEditing()
-            } else if !pendingEditorRefocus {
-                restoreHeaderAfterEditing()
+            } else {
+                store.saveEditorTextNow()
+                if !pendingEditorRefocus {
+                    restoreHeaderAfterEditing()
+                }
             }
         }
         .onChange(of: store.editorResetGeneration) { oldValue, newValue in

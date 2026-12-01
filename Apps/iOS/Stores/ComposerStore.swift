@@ -52,6 +52,10 @@ final class ComposerStore: ObservableObject {
 
     @Published var text = "" {
         didSet {
+            if text != oldValue {
+                scheduleEditorTextSave()
+            }
+
             guard shouldRecordTextChange else {
                 return
             }
@@ -75,6 +79,10 @@ final class ComposerStore: ObservableObject {
     @Published private(set) var carrierService: CarrierV2Client
     let debugDiagnosticLogFileURL: URL?
     private let recordStore: ComposerRecordStore?
+    /// The editor text on disk, restored at launch after the app was killed or crashed.
+    private let editorAutosave: EditorAutosaveStore?
+    private var editorAutosaveSchedule = EditorAutosaveSchedule()
+    private var editorAutosaveTask: Task<Void, Never>?
     private let systemDeviceName: String
     /// The system gave only the model name, not the one the person set.
     let systemDeviceNameIsGeneric: Bool
@@ -127,6 +135,8 @@ final class ComposerStore: ObservableObject {
             backgroundDisconnectGraceSeconds: backgroundDisconnectGraceSeconds
         )
         debugDiagnosticLogFileURL = try? CarrierDiagnosticLogStore.defaultFileURL(fileName: "ios-debug-events.jsonl")
+        editorAutosave = (try? CarrierRecordStore.defaultFileURL(fileName: "ios-editor-text.txt"))
+            .map(EditorAutosaveStore.init(fileURL:))
         carrierService = Self.makeCarrierService(
             displayName: CarrierDeviceIdentity.preferredDisplayName(
                 customName: storedCustomSenderDisplayName,
@@ -145,6 +155,9 @@ final class ComposerStore: ObservableObject {
             records = []
             sendState = .failed("历史记录存储不可用：\(error.localizedDescription)")
         }
+        // Whatever was in the editor when the app was killed or crashed. Set in init, so it is
+        // neither an undo step nor a change to save again.
+        text = editorAutosave?.savedText ?? ""
 
         bindCarrierService()
         #if DEBUG
@@ -156,6 +169,14 @@ final class ComposerStore: ObservableObject {
                 Task { @MainActor [weak self] in
                     self?.handleAppDidBecomeActive()
                 }
+            }
+            .store(in: &cancellables)
+
+        // A call, Control Center or the app switcher: the app may be closed from there.
+        NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)
+            .sink { [weak self] _ in
+                // Posted on the main thread; save before returning rather than on a later hop.
+                MainActor.assumeIsolated { self?.saveEditorTextNow() }
             }
             .store(in: &cancellables)
 
@@ -177,6 +198,9 @@ final class ComposerStore: ObservableObject {
 
         NotificationCenter.default.publisher(for: UIApplication.willTerminateNotification)
             .sink { [weak self] _ in
+                // The process ends right after this returns, so the text is saved here, not in
+                // the task below that may never run.
+                MainActor.assumeIsolated { self?.saveEditorTextNow() }
                 Task { @MainActor [weak self] in
                     self?.handleAppWillTerminate()
                 }
@@ -542,6 +566,7 @@ final class ComposerStore: ObservableObject {
     /// Same rule as Android: stop searching at once, keep established sessions for the background
     /// grace, then disconnect them all.
     private func handleAppDidEnterBackground() {
+        saveEditorTextNow()
         cancelBackgroundStop()
         foregroundRecovery.didEnterBackground(at: Date())
         receiversAtBackground = connectedReceivers
@@ -848,6 +873,40 @@ final class ComposerStore: ObservableObject {
             }
         } catch {
             sendState = .failed("保存草稿失败：\(error.localizedDescription)")
+        }
+    }
+
+    /// Writes the editor text now: on leaving the editor, being interrupted, going to the
+    /// background and quitting. Unchanged text is not written again.
+    func saveEditorTextNow() {
+        editorAutosaveTask?.cancel()
+        editorAutosaveTask = nil
+        editorAutosaveSchedule.didSave()
+
+        guard let editorAutosave else { return }
+        do {
+            try editorAutosave.save(text)
+        } catch {
+            carrierService.recordDiagnosticMarker(
+                "editor.autosaveFailed",
+                message: "Could not save editor text: \(error.localizedDescription)"
+            )
+        }
+    }
+
+    private func scheduleEditorTextSave() {
+        let deadline = editorAutosaveSchedule.saveDeadline(afterChangeTo: text, at: Date())
+        editorAutosaveTask?.cancel()
+        let delay = deadline.timeIntervalSinceNow
+        guard delay > 0 else {
+            saveEditorTextNow()
+            return
+        }
+
+        editorAutosaveTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            self?.saveEditorTextNow()
         }
     }
 

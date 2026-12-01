@@ -8,6 +8,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import org.typecarrier.android.diagnostics.AndroidDiagnosticLogStore
+import org.typecarrier.android.storage.AndroidEditorAutosaveStore
 import org.typecarrier.android.storage.AndroidRecordStore
 import org.typecarrier.android.transport.AndroidCarrierRepositoryImpl
 
@@ -24,6 +25,7 @@ class AndroidComposerHolder(context: Context) : ViewModel() {
         recordStore = AndroidRecordStore(file = File(context.filesDir, "android-records.json")),
         diagnosticLogStore = AndroidDiagnosticLogStore(file = File(context.filesDir, "android-debug-events.jsonl")),
         scope = scope,
+        editorAutosaveStore = AndroidEditorAutosaveStore(file = File(context.filesDir, "android-editor-text.txt")),
     ).also { it.start() }
 
     override fun onCleared() {

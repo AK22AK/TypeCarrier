@@ -21,6 +21,8 @@ import org.typecarrier.android.copy.CarrierCopy
 import org.typecarrier.android.diagnostics.AndroidDiagnosticLogStore
 import org.typecarrier.android.protocol.CarrierDeliveryReceipt
 import org.typecarrier.android.protocol.CarrierPostPasteAction
+import org.typecarrier.android.domain.EditorAutosaveSchedule
+import org.typecarrier.android.storage.AndroidEditorAutosaveStore
 import org.typecarrier.android.storage.AndroidRecordStore
 import org.typecarrier.android.transport.AndroidCarrierRepository
 import org.typecarrier.android.transport.AndroidConnectResult
@@ -49,6 +51,46 @@ class AndroidComposerViewModelTest {
     }
 
     @Test
+    @Test
+    fun editorTextSavedBeforeTheAppWasKilledIsRestored() {
+        val file = temporaryFolder.newFile("editor.txt").apply { writeText("没发出去的话") }
+
+        val viewModel = makeViewModel(editorAutosaveStore = AndroidEditorAutosaveStore(file))
+
+        assertEquals("没发出去的话", viewModel.uiState.value.text)
+        assertTrue(viewModel.uiState.value.canSaveDraft)
+        assertFalse(viewModel.uiState.value.canUndo)
+    }
+
+    @Test
+    fun editorTextIsSavedOnceItStopsChanging() = runBlocking {
+        val file = temporaryFolder.newFile("editor.txt").also(File::delete)
+        val viewModel = makeViewModel(
+            editorAutosaveStore = AndroidEditorAutosaveStore(file),
+            editorAutosaveSchedule = EditorAutosaveSchedule(idleMillis = 100, maxIntervalMillis = 10_000),
+        )
+
+        viewModel.updateText("正在")
+        viewModel.updateText("正在输入")
+        assertFalse(file.exists())
+        delay(300)
+
+        assertEquals("正在输入", file.readText())
+    }
+
+    @Test
+    fun goingToTheBackgroundSavesAtOnceAndSavingADraftClearsTheSavedText() = runBlocking {
+        val file = temporaryFolder.newFile("editor.txt").also(File::delete)
+        val viewModel = makeViewModel(editorAutosaveStore = AndroidEditorAutosaveStore(file))
+
+        viewModel.updateText("hello")
+        viewModel.handleAppEnteredBackground()
+        assertEquals("hello", file.readText())
+
+        viewModel.saveDraft().join()
+        assertFalse(file.exists())
+    }
+
     fun successfulSendRecordsHistoryAndClearsText() = runBlocking {
         val repository = FakeAndroidCarrierRepository()
         val viewModel = makeViewModel(repository = repository)
@@ -1219,6 +1261,8 @@ class AndroidComposerViewModelTest {
 private class FakeAndroidCarrierRepository(
     initialServices: List<MacService>? = null,
 ) : AndroidCarrierRepository {
+        editorAutosaveStore: AndroidEditorAutosaveStore? = null,
+        editorAutosaveSchedule: EditorAutosaveSchedule = EditorAutosaveSchedule(),
     val mac = MacService(name = "Test Mac", host = "127.0.0.1", port = 17641)
     private val mutableServices = MutableStateFlow(initialServices ?: listOf(mac))
     private val mutableDiscoveryErrors = MutableStateFlow<String?>(null)
@@ -1232,6 +1276,8 @@ private class FakeAndroidCarrierRepository(
     override val trustedMacs: List<MacService>
         get() = if (hasTrustToken) listOf(mac) else emptyList()
     override var manualHost: String = ""
+            editorAutosaveStore = editorAutosaveStore,
+            editorAutosaveSchedule = editorAutosaveSchedule,
     override var manualPort: String = "17641"
     override var senderDisplayName: String = ""
     override var launchesIntoInputMode: Boolean = true

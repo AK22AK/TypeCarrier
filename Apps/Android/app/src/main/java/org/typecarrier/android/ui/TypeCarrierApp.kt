@@ -232,6 +232,8 @@ fun TypeCarrierApp(viewModel: AndroidComposerViewModel) {
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
         }
+                // A call, the notification shade or recent apps: the app may be closed from there.
+                Lifecycle.Event.ON_PAUSE -> viewModel.saveEditorTextNow()
     }
 
     KeepScreenOn(enabled = state.screenStaysOn)
@@ -296,6 +298,7 @@ fun TypeCarrierApp(viewModel: AndroidComposerViewModel) {
                         viewModel.copyText()
                     }
                 },
+                onEditorFocusLost = viewModel::saveEditorTextNow,
                 onClear = { viewModel.clearText() },
                 onSaveDraft = { viewModel.saveDraft() },
                 onSend = { pressesReturn -> viewModel.send(pressesReturn) },
@@ -418,6 +421,7 @@ private fun HomeScreen(
     onKeepsScreenOnChange: (Boolean) -> Unit,
 ) {
     val density = LocalDensity.current
+    onEditorFocusLost: () -> Unit,
     val focusManager = LocalFocusManager.current
     val isKeyboardVisible = WindowInsets.ime.getBottom(density) > 0
     val leaveInputMode = {
@@ -480,7 +484,7 @@ private fun HomeScreen(
             onClear = onClear,
             shouldAutoFocus = shouldAutoFocusEditor,
             onAutoFocusConsumed = onEditorAutoFocusConsumed,
-            onFocusChanged = {},
+            onFocusChanged = { focused -> if (!focused) onEditorFocusLost() },
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f),

@@ -11,7 +11,10 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -22,10 +25,12 @@ import org.typecarrier.android.domain.AndroidCarrierRecord
 import org.typecarrier.android.domain.AndroidRecordKind
 import org.typecarrier.android.domain.AndroidRecordStatus
 import org.typecarrier.android.domain.CarrierPayloadPolicy
+import org.typecarrier.android.domain.EditorAutosaveSchedule
 import org.typecarrier.android.domain.EditorTextReplacementPolicy
 import org.typecarrier.android.domain.TextEditHistory
 import org.typecarrier.android.protocol.CarrierDeliveryReceipt
 import org.typecarrier.android.protocol.CarrierPostPasteAction
+import org.typecarrier.android.storage.AndroidEditorAutosaveStore
 import org.typecarrier.android.storage.AndroidRecordStore
 import org.typecarrier.android.transport.AndroidCarrierRepository
 import org.typecarrier.android.transport.AndroidConnectResult
@@ -135,6 +140,11 @@ class AndroidComposerViewModel(
     private val backgroundDisconnectGraceMillis: Long = BACKGROUND_DISCONNECT_GRACE_MILLIS,
 ) {
     companion object {
+    /** The editor text on disk, restored at launch after the app was killed or crashed. */
+    private val editorAutosaveStore: AndroidEditorAutosaveStore? = null,
+    private val editorAutosaveSchedule: EditorAutosaveSchedule = EditorAutosaveSchedule(),
+    /** Monotonic milliseconds, for when the editor text is due to be saved. */
+    private val nowMillis: () -> Long = { System.nanoTime() / 1_000_000 },
         private const val maximumDraftCount = 99
         const val SEARCH_TIMEOUT_MILLIS = CarrierTiming.SEARCH_TIMEOUT_MILLIS
         /** Wait before each redial of a paired receiver; the last value repeats (Configs/timing.toml). */
@@ -218,13 +228,21 @@ class AndroidComposerViewModel(
             diagnostics = diagnosticLogStore.recent(),
             trustedMacs = repository.trustedMacs,
             disconnectedMacIDs = repository.disconnectedMacIDs,
-        ),
+            // Whatever was in the editor when the app was killed or crashed.
+            text = editorAutosaveStore?.savedText.orEmpty(),
+        ).let { if (it.text.isEmpty()) it else it.withDerivedValues(repository) },
     )
     val uiState: StateFlow<AndroidComposerUiState> = _uiState
 
     private val servicesJob: Job = scope.launch {
         repository.services.collect { services ->
             recordServicesDiagnostic(services)
+    private var editorAutosaveJob: Job? = null
+    /** Every change to the editor text, from typing or not, schedules a save. */
+    private val editorTextJob: Job = scope.launch {
+        _uiState.map { it.text }.distinctUntilChanged().drop(1).collect { scheduleEditorTextSave(it) }
+    }
+
             val trustedMacs = repository.trustedMacs
             autoConnectAttemptedServiceIDs = autoConnectAttemptedServiceIDs.intersect(services.map { it.id }.toSet())
             backgroundAttemptedIDs = backgroundAttemptedIDs.intersect(services.map { it.id }.toSet())
@@ -385,6 +403,7 @@ class AndroidComposerViewModel(
         appInForeground = false
         backgroundEnteredAtNanos = System.nanoTime()
         cancelSearchTimeout()
+        saveEditorTextNow()
         repository.stopDiscovery()
         backgroundDisconnectJob?.cancel()
         backgroundDisconnectJob = scope.launch {
@@ -804,6 +823,34 @@ class AndroidComposerViewModel(
         _uiState.update { it.copy(text = "", sendState = AndroidSendState.Idle).withDerivedValues(repository) }
         recordDiagnostic("editor.clear", "Cleared editor text.")
     }
+    /**
+     * Writes the editor text now: on leaving the editor, being interrupted, going to the
+     * background and closing. Unchanged text is not written again.
+     */
+    fun saveEditorTextNow() {
+        editorAutosaveJob?.cancel()
+        editorAutosaveJob = null
+        editorAutosaveSchedule.didSave()
+        val store = editorAutosaveStore ?: return
+        runCatching { store.save(_uiState.value.text) }.onFailure {
+            recordDiagnostic("editor.autosaveFailed", "Could not save editor text: ${it.message}")
+        }
+    }
+
+    private fun scheduleEditorTextSave(text: String) {
+        val now = nowMillis()
+        val delayMillis = editorAutosaveSchedule.saveDeadline(afterChangeTo = text, nowMillis = now) - now
+        editorAutosaveJob?.cancel()
+        if (delayMillis <= 0) {
+            saveEditorTextNow()
+            return
+        }
+        editorAutosaveJob = scope.launch {
+            delay(delayMillis)
+            saveEditorTextNow()
+        }
+    }
+
 
     fun undoTextChange() {
         val previous = textHistory.undo(current = _uiState.value.text) ?: return
@@ -1298,6 +1345,8 @@ class AndroidComposerViewModel(
         discoveryErrorJob.cancel()
         discoveryPreconditionJob.cancel()
         pairingPromptJob.cancel()
+        saveEditorTextNow()
+        editorTextJob.cancel()
         repository.close()
     }
 
