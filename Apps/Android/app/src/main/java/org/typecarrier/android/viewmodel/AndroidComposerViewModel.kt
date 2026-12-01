@@ -107,6 +107,12 @@ enum class AndroidConnectionFailureKind {
     Refused,
 }
 
+/**
+ * A one-line notice for an operation that just succeeded. [highlight] is the part of [text] to
+ * stress (the device a send was delivered to): bold, in the ok level's soft green, like iOS.
+ */
+data class AndroidOperationNotice(val text: String, val highlight: String? = null)
+
 sealed interface AndroidSendState {
     data object Idle : AndroidSendState
     data object Sending : AndroidSendState
@@ -235,12 +241,12 @@ class AndroidComposerViewModel(
     )
     val uiState: StateFlow<AndroidComposerUiState> = _uiState
 
-    private val _operationNotices = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    private val _operationNotices = MutableSharedFlow<AndroidOperationNotice>(extraBufferCapacity = 4)
     /**
      * One-line notices for an operation that just succeeded (sent, draft saved), shown above the
      * footer for a moment. The send button itself only ever reads 发送 or 发送中.
      */
-    val operationNotices: SharedFlow<String> = _operationNotices
+    val operationNotices: SharedFlow<AndroidOperationNotice> = _operationNotices
 
     private val servicesJob: Job = scope.launch {
         repository.services.collect { services ->
@@ -1236,7 +1242,13 @@ class AndroidComposerViewModel(
                     connectionFailureMessage = null,
                 ).withDerivedValues(repository)
             }
-            _operationNotices.tryEmit(if (receipt == null) CarrierCopy.Sender.deliverySent else CarrierCopy.Sender.noticeDelivered)
+            _operationNotices.tryEmit(
+                when {
+                    receipt == null -> AndroidOperationNotice(CarrierCopy.Sender.deliverySent)
+                    target == null -> AndroidOperationNotice(CarrierCopy.Sender.deliveryReceived)
+                    else -> AndroidOperationNotice(CarrierCopy.Sender.noticeDelivered(target.name), highlight = target.name)
+                },
+            )
             textHistory.reset()
             recordDiagnostic("send.succeeded", detail)
         }.onFailure { error ->
@@ -1299,7 +1311,7 @@ class AndroidComposerViewModel(
         _uiState.update {
             it.copy(text = nextText, sendState = AndroidSendState.Idle).withDerivedValues(repository)
         }
-        _operationNotices.tryEmit(CarrierCopy.Sender.noticeDraftSaved)
+        _operationNotices.tryEmit(AndroidOperationNotice(CarrierCopy.Sender.noticeDraftSaved))
         syncRecords()
         recordDiagnostic("draft.saved", "Saved draft.")
     }

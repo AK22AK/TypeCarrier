@@ -148,6 +148,8 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
@@ -186,6 +188,7 @@ import org.typecarrier.android.viewmodel.AndroidConnectionStatus
 import org.typecarrier.android.viewmodel.canRetryFromHeader
 import org.typecarrier.android.viewmodel.AndroidSelfCheckFinding
 import org.typecarrier.android.viewmodel.AndroidSelfCheckSeverity
+import org.typecarrier.android.viewmodel.AndroidOperationNotice
 import org.typecarrier.android.viewmodel.AndroidSendState
 import org.typecarrier.android.viewmodel.screenStaysOn
 import org.typecarrier.android.viewmodel.AndroidComposerViewModel
@@ -421,7 +424,7 @@ private fun HomeScreen(
     onSaveDraft: () -> Unit,
     onSend: (pressesReturn: Boolean) -> Unit,
     onKeepsScreenOnChange: (Boolean) -> Unit,
-    operationNotices: Flow<String>,
+    operationNotices: Flow<AndroidOperationNotice>,
 ) {
     val density = LocalDensity.current
     onEditorFocusLost: () -> Unit,
@@ -1445,7 +1448,7 @@ private fun Footer(
     onSaveDraft: () -> Unit,
     onSend: (pressesReturn: Boolean) -> Unit,
     onKeepsScreenOnChange: (Boolean) -> Unit,
-    operationNotices: Flow<String>,
+    operationNotices: Flow<AndroidOperationNotice>,
 ) {
     // A short notice floats above the footer for a moment, moving with it when the keyboard
     // opens, like the iOS one. The system Toast can't be placed, so it would cover the keyboard.
@@ -1458,7 +1461,9 @@ private fun Footer(
     }
     // Sent and draft saved are confirmed here; the send button only ever reads 发送 or 发送中.
     LaunchedEffect(operationNotices) {
-        operationNotices.collect { text -> shortNotice = ShortNoticeRequest(text) }
+        operationNotices.collect { notice ->
+            shortNotice = ShortNoticeRequest(notice.text, notice.highlight)
+        }
     }
 
     Box(modifier = Modifier.fillMaxWidth()) {
@@ -1490,6 +1495,7 @@ private fun Footer(
         shortNotice?.let { request ->
             ShortNotice(
                 text = request.text,
+                highlight = request.highlight,
                 // Centred 14dp above the buttons, without taking layout space. The buttons are 40dp
                 // tall but the row is 48dp (the minimum touch target), so their tops sit 4dp lower.
                 modifier = Modifier
@@ -1508,11 +1514,19 @@ private fun Footer(
 private const val SHORT_NOTICE_MILLIS = 2_000L
 
 /** A new instance per tap, so tapping again restarts the timer even with the same text. */
-private class ShortNoticeRequest(val text: String)
+private class ShortNoticeRequest(val text: String, val highlight: String? = null)
 
 /** A one-line notice above the footer: the same light capsule as the send-with-Return bubble. */
 @Composable
-private fun ShortNotice(text: String, modifier: Modifier = Modifier) {
+private fun ShortNotice(text: String, highlight: String? = null, modifier: Modifier = Modifier) {
+    // The part to stress (the receiving device) is bold, in the ok level's soft green, like iOS.
+    val styled = buildAnnotatedString {
+        append(text)
+        val start = highlight?.takeIf { it.isNotEmpty() }?.let { text.lastIndexOf(it) } ?: -1
+        if (start >= 0) {
+            addStyle(SpanStyle(color = StatusLevel.Ok.color, fontWeight = FontWeight.Bold), start, start + highlight!!.length)
+        }
+    }
     Surface(
         shape = RoundedCornerShape(50),
         color = MaterialTheme.colorScheme.surface,
@@ -1522,10 +1536,11 @@ private fun ShortNotice(text: String, modifier: Modifier = Modifier) {
         modifier = modifier,
     ) {
         Text(
-            text,
+            styled,
             style = MaterialTheme.typography.bodyMedium,
             fontWeight = FontWeight.Medium,
             maxLines = 1,
+            overflow = TextOverflow.MiddleEllipsis,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
         )
     }

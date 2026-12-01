@@ -53,14 +53,14 @@ class AndroidComposerViewModelTest {
     @Test
     fun saveDraftConfirmsWithANoticeAndLeavesTheSendButtonIdle() = runBlocking {
         val viewModel = makeViewModel()
-        val notices = mutableListOf<String>()
+        val notices = mutableListOf<AndroidOperationNotice>()
         val collecting = launch(Dispatchers.Unconfined) { viewModel.operationNotices.collect { notices += it } }
 
         viewModel.updateText("draft text")
         viewModel.saveDraft().join()
         collecting.cancel()
 
-        assertEquals(listOf(CarrierCopy.Sender.noticeDraftSaved), notices)
+        assertEquals(listOf(AndroidOperationNotice(CarrierCopy.Sender.noticeDraftSaved)), notices)
         assertEquals(AndroidSendState.Idle, viewModel.uiState.value.sendState)
     }
 
@@ -70,14 +70,17 @@ class AndroidComposerViewModelTest {
         val viewModel = makeViewModel(repository = repository)
         viewModel.selectMac(repository.mac)
         viewModel.connect().join()
-        val notices = mutableListOf<String>()
+        val notices = mutableListOf<AndroidOperationNotice>()
         val collecting = launch(Dispatchers.Unconfined) { viewModel.operationNotices.collect { notices += it } }
 
         viewModel.updateText("hello")
         viewModel.send().join()
         collecting.cancel()
 
-        assertEquals(listOf(CarrierCopy.Sender.noticeDelivered), notices)
+        assertEquals(
+            listOf(AndroidOperationNotice(CarrierCopy.Sender.noticeDelivered(repository.mac.name), highlight = repository.mac.name)),
+            notices,
+        )
         assertEquals(AndroidSendState.Idle, viewModel.uiState.value.sendState)
     }
 
@@ -88,7 +91,7 @@ class AndroidComposerViewModelTest {
         viewModel.selectMac(repository.mac)
         viewModel.connect().join()
         repository.sendFailure = IllegalStateException("boom")
-        val notices = mutableListOf<String>()
+        val notices = mutableListOf<AndroidOperationNotice>()
         val collecting = launch(Dispatchers.Unconfined) { viewModel.operationNotices.collect { notices += it } }
 
         viewModel.updateText("hello")

@@ -28,6 +28,9 @@ final class ComposerStore: ObservableObject {
     struct OperationNotice: Equatable {
         let id = UUID()
         let text: String
+        /// The part of `text` to stress (the device a send was delivered to): bold, in the ok
+        /// level's soft green. The capsule itself stays plain.
+        var highlight: String?
     }
 
     enum ConnectionStatus: Equatable {
@@ -98,6 +101,8 @@ final class ComposerStore: ObservableObject {
     private let displayNamePreference: DeviceNamePreference
     private let deliveryConfirmationWait: DeliveryConfirmationWait
     private var pendingRecordID: UUID?
+    /// The receiver the pending send went to, named in the delivered notice.
+    private var pendingTargetName: String?
     private var pendingSendPreservesActiveInputSession = false
     private var hasStarted = false
     private let backgroundDisconnectGraceSeconds: TimeInterval
@@ -782,6 +787,7 @@ final class ComposerStore: ObservableObject {
         }
 
         pendingRecordID = record.id
+        pendingTargetName = target.displayName
         pendingSendPreservesActiveInputSession = preservesActiveInputSession
         sendState = .sending
         deliveryConfirmationWait.begin(payloadID: payload.id, targetID: target.id) { [weak self] in
@@ -1082,7 +1088,13 @@ final class ComposerStore: ObservableObject {
 
         pendingRecordID = nil
         sendState = .idle
-        operationNotice = OperationNotice(text: CarrierCopy.Sender.noticeDelivered)
+        if let pendingTargetName {
+            operationNotice = OperationNotice(
+                text: CarrierCopy.Sender.noticeDelivered(device: pendingTargetName),
+                highlight: pendingTargetName
+            )
+        }
+        pendingTargetName = nil
 
         if let pasteStatus, EditorTextReplacementPolicy.shouldClearEditorAfterDeliveryReceipt(pasteStatus) {
             let rebuildsEditorWhenEmptying = !pendingSendPreservesActiveInputSession

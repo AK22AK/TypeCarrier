@@ -27,7 +27,7 @@ struct ComposerView: View {
     @State private var isHeaderCollapsed = false
     @State private var pendingEditorRefocus = false
     @State private var hasRequestedInitialEditorFocus = false
-    @State private var shortNotice: String?
+    @State private var shortNotice: ComposerStore.OperationNotice?
     @State private var shortNoticeTask: Task<Void, Never>?
 
     init() {
@@ -122,7 +122,7 @@ struct ComposerView: View {
         .onChange(of: showsKeepScreenOnToggle) { _, _ in applyScreenStaysOn() }
         .onChange(of: keepsScreenOn) { _, _ in applyScreenStaysOn() }
         .onChange(of: store.operationNotice) { _, notice in
-            if let notice { showShortNotice(notice.text) }
+            if let notice { showShortNotice(notice) }
         }
     }
 
@@ -132,8 +132,12 @@ struct ComposerView: View {
 
     /// Shows a one-line notice above the footer for a moment (the Android Toast's counterpart).
     private func showShortNotice(_ text: String) {
+        showShortNotice(ComposerStore.OperationNotice(text: text))
+    }
+
+    private func showShortNotice(_ notice: ComposerStore.OperationNotice) {
         shortNoticeTask?.cancel()
-        withAnimation(.snappy(duration: 0.2)) { shortNotice = text }
+        withAnimation(.snappy(duration: 0.2)) { shortNotice = notice }
         shortNoticeTask = Task { @MainActor in
             try? await Task.sleep(for: .seconds(2))
             guard !Task.isCancelled else { return }
@@ -631,9 +635,10 @@ struct ComposerView: View {
             if let shortNotice {
                 // A container of its own, or it would merge into the footer's glass.
                 GlassEffectContainer {
-                    ShortNotice(text: shortNotice)
+                    ShortNotice(text: shortNotice.text, highlight: shortNotice.highlight)
                 }
-                .fixedSize()
+                // Hugs the text, but a long device name truncates within the footer's width.
+                .fixedSize(horizontal: false, vertical: true)
                 .offset(y: -(ShortNotice.height + 14))
                 .transition(.opacity.combined(with: .scale(scale: 0.9, anchor: .bottom)))
                 .allowsHitTesting(false)
@@ -963,11 +968,24 @@ private struct KeepScreenOnToggle: View {
 private struct ShortNotice: View {
     static let height: CGFloat = 36
     let text: String
+    /// The part of `text` to stress (the receiving device): bold, in the ok level's soft green.
+    var highlight: String?
+
+    private var styledText: AttributedString {
+        var styled = AttributedString(text)
+        if let highlight, !highlight.isEmpty, let range = styled.range(of: highlight, options: .backwards) {
+            styled[range].font = .subheadline.weight(.bold)
+            styled[range].foregroundColor = StatusLevel.ok.color
+        }
+        return styled
+    }
 
     var body: some View {
-        Text(text)
+        Text(styledText)
             .font(.subheadline.weight(.medium))
             .foregroundStyle(.primary)
+            .lineLimit(1)
+            .truncationMode(.middle)
             .padding(.horizontal, 16)
             .frame(height: Self.height)
             .glassEffect(.regular, in: .capsule)
