@@ -103,7 +103,6 @@ class AndroidComposerViewModelTest {
     }
 
     @Test
-    @Test
     fun editorTextSavedBeforeTheAppWasKilledIsRestored() {
         val file = temporaryFolder.newFile("editor.txt").apply { writeText("没发出去的话") }
 
@@ -143,6 +142,7 @@ class AndroidComposerViewModelTest {
         assertFalse(file.exists())
     }
 
+    @Test
     fun successfulSendRecordsHistoryAndClearsText() = runBlocking {
         val repository = FakeAndroidCarrierRepository()
         val viewModel = makeViewModel(repository = repository)
@@ -1293,6 +1293,8 @@ class AndroidComposerViewModelTest {
         reconnectBackoffMillis: List<Long> = listOf(10),
         silentReconnectGraceMillis: Long = AndroidComposerViewModel.SILENT_RECONNECT_GRACE_MILLIS,
         backgroundDisconnectGraceMillis: Long = AndroidComposerViewModel.BACKGROUND_DISCONNECT_GRACE_MILLIS,
+        editorAutosaveStore: AndroidEditorAutosaveStore? = null,
+        editorAutosaveSchedule: EditorAutosaveSchedule = EditorAutosaveSchedule(),
     ): AndroidComposerViewModel {
         val recordsFile = temporaryFolder.newFile("records.json").also(File::delete)
         val diagnosticsFile = temporaryFolder.newFile("diagnostics.jsonl").also(File::delete)
@@ -1306,6 +1308,8 @@ class AndroidComposerViewModelTest {
             reconnectBackoffMillis = reconnectBackoffMillis,
             silentReconnectGraceMillis = silentReconnectGraceMillis,
             backgroundDisconnectGraceMillis = backgroundDisconnectGraceMillis,
+            editorAutosaveStore = editorAutosaveStore,
+            editorAutosaveSchedule = editorAutosaveSchedule,
         )
     }
 }
@@ -1313,8 +1317,6 @@ class AndroidComposerViewModelTest {
 private class FakeAndroidCarrierRepository(
     initialServices: List<MacService>? = null,
 ) : AndroidCarrierRepository {
-        editorAutosaveStore: AndroidEditorAutosaveStore? = null,
-        editorAutosaveSchedule: EditorAutosaveSchedule = EditorAutosaveSchedule(),
     val mac = MacService(name = "Test Mac", host = "127.0.0.1", port = 17641)
     private val mutableServices = MutableStateFlow(initialServices ?: listOf(mac))
     private val mutableDiscoveryErrors = MutableStateFlow<String?>(null)
@@ -1328,8 +1330,6 @@ private class FakeAndroidCarrierRepository(
     override val trustedMacs: List<MacService>
         get() = if (hasTrustToken) listOf(mac) else emptyList()
     override var manualHost: String = ""
-            editorAutosaveStore = editorAutosaveStore,
-            editorAutosaveSchedule = editorAutosaveSchedule,
     override var manualPort: String = "17641"
     override var senderDisplayName: String = ""
     override var launchesIntoInputMode: Boolean = true

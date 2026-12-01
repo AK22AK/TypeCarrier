@@ -228,6 +228,8 @@ fun TypeCarrierApp(viewModel: AndroidComposerViewModel) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_START -> viewModel.handleAppBecameActive()
+                // A call, the notification shade or recent apps: the app may be closed from there.
+                Lifecycle.Event.ON_PAUSE -> viewModel.saveEditorTextNow()
                 Lifecycle.Event.ON_STOP -> viewModel.handleAppEnteredBackground()
                 else -> Unit
             }
@@ -236,8 +238,6 @@ fun TypeCarrierApp(viewModel: AndroidComposerViewModel) {
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
         }
-                // A call, the notification shade or recent apps: the app may be closed from there.
-                Lifecycle.Event.ON_PAUSE -> viewModel.saveEditorTextNow()
     }
 
     KeepScreenOn(enabled = state.screenStaysOn)
@@ -294,6 +294,7 @@ fun TypeCarrierApp(viewModel: AndroidComposerViewModel) {
                     onOpenDebug = { navController.navigate(AppRoutes.Debug) },
                 onSelectMac = viewModel::selectMac,
                 onTextChange = viewModel::updateText,
+                onEditorFocusLost = viewModel::saveEditorTextNow,
                 onUndo = viewModel::undoTextChange,
                 onRedo = viewModel::redoTextChange,
                 onCopy = {
@@ -302,7 +303,6 @@ fun TypeCarrierApp(viewModel: AndroidComposerViewModel) {
                         viewModel.copyText()
                     }
                 },
-                onEditorFocusLost = viewModel::saveEditorTextNow,
                 onClear = { viewModel.clearText() },
                 onSaveDraft = { viewModel.saveDraft() },
                 onSend = { pressesReturn -> viewModel.send(pressesReturn) },
@@ -417,6 +417,7 @@ private fun HomeScreen(
     onOpenDebug: () -> Unit,
     onSelectMac: (MacService) -> Unit,
     onTextChange: (String) -> Unit,
+    onEditorFocusLost: () -> Unit,
     onUndo: () -> Unit,
     onRedo: () -> Unit,
     onCopy: () -> Unit,
@@ -427,7 +428,6 @@ private fun HomeScreen(
     operationNotices: Flow<AndroidOperationNotice>,
 ) {
     val density = LocalDensity.current
-    onEditorFocusLost: () -> Unit,
     val focusManager = LocalFocusManager.current
     val isKeyboardVisible = WindowInsets.ime.getBottom(density) > 0
     val leaveInputMode = {

@@ -145,13 +145,13 @@ class AndroidComposerViewModel(
     private val reconnectBackoffMillis: List<Long> = RECONNECT_BACKOFF_MILLIS,
     private val silentReconnectGraceMillis: Long = SILENT_RECONNECT_GRACE_MILLIS,
     private val backgroundDisconnectGraceMillis: Long = BACKGROUND_DISCONNECT_GRACE_MILLIS,
-) {
-    companion object {
     /** The editor text on disk, restored at launch after the app was killed or crashed. */
     private val editorAutosaveStore: AndroidEditorAutosaveStore? = null,
     private val editorAutosaveSchedule: EditorAutosaveSchedule = EditorAutosaveSchedule(),
     /** Monotonic milliseconds, for when the editor text is due to be saved. */
     private val nowMillis: () -> Long = { System.nanoTime() / 1_000_000 },
+) {
+    companion object {
         private const val maximumDraftCount = 99
         const val SEARCH_TIMEOUT_MILLIS = CarrierTiming.SEARCH_TIMEOUT_MILLIS
         /** Wait before each redial of a paired receiver; the last value repeats (Configs/timing.toml). */
@@ -248,15 +248,15 @@ class AndroidComposerViewModel(
      */
     val operationNotices: SharedFlow<AndroidOperationNotice> = _operationNotices
 
-    private val servicesJob: Job = scope.launch {
-        repository.services.collect { services ->
-            recordServicesDiagnostic(services)
     private var editorAutosaveJob: Job? = null
     /** Every change to the editor text, from typing or not, schedules a save. */
     private val editorTextJob: Job = scope.launch {
         _uiState.map { it.text }.distinctUntilChanged().drop(1).collect { scheduleEditorTextSave(it) }
     }
 
+    private val servicesJob: Job = scope.launch {
+        repository.services.collect { services ->
+            recordServicesDiagnostic(services)
             val trustedMacs = repository.trustedMacs
             autoConnectAttemptedServiceIDs = autoConnectAttemptedServiceIDs.intersect(services.map { it.id }.toSet())
             backgroundAttemptedIDs = backgroundAttemptedIDs.intersect(services.map { it.id }.toSet())
@@ -828,15 +828,6 @@ class AndroidComposerViewModel(
         }
     }
 
-    fun clearText(): Job = scope.launch {
-        val current = _uiState.value.text
-        if (current.isBlank()) {
-            return@launch
-        }
-        textHistory.recordChange(from = current, to = "")
-        _uiState.update { it.copy(text = "", sendState = AndroidSendState.Idle).withDerivedValues(repository) }
-        recordDiagnostic("editor.clear", "Cleared editor text.")
-    }
     /**
      * Writes the editor text now: on leaving the editor, being interrupted, going to the
      * background and closing. Unchanged text is not written again.
@@ -865,6 +856,15 @@ class AndroidComposerViewModel(
         }
     }
 
+    fun clearText(): Job = scope.launch {
+        val current = _uiState.value.text
+        if (current.isBlank()) {
+            return@launch
+        }
+        textHistory.recordChange(from = current, to = "")
+        _uiState.update { it.copy(text = "", sendState = AndroidSendState.Idle).withDerivedValues(repository) }
+        recordDiagnostic("editor.clear", "Cleared editor text.")
+    }
 
     fun undoTextChange() {
         val previous = textHistory.undo(current = _uiState.value.text) ?: return
