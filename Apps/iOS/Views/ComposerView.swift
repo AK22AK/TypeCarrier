@@ -2674,7 +2674,7 @@ private struct ComposerTextView: UIViewRepresentable {
 
         if textView.text != text {
             let visibleTextLength = textView.text.count
-            textView.text = text
+            context.coordinator.replaceTextKeepingInputSession(textView, with: text)
             context.coordinator.recordDiagnosticAfterViewUpdate(
                 name: "editor.textSync",
                 visibleTextLength: visibleTextLength,
@@ -2705,9 +2705,30 @@ private struct ComposerTextView: UIViewRepresentable {
 
     final class Coordinator: NSObject, UITextViewDelegate {
         var parent: ComposerTextView
+        private var isReplacingText = false
 
         init(parent: ComposerTextView) {
             self.parent = parent
+        }
+
+        /// Replaces the text from the store (saving a draft or sending clears it) without
+        /// rebuilding the view, so focus and the keyboard stay. The keyboard may still be composing
+        /// a word (pinyin marked text, an English word with a pending autocorrection); unless the
+        /// view ends that composition and tells the keyboard its text changed, the keyboard later
+        /// commits the stale word into the new text. Edits made while replacing are not echoed back
+        /// to the binding.
+        func replaceTextKeepingInputSession(_ textView: UITextView, with newText: String) {
+            isReplacingText = true
+            defer { isReplacingText = false }
+
+            if textView.markedTextRange != nil {
+                textView.unmarkText()
+            }
+            textView.inputDelegate?.selectionWillChange(textView)
+            textView.inputDelegate?.textWillChange(textView)
+            textView.text = newText
+            textView.inputDelegate?.textDidChange(textView)
+            textView.inputDelegate?.selectionDidChange(textView)
         }
 
         func textViewDidBeginEditing(_ textView: UITextView) {
@@ -2733,7 +2754,7 @@ private struct ComposerTextView: UIViewRepresentable {
         }
 
         func textViewDidChange(_ textView: UITextView) {
-            guard parent.text != textView.text else {
+            guard !isReplacingText, parent.text != textView.text else {
                 return
             }
 
