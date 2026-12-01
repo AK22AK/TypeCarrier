@@ -367,14 +367,6 @@ final class ComposerStore: ObservableObject {
         drafts.count
     }
 
-    var draftBadgeText: String? {
-        guard draftCount > 0 else {
-            return nil
-        }
-
-        return "\(draftCount)"
-    }
-
     var outgoingHistory: [CarrierRecord] {
         records.filter { $0.kind == .outgoing }
     }

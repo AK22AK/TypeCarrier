@@ -182,10 +182,28 @@ struct ComposerView: View {
             }
         }
 
-        ToolbarItemGroup(placement: .topBarTrailing) {
-            headerActions
+        if store.canRestartConnection {
+            ToolbarItem(placement: .topBarTrailing) {
+                restartConnectionButton
+            }
         }
-        .sharedBackgroundVisibility(.visible)
+
+        ToolbarItem(placement: .topBarTrailing) {
+            historyButton
+                .overlay(alignment: .topTrailing) {
+                    // 角标放在按钮外层：放进 label 会被玻璃按钮的前景处理染成半透明。
+                    if store.draftCount > 0 {
+                        // 按系统角标的位置：左缘过图标中线、骑在图标右上角上，而不是贴在按钮框外。
+                        DraftCountBadge(count: store.draftCount)
+                            .offset(x: 1, y: 0)
+                            .allowsHitTesting(false)
+                    }
+                }
+        }
+
+        ToolbarItem(placement: .topBarTrailing) {
+            moreMenu
+        }
     }
 
     private var compactTargetRowWidth: CGFloat {
@@ -247,28 +265,27 @@ struct ComposerView: View {
         return peer.displayName + variant + " · " + String(deviceID.suffix(6))
     }
 
-    @ViewBuilder
-    private var headerActions: some View {
-        if store.canRestartConnection {
-            Button {
-                store.restartConnection()
-            } label: {
-                Image(systemName: "arrow.clockwise")
-            }
-            .accessibilityLabel("重试连接")
+    private var restartConnectionButton: some View {
+        Button {
+            store.restartConnection()
+        } label: {
+            Image(systemName: "arrow.clockwise")
         }
+        .accessibilityLabel("重试连接")
+    }
 
+    private var historyButton: some View {
         Button {
             open(.history)
         } label: {
-            HeaderHistoryButtonLabel(
-                badgeText: store.draftBadgeText,
-                width: headerActionWidth,
-                height: headerActionHeight
-            )
+            Image(systemName: "clock.arrow.circlepath")
+                .font(.system(size: 22, weight: .medium))
+                .frame(width: headerActionWidth, height: headerActionHeight)
         }
         .accessibilityLabel(historyAccessibilityLabel)
+    }
 
+    private var moreMenu: some View {
         Menu {
             Button {
                 open(.macs)
@@ -999,30 +1016,20 @@ private struct TypeCarrierHeaderLogoMark: View {
     }
 }
 
-private struct HeaderHistoryButtonLabel: View {
-    let badgeText: String?
-    let width: CGFloat
-    let height: CGFloat
+private struct DraftCountBadge: View {
+    let count: Int
 
     var body: some View {
-        Image(systemName: "clock.arrow.circlepath")
-            .font(.system(size: 22, weight: .medium))
-            .frame(width: width, height: height)
-            .overlay(alignment: .topTrailing) {
-                if let badgeText {
-                    Text(badgeText)
-                        .font(.system(size: 9, weight: .bold, design: .rounded))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.78)
-                        .padding(.horizontal, 5)
-                        .frame(minWidth: 17, minHeight: 17)
-                        .background(Color.red, in: .capsule)
-                        .accessibilityHidden(true)
-                        .padding(.top, 1)
-                        .padding(.trailing, 1)
-                }
-            }
+        Text(count > 99 ? "99+" : "\(count)")
+            .font(.system(size: 12, weight: .regular))
+            .monospacedDigit()
+            .foregroundStyle(.white)
+            .lineLimit(1)
+            .padding(.horizontal, 5)
+            .frame(minWidth: 18, minHeight: 18)
+            .background(Color(uiColor: .systemRed), in: .capsule)
+            .compositingGroup()
+            .accessibilityHidden(true)
     }
 }
 
