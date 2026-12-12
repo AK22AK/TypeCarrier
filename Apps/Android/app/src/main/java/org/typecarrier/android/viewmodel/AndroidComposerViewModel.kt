@@ -323,11 +323,12 @@ class AndroidComposerViewModel(
             lastConnectedIDs = connected.map { it.id }.toSet()
             _uiState.update { current ->
                 val holdsStatus = current.isBusy || repairInProgress
-                // Like iOS: with no target yet, the most recently used connected computer becomes it
-                // (the first to connect when none was used); until the person picks or sends, one
-                // used more recently that connects later takes over.
-                val chosen = current.selectedMac?.takeUnless { selected ->
-                    selected.id == autoSelectedServiceID && connected.none { it.id == selected.id }
+                // Like iOS: with no connected target, the most recently used connected computer
+                // becomes it (the first to connect when none was used), even after the person
+                // picked one (unless they disconnected it themselves); until the person picks or
+                // sends, one used more recently that connects later takes over.
+                val chosen = current.selectedMac?.takeIf { selected ->
+                    userDisconnected || connected.any { it.id == selected.id }
                 }
                 val lastUsed = repository.receiverLastUsedAt
                 val preferred = ReceiverTargetPreference.mostRecentlyUsed(connected, lastUsed) { it.disconnectKey }
@@ -990,6 +991,34 @@ class AndroidComposerViewModel(
                 }
             }
             is EstablishOutcome.Failed -> {
+                // Like iOS: when the target cannot be reached, another computer that is still
+                // connected takes over, so sending keeps working. Not when the target refused
+                // (its reason must stay on screen), nor during a send, which must fail rather
+                // than go to a computer the person did not choose.
+                val failedID = _uiState.value.selectedMac?.id
+                val survivor = ReceiverTargetPreference.mostRecentlyUsed(
+                    repository.connectedServices.value.filterNot { it.id == failedID },
+                    repository.receiverLastUsedAt,
+                ) { it.disconnectKey }?.takeIf {
+                    outcome.kind != AndroidConnectionFailureKind.Refused && (clearsBusy || !_uiState.value.isBusy)
+                }
+                if (survivor != null) {
+                    connectedMac = survivor
+                    autoSelectedServiceID = null
+                    recordDiagnostic("connection.fallback", "Target unreachable; ${survivor.name} is still connected and becomes the target.")
+                    _uiState.update {
+                        it.copy(
+                            isBusy = if (clearsBusy) false else it.isBusy,
+                            connectionStatus = AndroidConnectionStatus.Connected,
+                            headerStatusText = survivor.name,
+                            connectionFailureMessage = null,
+                            connectionFailureKind = null,
+                            selectedMac = survivor,
+                            trustedMacs = repository.trustedMacs,
+                        ).withDerivedValues(repository)
+                    }
+                    return
+                }
                 connectedMac = null
                 _uiState.update {
                     it.copy(

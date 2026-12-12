@@ -886,6 +886,47 @@ class AndroidComposerViewModelTest {
     }
 
     @Test
+    fun unreachableTargetFallsBackToAComputerThatIsStillConnected() = runBlocking {
+        val missingMac = MacService(name = "Missing Mac", host = "127.0.0.4", port = 17641, macID = "mac-1")
+        val liveMac = MacService(name = "Live Mac", host = "127.0.0.2", port = 17641, macID = "mac-2")
+        val repository = FakeAndroidCarrierRepository(emptyList()).apply {
+            hasTrustToken = true
+            unreachableAttempts = Int.MAX_VALUE
+            servicesAfterRefresh = emptyList()
+        }
+        val viewModel = makeViewModel(repository = repository)
+        repository.publishConnectedServices(listOf(liveMac))
+        viewModel.selectMac(missingMac)
+
+        viewModel.connect().join()
+
+        val state = viewModel.uiState.value
+        assertEquals(liveMac.id, state.selectedMac?.id)
+        assertEquals(AndroidConnectionStatus.Connected, state.connectionStatus)
+        assertEquals(null, state.connectionFailureMessage)
+    }
+
+    @Test
+    fun computerConnectingAfterTheTargetWasNotFoundBecomesTheTarget() = runBlocking {
+        val missingMac = MacService(name = "Missing Mac", host = "127.0.0.4", port = 17641, macID = "mac-1")
+        val liveMac = MacService(name = "Live Mac", host = "127.0.0.2", port = 17641, macID = "mac-2")
+        val repository = FakeAndroidCarrierRepository(emptyList()).apply {
+            hasTrustToken = true
+            unreachableAttempts = Int.MAX_VALUE
+            servicesAfterRefresh = emptyList()
+        }
+        val viewModel = makeViewModel(repository = repository)
+        viewModel.selectMac(missingMac)
+        viewModel.connect().join()
+        assertEquals(AndroidConnectionFailureKind.NotFound, viewModel.uiState.value.connectionFailureKind)
+
+        repository.publishConnectedServices(listOf(liveMac))
+
+        assertEquals(liveMac.id, viewModel.uiState.value.selectedMac?.id)
+        assertEquals(AndroidConnectionStatus.Connected, viewModel.uiState.value.connectionStatus)
+    }
+
+    @Test
     fun sendingRecordsTheTargetAsMostRecentlyUsed() = runBlocking {
         val repository = FakeAndroidCarrierRepository(emptyList()).apply { hasTrustToken = true }
         val viewModel = makeViewModel(repository = repository)
