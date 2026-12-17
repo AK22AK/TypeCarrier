@@ -703,6 +703,12 @@ final class ComposerStore: ObservableObject {
     }
 
     private func startResumeRecovery(restartsExistingService: Bool, keepsRetryBudget: Bool = false) {
+        if !restartsExistingService, hasStarted {
+            // The early foreground start already ran: nothing to recover if it connected, and a
+            // search that timed out meanwhile (it can fire as the app wakes) starts again.
+            if connectionState.isConnected { return }
+            carrierService.retrySearch()
+        }
         foregroundRecovery.beginResumeRecovery(
             restartsExistingService: restartsExistingService,
             keepsRetryBudget: keepsRetryBudget

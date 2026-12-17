@@ -36,14 +36,21 @@ public struct ForegroundConnectionRecovery: Equatable, Sendable {
         wasStoppedForBackground = false
     }
 
+    /// The planned background disconnect ends any recovery still in progress: its Idle is not a
+    /// failure to retry, and a retry here would dial from a suspended app and time out unseen.
     public mutating func didDisconnectAfterBackgroundGrace() {
         backgroundEnteredAt = nil
         wasStoppedForBackground = true
+        endResumeRecovery()
     }
 
     public mutating func didTerminate() {
         backgroundEnteredAt = nil
         wasStoppedForBackground = false
+        endResumeRecovery()
+    }
+
+    private mutating func endResumeRecovery() {
         isResumeRecoveryActive = false
         resumeRecoveryFreshRestartRemaining = 0
         resumeRecoveryRestartIdleEventsToIgnore = 0
@@ -107,13 +114,12 @@ public struct ForegroundConnectionRecovery: Equatable, Sendable {
         displayText: String
     ) -> StateChangeAction {
         if isConnected {
-            isResumeRecoveryActive = false
-            resumeRecoveryFreshRestartRemaining = 0
-            resumeRecoveryRestartIdleEventsToIgnore = 0
+            endResumeRecovery()
             return .none
         }
 
-        guard isResumeRecoveryActive, isIdleOrFailed else {
+        // Only the foreground retries; the background has its own disconnect rule.
+        guard isResumeRecoveryActive, isIdleOrFailed, !isInBackground, !wasStoppedForBackground else {
             return .none
         }
 
