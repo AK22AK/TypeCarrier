@@ -157,6 +157,11 @@ final class MacCarrierStore: ObservableObject {
         CarrierDeviceIdentity.preferredDisplayName(customName: nil, systemName: Host.current().localizedName ?? "", fallbackName: "TypeCarrier Mac")
     }
 
+    /// The Mac's own name is longer than a device name may be, so the system name in use is cut short.
+    var systemReceiverDisplayNameIsTruncated: Bool {
+        CarrierDeviceIdentity.exceedsDisplayNameLimit(Host.current().localizedName ?? "")
+    }
+
     func setCustomReceiverDisplayName(_ name: String) {
         customReceiverDisplayName = displayNamePreference.save(name)
         let effectiveName = CarrierDeviceIdentity.preferredDisplayName(

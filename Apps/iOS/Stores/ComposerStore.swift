@@ -243,6 +243,11 @@ final class ComposerStore: ObservableObject {
         CarrierDeviceIdentity.preferredDisplayName(customName: nil, systemName: systemDeviceName)
     }
 
+    /// The system's name is longer than a device name may be, so the system name in use is cut short.
+    var systemDeviceNameIsTruncated: Bool {
+        CarrierDeviceIdentity.exceedsDisplayNameLimit(systemDeviceName)
+    }
+
     var canSend: Bool {
         CarrierPayload.canSend(text) && selectedTarget != nil && sendState != .sending
     }
@@ -1272,8 +1277,9 @@ enum ComposerDebugScenario: String {
 
     static let sampleDevice = "MacBook Pro"
     static let sampleReceivers = [
-        CarrierPeer(id: "v2:debug-macbook-pro", displayName: sampleDevice, role: .receiver),
-        CarrierPeer(id: "v2:debug-mac-mini", displayName: "Mac mini", role: .receiver),
+        // Long names on purpose: the confirmation card has to fit them.
+        CarrierPeer(id: "v2:debug-macbook-pro", displayName: "设计组的 MacBook Pro debug", role: .receiver),
+        CarrierPeer(id: "v2:debug-mac-mini", displayName: "会议室里的那台 Mac mini", role: .receiver),
     ]
 
     var status: ComposerStore.ConnectionStatus {

@@ -88,6 +88,8 @@ data class AndroidComposerUiState(
     val deviceName: String = "Android",
     /** The system gave no user-assigned name, so [deviceName] is only the model. */
     val deviceNameIsGeneric: Boolean = false,
+    /** The system's name was too long, so [deviceName] is cut short. */
+    val deviceNameIsTruncated: Boolean = false,
     val canConnect: Boolean = false,
     val isBusy: Boolean = false,
     val discoveryPrecondition: AndroidDiscoveryPrecondition = AndroidDiscoveryPrecondition.Available,
@@ -245,6 +247,7 @@ class AndroidComposerViewModel(
             keepsScreenOn = repository.keepsScreenOn,
             deviceName = repository.deviceName,
             deviceNameIsGeneric = repository.deviceNameIsGeneric,
+            deviceNameIsTruncated = repository.deviceNameIsTruncated,
             records = recordStore.records,
             drafts = recordStore.drafts,
             outgoingHistory = recordStore.outgoingHistory,

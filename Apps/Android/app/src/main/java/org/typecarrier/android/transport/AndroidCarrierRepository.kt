@@ -1,5 +1,6 @@
 package org.typecarrier.android.transport
 
+import org.typecarrier.android.domain.DeviceNameLimit
 import android.content.Context
 import android.os.Build
 import android.provider.Settings
@@ -53,6 +54,8 @@ interface AndroidCarrierRepository : Closeable {
     val deviceName: String
     /** True when the system gave no user-assigned name, so [deviceName] is only the model. */
     val deviceNameIsGeneric: Boolean get() = false
+    /** True when the system's name was longer than a device name may be, so [deviceName] is cut short. */
+    val deviceNameIsTruncated: Boolean get() = false
     val trustedMacs: List<MacService>
     val pairingPrompt: StateFlow<AndroidPairingPrompt?>
     var manualHost: String
@@ -144,6 +147,7 @@ class AndroidCarrierRepositoryImpl(
     private val systemDeviceName: SystemDeviceName = SystemDeviceName.read(appContext)
     override val deviceName: String = systemDeviceName.name
     override val deviceNameIsGeneric: Boolean = systemDeviceName.isGeneric
+    override val deviceNameIsTruncated: Boolean = systemDeviceName.isTruncated
 
     override val trustedMacs: List<MacService>
         get() = trustStore.pairedMacs().mapNotNull { mac ->
@@ -165,9 +169,9 @@ class AndroidCarrierRepositoryImpl(
         }
 
     override var senderDisplayName: String
-        get() = prefs.getString("sender_display_name", "") ?: ""
+        get() = DeviceNameLimit.limited(prefs.getString("sender_display_name", "") ?: "")
         set(value) {
-            prefs.edit().putString("sender_display_name", value.trim()).apply()
+            prefs.edit().putString("sender_display_name", DeviceNameLimit.limited(value)).apply()
         }
 
     override var disconnectedMacIDs: Set<String>
@@ -353,17 +357,21 @@ private const val defaultCarrierPort = 17642
 
 /**
  * This phone's name as the system gives it: the one the person set under About phone, or the
- * maker and model when the system has none (then [isGeneric] is true).
+ * maker and model when the system has none (then [isGeneric] is true). A name longer than a device
+ * name may be is cut short ([isTruncated]).
  */
-data class SystemDeviceName(val name: String, val isGeneric: Boolean) {
+data class SystemDeviceName(val name: String, val isGeneric: Boolean, val isTruncated: Boolean = false) {
     companion object {
         fun read(context: Context): SystemDeviceName {
             val assigned = runCatching {
                 Settings.Global.getString(context.contentResolver, Settings.Global.DEVICE_NAME)
             }.getOrNull()?.trim().orEmpty()
-            return if (assigned.isNotEmpty()) SystemDeviceName(assigned, isGeneric = false)
-            else SystemDeviceName(modelName(), isGeneric = true)
+            return if (assigned.isNotEmpty()) limited(assigned, isGeneric = false)
+            else limited(modelName(), isGeneric = true)
         }
+
+        fun limited(name: String, isGeneric: Boolean): SystemDeviceName =
+            SystemDeviceName(DeviceNameLimit.limited(name), isGeneric, isTruncated = DeviceNameLimit.exceeds(name))
 
         fun modelName(): String {
             val manufacturer = Build.MANUFACTURER.orEmpty()

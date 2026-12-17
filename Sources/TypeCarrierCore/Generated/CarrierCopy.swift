@@ -167,8 +167,12 @@ public enum CarrierCopy {
         /// Key: shared.deviceName.genericSystemName
         public static let deviceNameGenericSystemName = "系统没有提供本机名称，建议改成好认的名字。"
 
-        /// 编辑本机名称时输入框下方的说明。
+        /// 编辑本机名称时输入框下方的说明。上限是局域网发现协议（Bonjour / DNS-SD）对服务名的 63 字节限制：一个汉字 3 字节，英文字母 1 字节。输入超过上限时输不进去。
         /// Key: shared.deviceName.lengthHint
-        public static let deviceNameLengthHint = "建议不超过 10 个汉字或 18 个英文字符，过长会省略显示。"
+        public static let deviceNameLengthHint = "最多 21 个汉字或 63 个英文字符，太长会省略显示。"
+
+        /// 正在使用系统名称、而系统名称超过 63 字节被截短时，代替 deviceName.footer 显示。
+        /// Key: shared.deviceName.systemNameTruncated
+        public static let deviceNameSystemNameTruncated = "系统名称太长，已截短使用，可以改成短一点的名字。"
     }
 }

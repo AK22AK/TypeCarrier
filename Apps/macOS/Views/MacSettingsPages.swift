@@ -21,7 +21,9 @@ struct SettingsReceivingPage: View {
             } header: {
                 Text("本机名称")
             } footer: {
-                Text(CarrierCopy.Shared.deviceNameFooter)
+                Text(store.customReceiverDisplayName.isEmpty && store.systemReceiverDisplayNameIsTruncated
+                     ? CarrierCopy.Shared.deviceNameSystemNameTruncated
+                     : CarrierCopy.Shared.deviceNameFooter)
             }
             .sheet(isPresented: $editingName) {
                 MacDeviceNameEditor(

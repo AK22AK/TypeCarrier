@@ -92,6 +92,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.text.withStyle
@@ -187,6 +188,9 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.foundation.text.KeyboardActions
 import org.typecarrier.android.copy.CarrierCopy
 import org.typecarrier.android.domain.DeviceNameEdit
+import org.typecarrier.android.domain.DeviceNameLimit
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.ui.text.rememberTextMeasurer
 import org.typecarrier.android.BuildConfig
 import org.typecarrier.android.R
 import org.typecarrier.android.domain.AndroidCarrierRecord
@@ -449,23 +453,21 @@ private fun SendTargetConfirmationDialog(
             CarrierCopy.Sender.sendConfirmTarget(marker)
         }
     ).split(marker)
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        // Wider than a system dialog so long device names have room, with 24dp to each edge.
         Surface(
             shape = RoundedCornerShape(28.dp),
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            modifier = Modifier.width(300.dp),
+            modifier = Modifier.padding(horizontal = 24.dp).widthIn(max = 340.dp).fillMaxWidth(),
         ) {
             Column(
-                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 16.dp),
+                modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 22.dp, bottom = 20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Text(parts.first().trim(), style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center)
-                Text(
+                HeadAndTailText(
                     current?.name.orEmpty(),
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                    textAlign = TextAlign.Center,
-                    maxLines = 2,
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                     modifier = Modifier.padding(vertical = 6.dp),
                 )
                 // What follows the device (“并回车”) gets a line of its own too.
@@ -493,9 +495,30 @@ private fun ConfirmationChoice(text: String, onClick: () -> Unit) {
             containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
             contentColor = MaterialTheme.colorScheme.onSurface,
         ),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
         modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
     ) {
-        Text(text, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        HeadAndTailText(text, style = MaterialTheme.typography.bodyLarge)
+    }
+}
+
+/**
+ * Centered text of at most two lines. When it does not fit, line one keeps the start and line two
+ * starts with "…" and keeps the end, so both ends of a device name stay readable.
+ */
+@Composable
+private fun HeadAndTailText(text: String, style: TextStyle, modifier: Modifier = Modifier) {
+    val measurer = rememberTextMeasurer()
+    BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
+        val width = constraints.maxWidth
+        val shown = remember(text, style, width) {
+            DeviceNameLimit.twoLineHeadAndTail(
+                text,
+                fitsTwoLines = { !measurer.measure(it, style, maxLines = 2, constraints = Constraints(maxWidth = width)).hasVisualOverflow },
+                fitsOneLine = { measurer.measure(it, style, maxLines = 1, softWrap = false).size.width <= width },
+            )
+        }
+        Text(shown, style = style, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -2210,7 +2233,7 @@ private fun DeviceNameDialog(
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedTextField(
                     value = draft,
-                    onValueChange = { draft = it },
+                    onValueChange = { draft = DeviceNameLimit.clipped(it) },
                     singleLine = true,
                     placeholder = { Text(systemName) },
                     trailingIcon = {
@@ -2304,10 +2327,11 @@ private fun SettingsScreen(
     ScreenScaffold(title = "设置", onBack = onBack) {
         SettingsGroup(
             title = "本机名称",
-            footer = if (state.senderDisplayName.isBlank() && state.deviceNameIsGeneric) {
-                CarrierCopy.Shared.deviceNameGenericSystemName
-            } else {
-                CarrierCopy.Shared.deviceNameFooter
+            footer = when {
+                state.senderDisplayName.isNotBlank() -> CarrierCopy.Shared.deviceNameFooter
+                state.deviceNameIsTruncated -> CarrierCopy.Shared.deviceNameSystemNameTruncated
+                state.deviceNameIsGeneric -> CarrierCopy.Shared.deviceNameGenericSystemName
+                else -> CarrierCopy.Shared.deviceNameFooter
             },
         ) {
             ListItem(

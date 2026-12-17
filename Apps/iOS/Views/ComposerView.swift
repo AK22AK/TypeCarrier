@@ -831,38 +831,42 @@ private struct SendTargetConfirmationCard: View {
                 let screenMiddle = (proxy.size.height + proxy.safeAreaInsets.top + proxy.safeAreaInsets.bottom) / 2
                     - proxy.safeAreaInsets.top
                 let lowestMiddle = proxy.size.height - cardHeight / 2 - 12
-                card
+                // Wider than a system popover so long device names have room, with 24pt to each edge.
+                card(width: min(proxy.size.width - 48, 340))
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { cardHeight = $0 }
                     .position(x: proxy.size.width / 2, y: min(screenMiddle, lowestMiddle))
             }
         }
     }
 
-    private var card: some View {
-        VStack(spacing: 16) {
-            title
+    private func card(width: CGFloat) -> some View {
+        // Text widths inside the card: its 20pt padding, and in a button also the button's 16pt.
+        let titleWidth = width - 40
+        let choiceWidth = titleWidth - 32
+        return VStack(spacing: 16) {
+            title(width: titleWidth)
             VStack(spacing: 8) {
                 if let current {
-                    choice(CarrierCopy.Sender.sendConfirmTargetSend) { onPick(current) }
+                    choice(CarrierCopy.Sender.sendConfirmTargetSend, width: choiceWidth) { onPick(current) }
                 }
                 ForEach(others) { peer in
-                    choice(CarrierCopy.Sender.sendConfirmTargetSwitch(device: label(peer))) { onPick(peer) }
+                    choice(CarrierCopy.Sender.sendConfirmTargetSwitch(device: label(peer)), width: choiceWidth) { onPick(peer) }
                 }
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 20)
-        .padding(.bottom, 16)
-        .frame(width: 300)
+        .padding(.horizontal, 20)
+        .padding(.top, 22)
+        .padding(.bottom, 20)
+        .frame(width: width)
         .glassEffect(.regular, in: .rect(cornerRadius: 28))
         .accessibilityAddTraits(.isModal)
     }
 
-    private func choice(_ text: String, action: @escaping () -> Void) -> some View {
+    private func choice(_ text: String, width: CGFloat, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Text(text)
-                .lineLimit(1)
-                .truncationMode(.middle)
+            HeadAndTailText(text: text, font: .preferredFont(forTextStyle: .body), width: width)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
                 .frame(maxWidth: .infinity, minHeight: 44)
                 .contentShape(.capsule)
         }
@@ -872,7 +876,7 @@ private struct SendTargetConfirmationCard: View {
 
     /// The copy is one sentence with the device in it; the device goes on a line of its own, and
     /// so does what follows it (“并回车”).
-    private var title: some View {
+    private func title(width: CGFloat) -> some View {
         let device = current.map(label) ?? ""
         let marker = "\u{0}"
         let parts = request.title(device: marker).components(separatedBy: marker)
@@ -880,9 +884,8 @@ private struct SendTargetConfirmationCard: View {
         let tail = parts.dropFirst().joined().trimmingCharacters(in: .whitespaces)
         return VStack(spacing: 6) {
             Text(lead)
-            Text(device)
-                .font(.title3.bold())
-                .lineLimit(2)
+            HeadAndTailText(text: device, font: Self.deviceFont, width: width)
+                .lineSpacing(3)
             if !tail.isEmpty {
                 Text(tail)
             }
@@ -891,6 +894,59 @@ private struct SendTargetConfirmationCard: View {
         .multilineTextAlignment(.center)
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .combine)
+    }
+
+    /// Title 3 in bold, as UIKit draws it, so it can be measured.
+    private static var deviceFont: UIFont {
+        .systemFont(ofSize: UIFont.preferredFont(forTextStyle: .title3).pointSize, weight: .bold)
+    }
+}
+
+/// Centered text of at most two lines. When it does not fit, line one keeps the start and line two
+/// starts with "…" and keeps the end (CarrierDeviceIdentity.twoLineHeadAndTail), so both ends of a
+/// device name stay readable. Measured with the font it is drawn in.
+private struct HeadAndTailText: View {
+    let text: String
+    let font: UIFont
+    let width: CGFloat
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        Text(Self.layout(text, font: font, width: width))
+            .font(Font(font))
+            .lineLimit(2)
+            .truncationMode(.middle)
+            .multilineTextAlignment(.center)
+            .accessibilityLabel(text)
+    }
+
+    static func layout(_ text: String, font: UIFont, width: CGFloat) -> String {
+        // A little slack, as SwiftUI and TextKit can round widths differently.
+        let usable = max(width - 2, 1)
+        return CarrierDeviceIdentity.twoLineHeadAndTail(
+            text,
+            fitsTwoLines: { lineCount($0, font: font, width: usable) <= 2 },
+            fitsOneLine: { ($0 as NSString).size(withAttributes: [.font: font]).width <= usable }
+        )
+    }
+
+    private static func lineCount(_ text: String, font: UIFont, width: CGFloat) -> Int {
+        let storage = NSTextStorage(string: text, attributes: [.font: font])
+        let container = NSTextContainer(size: CGSize(width: width, height: .greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        let manager = NSLayoutManager()
+        manager.addTextContainer(container)
+        storage.addLayoutManager(manager)
+        manager.ensureLayout(for: container)
+        var lines = 0
+        var glyph = 0
+        while glyph < manager.numberOfGlyphs {
+            var range = NSRange()
+            manager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: &range)
+            glyph = NSMaxRange(range)
+            lines += 1
+        }
+        return lines
     }
 }
 
@@ -1400,6 +1456,13 @@ private struct ComposerSettingsView: View {
     @AppStorage(ComposerPreferenceKeys.sendWithReturnGesture) private var sendWithReturnGesture = SendWithReturnGesture.longPress
     @AppStorage(ComposerPreferenceKeys.showsKeepScreenOnToggle) private var showsKeepScreenOnToggle = false
 
+    private var deviceNameFooter: String {
+        guard store.customSenderDisplayName.isEmpty else { return CarrierCopy.Shared.deviceNameFooter }
+        if store.systemDeviceNameIsTruncated { return CarrierCopy.Shared.deviceNameSystemNameTruncated }
+        if store.systemDeviceNameIsGeneric { return CarrierCopy.Shared.deviceNameGenericSystemName }
+        return CarrierCopy.Shared.deviceNameFooter
+    }
+
     var body: some View {
         List {
             Section {
@@ -1419,9 +1482,7 @@ private struct ComposerSettingsView: View {
             } header: {
                 Text("本机名称")
             } footer: {
-                Text(store.customSenderDisplayName.isEmpty && store.systemDeviceNameIsGeneric
-                     ? CarrierCopy.Shared.deviceNameGenericSystemName
-                     : CarrierCopy.Shared.deviceNameFooter)
+                Text(deviceNameFooter)
             }
 
             Section {
