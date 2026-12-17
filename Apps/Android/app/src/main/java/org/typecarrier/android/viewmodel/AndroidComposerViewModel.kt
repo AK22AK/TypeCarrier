@@ -1286,9 +1286,15 @@ class AndroidComposerViewModel(
         }
 
         val liveTarget = (state.selectedMac ?: connectedMac)?.takeIf { target -> state.connectedMacs.any { it.id == target.id } }
+        recordDiagnostic(
+            "send.targetCheck",
+            "target=${liveTarget?.name} selected=${state.selectedMac?.id} connectedMac=${connectedMac?.id} " +
+                "connected=${state.connectedMacs.joinToString { "${it.name}:${it.id}" }} confirmed=$targetConfirmed",
+        )
         if (liveTarget != null) {
             val receiverIDs = state.connectedMacs.map { it.id }
             if (!targetConfirmed && sendTargetConfirmation.needsConfirmation(receiverIDs, liveTarget.id, nowMillis())) {
+                recordDiagnostic("send.targetConfirmationShown", "target=${liveTarget.name}")
                 _uiState.update { it.copy(targetConfirmation = AndroidTargetConfirmation(pressesReturn)) }
                 return@launch
             }
