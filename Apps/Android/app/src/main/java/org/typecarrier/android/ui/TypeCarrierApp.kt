@@ -637,6 +637,9 @@ private fun Header(
     onOpenDebug: () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
+    var pickerOpen by remember { mutableStateOf(false) }
+    // While a header menu is open the layout stays as it was: switching between the compact and
+    // full header recreates the row the menu hangs from, which would close the menu again.
     var keepCompactForMenu by remember { mutableStateOf(false) }
     val effectiveCompact = isCompact || keepCompactForMenu
     val openMenu = {
@@ -645,6 +648,14 @@ private fun Header(
     }
     val dismissMenu = {
         menuOpen = false
+        keepCompactForMenu = false
+    }
+    val openPicker = {
+        keepCompactForMenu = isCompact
+        pickerOpen = true
+    }
+    val dismissPicker = {
+        pickerOpen = false
         keepCompactForMenu = false
     }
 
@@ -687,6 +698,9 @@ private fun Header(
                         state = state,
                         textStyle = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                         spacing = 8.dp,
+                        pickerOpen = pickerOpen,
+                        onOpenPicker = openPicker,
+                        onDismissPicker = dismissPicker,
                         onSelectMac = onSelectMac,
                     )
                 }
@@ -721,6 +735,9 @@ private fun Header(
                     state = state,
                     textStyle = MaterialTheme.typography.bodySmall,
                     spacing = 7.dp,
+                    pickerOpen = pickerOpen,
+                    onOpenPicker = openPicker,
+                    onDismissPicker = dismissPicker,
                     onSelectMac = onSelectMac,
                 )
             }
@@ -750,16 +767,18 @@ private fun TargetRow(
     state: AndroidComposerUiState,
     textStyle: TextStyle,
     spacing: Dp,
+    pickerOpen: Boolean,
+    onOpenPicker: () -> Unit,
+    onDismissPicker: () -> Unit,
     onSelectMac: (MacService) -> Unit,
 ) {
-    var pickerOpen by remember { mutableStateOf(false) }
     val showsPicker = state.connectedMacs.size >= 2
     Box {
         Row(
             modifier = if (showsPicker) {
                 Modifier
                     .clip(RoundedCornerShape(8.dp))
-                    .clickable(onClickLabel = "切换已连接的设备") { pickerOpen = true }
+                    .clickable(onClickLabel = "切换已连接的设备") { onOpenPicker() }
             } else {
                 Modifier
             },
@@ -784,13 +803,19 @@ private fun TargetRow(
                 )
             }
         }
-        DropdownMenu(expanded = pickerOpen && showsPicker, onDismissRequest = { pickerOpen = false }) {
+        // Not focusable, like the 更多 menu: a focusable popup takes focus from the editor, the
+        // keyboard drops and the header changes size under the open menu.
+        DropdownMenu(
+            expanded = pickerOpen && showsPicker,
+            onDismissRequest = onDismissPicker,
+            properties = PopupProperties(focusable = false),
+        ) {
             state.connectedMacs.forEach { mac ->
                 CompactMenuItem(
                     icon = if (mac.id == state.selectedMac?.id) Icons.Default.Check else AppIcons.Device,
                     text = mac.name,
                     onClick = {
-                        pickerOpen = false
+                        onDismissPicker()
                         onSelectMac(mac)
                     },
                 )
