@@ -212,16 +212,8 @@ struct ComposerView: View {
         }
 
         ToolbarItem(placement: .topBarTrailing) {
+            // 角标挂在图标上，和 Android 的 Material 角标一样压住右上角一块。
             historyButton
-                .overlay(alignment: .topTrailing) {
-                    // 角标挂在按钮上，随按钮一起出现、隐藏和被菜单遮住。
-                    if store.draftCount > 0 {
-                        // 和 Android 的 Material 角标一样：压住图标右上角一块。
-                        DraftCountBadge(count: store.draftCount)
-                            .offset(x: -4, y: 0)
-                            .allowsHitTesting(false)
-                    }
-                }
         }
 
         ToolbarItem(placement: .topBarTrailing) {
@@ -303,6 +295,33 @@ struct ComposerView: View {
         } label: {
             Image(systemName: "clock.arrow.circlepath")
                 .font(.system(size: 22, weight: .medium))
+                // Toolbar glass blends each layer on its own, so a badge laid over the clock let
+                // its stroke show through. The badge now lives on the icon and cuts its shape out.
+                .mask {
+                    Rectangle()
+                        .padding(-12)
+                        .overlay(alignment: .topTrailing) {
+                            if store.draftCount > 0 {
+                                DraftCountBadge(count: store.draftCount)
+                                    .padding(2)
+                                    .background(Capsule())
+                                    .alignmentGuide(.top) { $0[VerticalAlignment.center] }
+                                    .alignmentGuide(.trailing) { $0[HorizontalAlignment.center] }
+                                    .offset(x: 1, y: 0)
+                                    .blendMode(.destinationOut)
+                            }
+                        }
+                        .compositingGroup()
+                }
+                .overlay(alignment: .topTrailing) {
+                    if store.draftCount > 0 {
+                        DraftCountBadge(count: store.draftCount)
+                            .alignmentGuide(.top) { $0[VerticalAlignment.center] }
+                            .alignmentGuide(.trailing) { $0[HorizontalAlignment.center] }
+                            .offset(x: 1, y: 0)
+                            .allowsHitTesting(false)
+                    }
+                }
                 .frame(width: headerActionWidth, height: headerActionHeight)
         }
         .accessibilityLabel(historyAccessibilityLabel)
