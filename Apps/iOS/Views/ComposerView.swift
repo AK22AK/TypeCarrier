@@ -9,15 +9,27 @@ enum ComposerPreferenceKeys {
     static let sendWithReturnGesture = "sendWithReturnGesture"
     static let showsKeepScreenOnToggle = "showsKeepScreenOnToggle"
     static let keepsScreenOn = "keepsScreenOn"
+    static let showsHideKeyboardButton = "showsHideKeyboardButton"
+    static let targetWhileTyping = "targetWhileTyping"
+}
+
+/// Where the send target goes while the keyboard is up.
+enum TargetWhileTyping: String, CaseIterable {
+    /// A Mac button beside history and more; the editor keeps its full height.
+    case button
+    /// The full-width capsule stays under the title; the editor is a capsule shorter.
+    case bar
 }
 
 struct ComposerView: View {
     @Environment(\.colorScheme) private var colorScheme
-    @AppStorage(ComposerPreferenceKeys.launchesIntoInputMode) private var launchesIntoInputMode = true
+    @AppStorage(ComposerPreferenceKeys.launchesIntoInputMode) private var launchesIntoInputMode = false
     @AppStorage(ComposerPreferenceKeys.longPressSendsReturn) private var longPressSendsReturn = false
     @AppStorage(ComposerPreferenceKeys.sendWithReturnGesture) private var sendWithReturnGesture = SendWithReturnGesture.longPress
     @AppStorage(ComposerPreferenceKeys.showsKeepScreenOnToggle) private var showsKeepScreenOnToggle = false
     @AppStorage(ComposerPreferenceKeys.keepsScreenOn) private var keepsScreenOn = false
+    @AppStorage(ComposerPreferenceKeys.showsHideKeyboardButton) private var showsHideKeyboardButton = false
+    @AppStorage(ComposerPreferenceKeys.targetWhileTyping) private var targetWhileTyping = TargetWhileTyping.button
     @StateObject private var store = ComposerStore()
     @State private var isEditorFocused = false
     private enum Route: Hashable {
@@ -27,6 +39,7 @@ struct ComposerView: View {
     @State private var navigationPath: [Route] = []
     @State private var contentWidth: CGFloat = 0
     @State private var isHeaderCollapsed = false
+    @State private var showsTargetPopover = false
     @State private var pendingEditorRefocus = false
     @State private var hasRequestedInitialEditorFocus = false
     @State private var shortNotice: ComposerStore.OperationNotice?
@@ -35,7 +48,7 @@ struct ComposerView: View {
     init() {
         let launchesIntoInputMode = UserDefaults.standard.object(
             forKey: ComposerPreferenceKeys.launchesIntoInputMode
-        ) as? Bool ?? true
+        ) as? Bool ?? false
         _isHeaderCollapsed = State(initialValue: launchesIntoInputMode)
     }
 
@@ -47,6 +60,13 @@ struct ComposerView: View {
 
                 VStack(spacing: 18) {
                     header
+                    // The send target: a full-width capsule under the title. While typing it folds
+                    // into a toolbar button so the editor keeps its height, unless the person
+                    // chose to keep it (a shorter editor for an always visible target).
+                    if !isHeaderCollapsed || targetWhileTyping == .bar {
+                        targetCapsule
+                            .padding(.top, isHeaderCollapsed ? 0 : -8)
+                    }
                     pairingPrompt
                     connectionFailureNotice
                     editor
@@ -57,6 +77,14 @@ struct ComposerView: View {
                 .padding(.bottom, 18)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { contentWidth = $0 }
+                .onChange(of: store.connectionStatus, initial: true) { _, status in
+                    // First launches open on the full header, so the brand is seen. Once a Mac has
+                    // connected, the app opens ready to type, unless the person chose otherwise.
+                    let defaults = UserDefaults.standard
+                    if status == .connected, defaults.object(forKey: ComposerPreferenceKeys.launchesIntoInputMode) == nil {
+                        launchesIntoInputMode = true
+                    }
+                }
             }
             .navigationDestination(for: Route.self) { route in
                 switch route {
@@ -170,38 +198,42 @@ struct ComposerView: View {
                     .glassEffect(.regular.interactive(), in: .circle)
                     .accessibilityHidden(true)
 
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("TypeCarrier")
-                        .font(.system(size: 34, weight: .bold))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.82)
-
-                    targetRow(fontSize: 17)
-                }
+                Text("TypeCarrier")
+                    .font(.system(size: 34, weight: .bold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.82)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
-    /// 编辑时 header 收起，品牌和设备行移到系统导航栏的标题位。
+    /// 编辑时 header 收起，品牌移到系统导航栏的标题位，发送目标收成右侧的一个按钮。
     @ToolbarContentBuilder
     private var homeToolbar: some ToolbarContent {
         if navigationPath.isEmpty {
             ToolbarItem(placement: .title) {
                 Text("TypeCarrier")
-                    .font(.system(size: 22, weight: .bold))
+                    .font(.system(size: 26, weight: .bold))
                     .lineLimit(1)
+                    // The bar's title margin is narrower than the page's 20pt inset, so the title
+                    // stood about 3pt left of the cards below. Nudged onto their edge, plus a point
+                    // because a rounded card's edge reads further in than a straight letter stem.
+                    .padding(.leading, 4)
+                    // The toolbar sizes the title while connecting, when the retry button is still
+                    // there, and does not grow it back afterwards; its own width keeps it whole.
+                    .fixedSize()
                     .opacity(isHeaderCollapsed ? 1 : 0)
                     .allowsHitTesting(isHeaderCollapsed)
                     .accessibilityHidden(!isHeaderCollapsed)
             }
+        }
 
-            ToolbarItem(placement: .subtitle) {
-                targetRow(fontSize: 13)
-                    .frame(width: compactTargetRowWidth, alignment: .leading)
-                    .opacity(isHeaderCollapsed ? 1 : 0)
-                    .allowsHitTesting(isHeaderCollapsed)
-                    .accessibilityHidden(!isHeaderCollapsed)
+        // While typing the target capsule folds into a button beside history and more, so the
+        // editor keeps its height; tapping it shows the device and the app.
+        // Retry and the target button are one slot: with no receiver to target it offers retry.
+        if navigationPath.isEmpty && isHeaderCollapsed && targetWhileTyping == .button && !store.canRestartConnection {
+            ToolbarItem(placement: .topBarTrailing) {
+                targetButton
             }
         }
 
@@ -221,54 +253,237 @@ struct ComposerView: View {
         }
     }
 
-    private var compactTargetRowWidth: CGFloat {
-        max(0, contentWidth - (store.canRestartConnection ? 212 : 168))
+    /// The send target as one full-width capsule: the device on the leading edge, the app a paste
+    /// would land in on the trailing edge, so names of any length meet in the middle. With two or
+    /// more receivers connected the capsule opens the target menu; the chevron sits right after
+    /// the device name because only the device can be switched. The app is information.
+    @ViewBuilder
+    private var targetCapsule: some View {
+        if store.showsTargetPicker {
+            Button {
+                showsTargetPopover = true
+            } label: {
+                targetCapsuleContent(showsChevron: true)
+            }
+            .buttonStyle(.plain)
+            .targetPopover(isPresented: $showsTargetPopover) { targetPopoverContent }
+            .accessibilityLabel(targetAccessibilityLabel)
+            .accessibilityHint("切换已连接的设备")
+            .accessibilityIdentifier("receiverTargetPicker")
+        } else {
+            targetCapsuleContent(showsChevron: false)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(targetAccessibilityLabel)
+                .accessibilityIdentifier("connectionStatusText")
+        }
     }
 
-    private func targetRow(fontSize: CGFloat) -> some View {
-        HStack(spacing: fontSize > 15 ? 7 : 5) {
-            ConnectionStatusIndicator(status: store.connectionStatus)
-                .id(store.connectionStatus)
-                .fixedSize()
+    /// The app part of the target, or "已锁屏"; nil before the receiver reports one.
+    private var targetAppName: String? {
+        guard store.connectionStatus == .connected, let target = store.deliveryTarget else { return nil }
+        return target.state == .locked ? CarrierCopy.Sender.targetLocked : target.appName
+    }
 
-            Group {
-                if store.showsTargetPicker {
-                    Menu {
-                        ForEach(store.connectedReceivers) { peer in
-                            Button {
-                                store.selectReceiver(peer)
-                            } label: {
-                                Label(receiverLabel(peer), systemImage: store.targetSelection.selectedID == peer.id ? "checkmark" : "desktopcomputer")
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 6) {
-                            Text(store.headerStatusText)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 11, weight: .semibold))
-                                .fixedSize()
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("发送目标，\(store.headerAccessibilityText)")
-                    .accessibilityHint("切换已连接的设备")
-                    .accessibilityIdentifier("receiverTargetPicker")
-                } else {
-                    Text(store.headerStatusText)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .accessibilityLabel(store.headerAccessibilityText)
-                        .accessibilityIdentifier("connectionStatusText")
+    private var targetIsLocked: Bool {
+        store.deliveryTarget?.state == .locked
+    }
+
+    private var targetAccessibilityLabel: String {
+        "发送目标，\(store.headerAccessibilityText)\(targetAppName.map { "，粘贴到 \($0)" } ?? "")"
+    }
+
+    private func targetCapsuleContent(showsChevron: Bool) -> some View {
+        targetCapsuleRow(showsChevron: showsChevron)
+            .padding(.leading, 12)
+            .padding(.trailing, 14)
+            .frame(height: 36)
+            .frame(maxWidth: .infinity)
+            .contentShape(Capsule())
+            .glassEffect(showsChevron ? .regular.interactive() : .regular, in: .capsule)
+    }
+
+    private func targetCapsuleRow(showsChevron: Bool) -> some View {
+        TargetSplitLayout(spacing: 12) {
+            HStack(spacing: 6) {
+                ConnectionStatusIndicator(status: store.connectionStatus)
+                    .id(store.connectionStatus)
+                    .fixedSize()
+
+                Text(store.headerStatusText)
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    // Long device names keep both ends, as everywhere else device names are shown.
+                    .truncationMode(.middle)
+
+                if showsChevron {
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(.secondary)
+                        .fixedSize()
                 }
             }
-            .font(.system(size: fontSize, weight: .medium))
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
-            .truncationMode(.tail)
-            .layoutPriority(1)
+
+            if let app = targetAppName {
+                HStack(spacing: 6) {
+                    if targetIsLocked {
+                        Image(systemName: "lock.fill")
+                            .font(.system(size: 12, weight: .semibold))
+                    } else {
+                        TargetAppBadge(name: app, size: 18)
+                    }
+                    Text(app)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                .foregroundStyle(.secondary)
+            }
+        }
+        .font(.system(size: 15, weight: .medium))
+    }
+
+    /// The target bubble, shared by the capsule and the folded button, with its arrow on the
+    /// control that opened it. Devices are the rows; the chosen one says below its name where the
+    /// text lands, so it reads top-down: device, then app.
+    private var targetPopoverContent: some View {
+        let peers = store.showsTargetPicker ? store.connectedReceivers : []
+        return VStack(spacing: 0) {
+            if peers.isEmpty {
+                targetPopoverRow(name: store.headerStatusText, isSelected: true, action: nil)
+            } else {
+                ForEach(Array(peers.enumerated()), id: \.element.id) { index, peer in
+                    if index > 0 {
+                        Divider().padding(.leading, 48)
+                    }
+                    targetPopoverRow(
+                        name: receiverLabel(peer),
+                        isSelected: store.targetSelection.selectedID == peer.id
+                    ) {
+                        store.selectReceiver(peer)
+                    }
+                }
+            }
+        }
+        .padding(.vertical, 6)
+        .frame(width: targetPopoverWidth(peers: peers))
+    }
+
+    /// Just wide enough for the longest device name on one line, so names wrap only when even the
+    /// widest bubble (the content width) cannot hold them; never narrower than a comfortable minimum.
+    private func targetPopoverWidth(peers: [CarrierPeer]) -> CGFloat {
+        func width(_ text: String, size: CGFloat, weight: UIFont.Weight) -> CGFloat {
+            ceil((text as NSString).size(withAttributes: [.font: UIFont.systemFont(ofSize: size, weight: weight)]).width)
+        }
+        let selectedID = store.targetSelection.selectedID
+        let names: [(String, Bool)] = peers.isEmpty
+            ? [(store.headerStatusText, true)]
+            : peers.map { (receiverLabel($0), $0.id == selectedID) }
+        var textWidth = names.map { width($0.0, size: 17, weight: $0.1 ? .semibold : .regular) }.max() ?? 0
+        if let app = targetAppName {
+            // "粘贴到 [mark] app" or "🔒 已锁屏", spaced as in `targetPasteLine`.
+            let line = targetIsLocked
+                ? 13 + 6 + width(app, size: 15, weight: .regular)
+                : width(CarrierCopy.Sender.targetPasteInto, size: 15, weight: .regular) + 6 + 20 + 6 + width(app, size: 15, weight: .regular)
+            textWidth = max(textWidth, line)
+        }
+        // Row insets 16 + 16, the checkmark column 20 and its gap 12, plus slack: SwiftUI lays the
+        // same string out a few points wider than UIKit measures it, which would wrap the last word.
+        let ideal = textWidth + 64 + 12
+        let widest = contentWidth > 0 ? contentWidth : 360
+        return min(max(ideal, 220), widest)
+    }
+
+    private func targetPopoverRow(name: String, isSelected: Bool, action: (() -> Void)?) -> some View {
+        Button {
+            action?()
+            showsTargetPopover = false
+        } label: {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Image(systemName: "checkmark")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(.tint)
+                    .opacity(isSelected ? 1 : 0)
+                    .frame(width: 20)
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(name)
+                        .font(.system(size: 17, weight: isSelected ? .semibold : .regular))
+                        .foregroundStyle(.primary)
+                        .lineLimit(2)
+                        .truncationMode(.middle)
+                        .multilineTextAlignment(.leading)
+
+                    if isSelected, let app = targetAppName {
+                        targetPasteLine(app: app)
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
+    /// "粘贴到 [mark] 微信", as in the Mac's history detail; "🔒 已锁屏" when locked.
+    private func targetPasteLine(app: String) -> some View {
+        HStack(spacing: 6) {
+            if targetIsLocked {
+                Image(systemName: "lock.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                Text(app)
+            } else {
+                Text(CarrierCopy.Sender.targetPasteInto)
+                TargetAppBadge(name: app, size: 20)
+                Text(app)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+        }
+        .font(.system(size: 15))
+        .foregroundStyle(.secondary)
+    }
+
+    /// The folded send target: a Mac whose corner shows the app's mark once the receiver reports
+    /// one, and the connection mark until then. Opens the same menu as the capsule.
+    private var targetButton: some View {
+        Button {
+            showsTargetPopover = true
+        } label: {
+            // The Mac glyph is wider than the clock and the ellipsis, so it sits two points
+            // smaller to look the same size beside them.
+            Image(systemName: "desktopcomputer")
+                .font(.system(size: navigationBarIconSize - 2, weight: .medium))
+                .badgeCutout(alignment: .bottomTrailing, size: CGSize(width: 13, height: 13), offset: CGSize(width: 4, height: 3))
+                .overlay(alignment: .bottomTrailing) {
+                    targetButtonCorner
+                        .frame(width: 13, height: 13)
+                        .offset(x: 4, y: 3)
+                }
+                .frame(width: headerActionWidth, height: headerActionHeight)
+                // On the icon rather than the bar button: a bar button's popover grows out of the
+                // toolbar glass over the button, while a view's popover sits below with an arrow.
+                .targetPopover(isPresented: $showsTargetPopover) { targetPopoverContent }
+        }
+        .accessibilityLabel(targetAccessibilityLabel)
+        .accessibilityIdentifier("targetButton")
+    }
+
+    @ViewBuilder
+    private var targetButtonCorner: some View {
+        if let app = targetAppName {
+            if targetIsLocked {
+                Image(systemName: "lock.fill")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(.secondary)
+            } else {
+                TargetAppBadge(name: app, size: 13)
+            }
+        } else {
+            ConnectionStatusIndicator(status: store.connectionStatus)
+                .id(store.connectionStatus)
+                .scaleEffect(0.65)
         }
     }
 
@@ -284,7 +499,10 @@ struct ComposerView: View {
         Button {
             store.restartConnection()
         } label: {
+            // The open arrow reads taller than the closed glyphs, so it sits a point smaller.
             Image(systemName: "arrow.clockwise")
+                .font(.system(size: navigationBarIconSize - 1, weight: .medium))
+                .frame(width: headerActionWidth, height: headerActionHeight)
         }
         .accessibilityLabel("重试连接")
     }
@@ -294,7 +512,7 @@ struct ComposerView: View {
             open(.history)
         } label: {
             Image(systemName: "clock.arrow.circlepath")
-                .font(.system(size: 22, weight: .medium))
+                .font(.system(size: navigationBarIconSize, weight: .medium))
                 // Toolbar glass blends each layer on its own, so a badge laid over the clock let
                 // its stroke show through. The badge now lives on the icon and cuts its shape out.
                 .mask {
@@ -307,7 +525,7 @@ struct ComposerView: View {
                                     .background(Capsule())
                                     .alignmentGuide(.top) { $0[VerticalAlignment.center] }
                                     .alignmentGuide(.trailing) { $0[HorizontalAlignment.center] }
-                                    .offset(x: 4, y: -2)
+                                    .offset(x: 5, y: -3)
                                     .blendMode(.destinationOut)
                             }
                         }
@@ -318,7 +536,7 @@ struct ComposerView: View {
                         DraftCountBadge(count: store.draftCount)
                             .alignmentGuide(.top) { $0[VerticalAlignment.center] }
                             .alignmentGuide(.trailing) { $0[HorizontalAlignment.center] }
-                            .offset(x: 4, y: -2)
+                            .offset(x: 5, y: -3)
                             .allowsHitTesting(false)
                     }
                 }
@@ -354,7 +572,8 @@ struct ComposerView: View {
             }
         } label: {
             Image(systemName: "ellipsis.circle")
-                .font(.system(size: 21))
+                .font(.system(size: navigationBarIconSize))
+                .frame(width: headerActionWidth, height: headerActionHeight)
         }
         .accessibilityLabel("更多")
     }
@@ -638,6 +857,22 @@ struct ComposerView: View {
                 .disabled(!store.canSaveDraft)
                 .accessibilityLabel("保存草稿")
 
+                // Hides the keyboard, which also brings back the full header with the target capsule.
+                if showsHideKeyboardButton && (isEditorFocused || isHeaderCollapsed) {
+                    Button {
+                        pendingEditorRefocus = false
+                        isEditorFocused = false
+                        restoreHeaderAfterEditing()
+                    } label: {
+                        Image(systemName: "keyboard.chevron.compact.down")
+                            .font(.system(size: 15, weight: .semibold))
+                            .frame(width: footerControlHeight, height: footerControlHeight)
+                            .glassEffect(.regular.interactive(), in: .circle)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("收起键盘")
+                }
+
                 Spacer(minLength: 0)
 
                 if showsKeepScreenOnToggle {
@@ -652,6 +887,7 @@ struct ComposerView: View {
                 SendButton(
                     title: store.sendButtonText,
                     isEnabled: store.canSend,
+                    readiness: store.sendReadiness,
                     longPressSendsReturn: longPressSendsReturn,
                     returnGesture: sendWithReturnGesture,
                     height: footerControlHeight,
@@ -789,8 +1025,10 @@ struct ComposerView: View {
         48
     }
 
+    /// Every bar button has the same width, so the gaps between glyphs are even; narrow enough
+    /// that the group stays compact, while the system still pads each button's tap area.
     private var headerActionWidth: CGFloat {
-        36
+        24
     }
 
     private var headerActionHeight: CGFloat {
@@ -969,9 +1207,34 @@ private struct HeadAndTailText: View {
     }
 }
 
+/// Whether the text would land, shown as a small mark on the send button's paper plane when input
+/// sensing is on. Nil when it is off.
+enum SendReadiness: Equatable {
+    case willLand
+    case unsure
+    case wontLand
+
+    var symbol: String {
+        switch self {
+        case .willLand: "checkmark.circle.fill"
+        case .unsure: "questionmark.circle.fill"
+        case .wontLand: "exclamationmark.circle.fill"
+        }
+    }
+
+    var color: Color {
+        switch self {
+        case .willLand: StatusLevel.ok.color
+        case .unsure: Color.secondary
+        case .wontLand: StatusLevel.warning.color
+        }
+    }
+}
+
 private struct SendButton: View {
     let title: String
     let isEnabled: Bool
+    let readiness: SendReadiness?
     let longPressSendsReturn: Bool
     let returnGesture: SendWithReturnGesture
     let height: CGFloat
@@ -1011,6 +1274,18 @@ private struct SendButton: View {
             Image(systemName: "paperplane.fill")
                 .font(.system(size: 15, weight: .semibold))
                 .frame(width: 24, height: 24)
+                .overlay(alignment: .bottomTrailing) {
+                    if let readiness {
+                        Image(systemName: readiness.symbol)
+                            .font(.system(size: 10, weight: .bold))
+                            .symbolRenderingMode(.palette)
+                            .foregroundStyle(.white, readiness.color)
+                            .background(Circle().fill(Color(.systemBackground)).padding(-1.5))
+                            .offset(x: 4, y: 3)
+                            .transition(.scale.combined(with: .opacity))
+                    }
+                }
+                .animation(.snappy(duration: 0.2), value: readiness)
             Text(title)
                 .font(.subheadline.weight(.semibold))
                 .lineLimit(1)
@@ -1203,6 +1478,34 @@ private struct SendButton: View {
     }
 }
 
+/// The target app's mark. Phones cannot read a Mac app's icon, so until the receiver sends one
+/// this is the name's first character on a soft tile whose hue comes from the name, so the same
+/// app always looks the same.
+private struct TargetAppBadge: View {
+    let name: String
+    var size: CGFloat = 18
+
+    private static let hues: [Double] = [0.58, 0.47, 0.36, 0.08, 0.95, 0.75, 0.66]
+
+    private var hue: Double {
+        let sum = name.unicodeScalars.reduce(0) { $0 + Int($1.value) }
+        return Self.hues[sum % Self.hues.count]
+    }
+
+    var body: some View {
+        Text(String(name.prefix(1)).uppercased())
+            .font(.system(size: size * 0.6, weight: .bold))
+            .foregroundStyle(.white)
+            .minimumScaleFactor(0.6)
+            .frame(width: size, height: size)
+            .background(
+                RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
+                    .fill(Color(hue: hue, saturation: 0.42, brightness: 0.78))
+            )
+            .accessibilityHidden(true)
+    }
+}
+
 /// Keep-screen-on toggle beside Send. Off looks like the other footer buttons; on takes the
 /// accent colour with a light accent fill, per docs/ui-guidelines.md.
 private struct KeepScreenOnToggle: View {
@@ -1303,17 +1606,91 @@ private struct TypeCarrierHeaderLogoMark: View {
     }
 }
 
+/// Lays out the target capsule: the device on the leading edge, the app on the trailing edge.
+/// Whichever name is short keeps its full width and the other takes the rest; when both are long
+/// the device gets 55% and the app 45%, so neither collapses to a stub.
+private struct TargetSplitLayout: Layout {
+    var spacing: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let height = subviews.map { $0.sizeThatFits(.unspecified).height }.max() ?? 0
+        if let width = proposal.width { return CGSize(width: width, height: height) }
+        let ideal = subviews.map { $0.sizeThatFits(.unspecified).width }.reduce(0, +)
+        return CGSize(width: ideal + spacing * CGFloat(max(subviews.count - 1, 0)), height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let device = subviews.first else { return }
+        guard subviews.count > 1 else {
+            device.place(at: CGPoint(x: bounds.minX, y: bounds.midY), anchor: .leading,
+                         proposal: ProposedViewSize(width: bounds.width, height: bounds.height))
+            return
+        }
+        let app = subviews[1]
+        let available = max(bounds.width - spacing, 0)
+        let deviceIdeal = device.sizeThatFits(.unspecified).width
+        let appIdeal = app.sizeThatFits(.unspecified).width
+        let deviceShare = available * 0.55
+
+        let deviceWidth: CGFloat
+        let appWidth: CGFloat
+        if deviceIdeal + appIdeal <= available {
+            (deviceWidth, appWidth) = (deviceIdeal, appIdeal)
+        } else if deviceIdeal <= deviceShare {
+            (deviceWidth, appWidth) = (deviceIdeal, available - deviceIdeal)
+        } else if appIdeal <= available - deviceShare {
+            (deviceWidth, appWidth) = (available - appIdeal, appIdeal)
+        } else {
+            (deviceWidth, appWidth) = (deviceShare, available - deviceShare)
+        }
+
+        device.place(at: CGPoint(x: bounds.minX, y: bounds.midY), anchor: .leading,
+                     proposal: ProposedViewSize(width: deviceWidth, height: bounds.height))
+        app.place(at: CGPoint(x: bounds.maxX, y: bounds.midY), anchor: .trailing,
+                  proposal: ProposedViewSize(width: appWidth, height: bounds.height))
+    }
+}
+
+private extension View {
+    /// A bubble below the control with its arrow pointing at it, kept a bubble on iPhone too.
+    func targetPopover<Content: View>(isPresented: Binding<Bool>, @ViewBuilder content: @escaping () -> Content) -> some View {
+        popover(isPresented: isPresented, attachmentAnchor: .rect(.bounds), arrowEdge: .top) {
+            content()
+                .presentationCompactAdaptation(.popover)
+        }
+    }
+
+    /// Cuts a rounded hole where a corner badge sits, plus a thin gap, so the icon under the
+    /// badge neither shows through nor touches it.
+    func badgeCutout(alignment: Alignment, size: CGSize, offset: CGSize) -> some View {
+        mask {
+            Rectangle()
+                .overlay(alignment: alignment) {
+                    RoundedRectangle(cornerRadius: size.height * 0.36, style: .continuous)
+                        .frame(width: size.width + 4, height: size.height + 4)
+                        .offset(offset)
+                        .blendMode(.destinationOut)
+                }
+                .compositingGroup()
+        }
+    }
+}
+
+/// Glyph size of icon buttons at the trailing end of every navigation bar, so the bars match
+/// from page to page. Tap areas keep their own size.
+private let navigationBarIconSize: CGFloat = 19
+
 private struct DraftCountBadge: View {
     let count: Int
 
     var body: some View {
         Text(count > 99 ? "99+" : "\(count)")
-            .font(.system(size: 12, weight: .semibold))
+            .font(.system(size: 11, weight: .semibold))
             .monospacedDigit()
             .foregroundStyle(.white)
             .lineLimit(1)
-            .padding(.horizontal, 5)
-            .frame(minWidth: 18, minHeight: 18)
+            .padding(.horizontal, 4)
+            .frame(minWidth: 16, minHeight: 16)
             // 工具栏玻璃会把角标往白色提亮约三成：底色先取接近纯红，提亮后落在系统红附近，白字才清楚。
             .background(Color(red: 1, green: 0.02, blue: 0), in: .capsule)
             .compositingGroup()
@@ -1470,10 +1847,12 @@ private struct PlatformDownloadRow: View {
 
 private struct ComposerSettingsView: View {
     @ObservedObject var store: ComposerStore
-    @AppStorage(ComposerPreferenceKeys.launchesIntoInputMode) private var launchesIntoInputMode = true
+    @AppStorage(ComposerPreferenceKeys.launchesIntoInputMode) private var launchesIntoInputMode = false
     @AppStorage(ComposerPreferenceKeys.longPressSendsReturn) private var longPressSendsReturn = false
     @AppStorage(ComposerPreferenceKeys.sendWithReturnGesture) private var sendWithReturnGesture = SendWithReturnGesture.longPress
     @AppStorage(ComposerPreferenceKeys.showsKeepScreenOnToggle) private var showsKeepScreenOnToggle = false
+    @AppStorage(ComposerPreferenceKeys.showsHideKeyboardButton) private var showsHideKeyboardButton = false
+    @AppStorage(ComposerPreferenceKeys.targetWhileTyping) private var targetWhileTyping = TargetWhileTyping.button
 
     private var deviceNameFooter: String {
         guard store.customSenderDisplayName.isEmpty else { return CarrierCopy.Shared.deviceNameFooter }
@@ -1508,6 +1887,21 @@ private struct ComposerSettingsView: View {
                 Toggle("启动时进入输入状态", isOn: $launchesIntoInputMode)
             } footer: {
                 Text("打开应用后自动聚焦输入框，并按键盘将要出现的状态显示主界面。")
+            }
+
+            Section {
+                Picker("输入时的发送目标", selection: $targetWhileTyping) {
+                    Text("收成按钮").tag(TargetWhileTyping.button)
+                    Text("整条").tag(TargetWhileTyping.bar)
+                }
+            } footer: {
+                Text("键盘弹出时发送目标放在哪里：收成右上角的按钮；或在输入框上方保留整条，输入框会矮一些。")
+            }
+
+            Section {
+                Toggle("显示收起键盘按钮", isOn: $showsHideKeyboardButton)
+            } footer: {
+                Text("键盘弹出时在保存草稿旁显示按钮，点一下收起键盘。")
             }
 
             Section {
@@ -1667,6 +2061,7 @@ private struct DebugDiagnosticsView: View {
                         exportLog()
                     } label: {
                         Label("导出日志", systemImage: "square.and.arrow.up")
+                            .font(.system(size: navigationBarIconSize, weight: .medium))
                     }
                 }
             }
@@ -1863,7 +2258,7 @@ private struct CarrierHistoryView: View {
             .disabled(!canClearCurrentTab)
         } label: {
             Image(systemName: "ellipsis")
-                .font(.system(size: 21, weight: .bold))
+                .font(.system(size: navigationBarIconSize, weight: .bold))
                 .foregroundStyle(.primary)
         }
         .buttonStyle(.plain)

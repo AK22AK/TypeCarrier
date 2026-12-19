@@ -69,6 +69,32 @@ final class ComposerStore: ObservableObject {
             textHistory.recordChange(from: oldValue, to: text)
         }
     }
+    /// The last target each connected receiver reported, by peer ID.
+    @Published private var receiverTargets: [String: DeliveryTarget] = [:]
+
+    /// Where a paste would land on the selected receiver right now: its front app and whether the
+    /// focus takes text. Nil until the receiver reports one.
+    var deliveryTarget: DeliveryTarget? {
+        #if DEBUG
+        if let debugScenario, debugScenario != .targetMultiDevice { return debugScenario.sampleTarget }
+        #endif
+        guard let id = selectedTarget?.id else { return nil }
+        return receiverTargets[id]
+    }
+    /// The experimental input sensing (off by default): marks the send button with whether the
+    /// focus on the selected receiver takes text.
+    @Published private(set) var inputSensingEnabled = false
+
+    var sendReadiness: SendReadiness? {
+        // Only beside a send that can happen: with nothing to send there is nothing to predict.
+        guard inputSensingEnabled, canSend, connectionStatus == .connected, let deliveryTarget else { return nil }
+        switch deliveryTarget.state {
+        case .editable: return .willLand
+        case .unknown: return .unsure
+        case .notEditable, .secureField, .locked: return .wontLand
+        }
+    }
+
     @Published private(set) var sendState: SendState = .idle {
         didSet { sendFailureMessage = nil }
     }
@@ -288,7 +314,8 @@ final class ComposerStore: ObservableObject {
 
     var connectedReceivers: [CarrierPeer] {
         #if DEBUG
-        if debugScenario == .confirmTarget { return ComposerDebugScenario.sampleReceivers }
+        if debugScenario == .confirmTarget || debugScenario == .targetLongName { return ComposerDebugScenario.sampleReceivers }
+        if debugScenario == .targetMultiDevice { return ComposerDebugScenario.multiDeviceReceivers }
         #endif
         return carrierService.connectedPeers.filter { $0.role == .receiver }
     }
@@ -310,6 +337,7 @@ final class ComposerStore: ObservableObject {
 
     var headerStatusText: String {
         #if DEBUG
+        if debugScenario == .targetMultiDevice, let target = selectedTarget { return target.displayName }
         if let debugScenario { return debugScenario.headerText }
         #endif
         if let target = selectedTarget { return target.displayName }
@@ -338,6 +366,9 @@ final class ComposerStore: ObservableObject {
     func selectReceiver(_ peer: CarrierPeer) {
         guard connectedReceivers.contains(where: { $0.id == peer.id }) else { return }
         targetSelection.select(peer)
+        #if DEBUG
+        if debugScenario == .targetMultiDevice { return }
+        #endif
         receiverUsage.record(peer.id)
         sendTargetConfirmation.confirm(targetID: peer.id, receiverIDs: connectedReceivers.map(\.id))
     }
@@ -540,7 +571,16 @@ final class ComposerStore: ObservableObject {
                 // Consume each published snapshot directly so rapid disconnect/reconnect
                 // events cannot be collapsed into a later service state.
                 guard let self else { return }
+                #if DEBUG
+                // Debug scenarios fake their receivers; the real (empty) list would clear the pick.
+                if self.debugScenario != nil { return }
+                #endif
                 self.targetSelection.reconcile(connected: peers, lastUsed: self.receiverUsage.lastUsed)
+                // A receiver that left takes its target with it; a reconnect reports it again.
+                let connectedIDs = Set(peers.map(\.id))
+                if self.receiverTargets.keys.contains(where: { !connectedIDs.contains($0) }) {
+                    self.receiverTargets = self.receiverTargets.filter { connectedIDs.contains($0.key) }
+                }
                 let intended = Set(self.carrierService.disconnectedReceiverIDs.map(CarrierV2Client.peerID(forDeviceID:)))
                 self.reconnectHold.update(connected: peers.filter { $0.role == .receiver }, intendedDisconnects: intended)
             }
@@ -1094,6 +1134,10 @@ final class ComposerStore: ObservableObject {
     }
 
     private func handle(_ envelope: CarrierEnvelope, sourceID: String?) {
+        if envelope.kind == .target, let target = envelope.target, let sourceID {
+            if receiverTargets[sourceID] != target { receiverTargets[sourceID] = target }
+            return
+        }
         if envelope.kind == .ack, let ackID = envelope.ackID,
            deliveryConfirmationWait.confirm(payloadID: ackID, sourceID: sourceID) {
             finishPendingSend(
@@ -1274,6 +1318,12 @@ enum ComposerDebugScenario: String {
     case notFound, connecting, connected, reconnecting, sendFailed
     /// Two receivers connected and the send-and-Return confirmation open, for screenshots.
     case confirmTarget
+    /// The receiver's front app and focus, one per state, for screenshots.
+    case targetEditable, targetUnknown, targetNotEditable, targetSecure, targetLocked, targetLongName
+    /// The front app only, input sensing off (the default).
+    case targetAppOnly
+    /// Three receivers, each with its own front app; switching the device switches the app.
+    case targetMultiDevice
 
     static let sampleDevice = "MacBook Pro"
     static let sampleReceivers = [
@@ -1282,11 +1332,22 @@ enum ComposerDebugScenario: String {
         CarrierPeer(id: "v2:debug-mac-mini", displayName: "会议室里的那台 Mac mini", role: .receiver),
     ]
 
+    static let multiDeviceReceivers = [
+        CarrierPeer(id: "v2:debug-studio", displayName: "工作室 MacBook Pro", role: .receiver),
+        CarrierPeer(id: "v2:debug-home", displayName: "家里的 Mac mini", role: .receiver),
+        CarrierPeer(id: "v2:debug-design", displayName: "设计组的 MacBook Pro 16 英寸", role: .receiver),
+    ]
+    static let multiDeviceTargets: [String: DeliveryTarget] = [
+        "v2:debug-studio": DeliveryTarget(state: .editable, appName: "微信", bundleIdentifier: "com.tencent.xinWeChat"),
+        "v2:debug-home": DeliveryTarget(state: .locked, appName: "loginwindow", bundleIdentifier: "com.apple.loginwindow"),
+        "v2:debug-design": DeliveryTarget(state: .notEditable, appName: "Visual Studio Code", bundleIdentifier: "com.microsoft.VSCode"),
+    ]
+
     var status: ComposerStore.ConnectionStatus {
         switch self {
         case .notFound: .notFound
         case .connecting, .reconnecting: .connecting
-        case .connected, .sendFailed, .confirmTarget: .connected
+        default: .connected
         }
     }
 
@@ -1294,7 +1355,22 @@ enum ComposerDebugScenario: String {
         switch self {
         case .notFound: CarrierCopy.Sender.searchTimedOutTitle
         case .reconnecting: CarrierCopy.Sender.connectReconnecting(device: Self.sampleDevice)
-        case .connecting, .connected, .sendFailed, .confirmTarget: Self.sampleDevice
+        case .targetLongName: "设计组的 MacBook Pro 16 英寸"
+        default: Self.sampleDevice
+        }
+    }
+
+    var sampleTarget: DeliveryTarget? {
+        switch self {
+        case .targetEditable: DeliveryTarget(state: .editable, appName: "微信", bundleIdentifier: "com.tencent.xinWeChat")
+        case .targetUnknown: DeliveryTarget(state: .unknown, appName: "Claude", bundleIdentifier: "com.anthropic.claudefordesktop")
+        case .targetNotEditable: DeliveryTarget(state: .notEditable, appName: "访达", bundleIdentifier: "com.apple.finder")
+        case .targetSecure: DeliveryTarget(state: .secureField, appName: "Safari 浏览器", bundleIdentifier: "com.apple.Safari")
+        case .targetLocked: DeliveryTarget(state: .locked, appName: "loginwindow", bundleIdentifier: "com.apple.loginwindow")
+        case .targetLongName: DeliveryTarget(state: .notEditable, appName: "Visual Studio Code", bundleIdentifier: "com.microsoft.VSCode")
+        case .targetAppOnly: DeliveryTarget(state: .unknown, appName: "Claude", bundleIdentifier: "com.anthropic.claudefordesktop")
+        case .targetMultiDevice: Self.multiDeviceTargets["v2:debug-studio"]
+        default: nil
         }
     }
 
@@ -1319,6 +1395,17 @@ extension ComposerStore {
     fileprivate func applyDebugScenario() {
         guard let debugScenario else { return }
         syncRecords()
+        if debugScenario == .targetMultiDevice { receiverTargets = ComposerDebugScenario.multiDeviceTargets }
+        inputSensingEnabled = debugScenario.sampleTarget != nil && debugScenario != .targetAppOnly
+        if debugScenario.sampleTarget != nil { text = "示例：要发到 Mac 上的一段文字" }
+        if debugScenario == .targetMultiDevice {
+            targetSelection.reconcile(connected: ComposerDebugScenario.multiDeviceReceivers)
+            if let first = ComposerDebugScenario.multiDeviceReceivers.first { targetSelection.select(first) }
+        }
+        if debugScenario == .targetLongName {
+            // Two receivers, so the device picker's chevron shows next to a long name.
+            targetSelection.reconcile(connected: ComposerDebugScenario.sampleReceivers)
+        }
         if debugScenario == .sendFailed {
             sendState = .failed(CarrierCopy.Sender.sendNoReceipt)
             sendFailureMessage = CarrierCopy.Sender.sendNoReceipt

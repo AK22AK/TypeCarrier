@@ -59,6 +59,22 @@ public enum CarrierCopy {
         /// Key: sender.pairing.versionIncompatible
         public static let pairingVersionIncompatible = "版本不兼容，请将两端更新到最新版。"
 
+        /// 顶部状态行，目标设备名、目标应用名后面：Mac 上的光标确定不在输入框。告警色，短。
+        /// Key: sender.target.notEditable
+        public static let targetNotEditable = "不在输入框"
+
+        /// 同 target.notEditable：Mac 上的光标在密码框里，粘贴不进去。
+        /// Key: sender.target.secureField
+        public static let targetSecureField = "密码框"
+
+        /// 同 target.notEditable：Mac 已锁屏。取代应用名，不再写应用。
+        /// Key: sender.target.locked
+        public static let targetLocked = "已锁屏"
+
+        /// 发送目标气泡里选中设备下面一行的开头，后面跟应用图标和应用名，读作“粘贴到 [图标] 微信”；锁屏时整行换成 target.locked。和 Mac 接收记录详情的“粘贴到 [图标] 某应用”同一说法。
+        /// Key: sender.target.pasteInto
+        public static let targetPasteInto = "粘贴到"
+
         /// 输入框为空（只有空白也算）时点了发送或保存草稿。
         /// Key: sender.send.empty
         public static let sendEmpty = "文本为空"
