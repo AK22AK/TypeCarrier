@@ -303,11 +303,11 @@ struct ComposerView: View {
                         .overlay(alignment: .topTrailing) {
                             if store.draftCount > 0 {
                                 DraftCountBadge(count: store.draftCount)
-                                    .padding(2)
+                                    .padding(1)
                                     .background(Capsule())
                                     .alignmentGuide(.top) { $0[VerticalAlignment.center] }
                                     .alignmentGuide(.trailing) { $0[HorizontalAlignment.center] }
-                                    .offset(x: 1, y: 0)
+                                    .offset(x: 4, y: -2)
                                     .blendMode(.destinationOut)
                             }
                         }
@@ -318,7 +318,7 @@ struct ComposerView: View {
                         DraftCountBadge(count: store.draftCount)
                             .alignmentGuide(.top) { $0[VerticalAlignment.center] }
                             .alignmentGuide(.trailing) { $0[HorizontalAlignment.center] }
-                            .offset(x: 1, y: 0)
+                            .offset(x: 4, y: -2)
                             .allowsHitTesting(false)
                     }
                 }
