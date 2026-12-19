@@ -106,6 +106,9 @@ public struct CarrierEnvelope: Codable, Equatable, Sendable {
         case ack
         case receipt
         case error
+        /// Receiver -> phone: the app a paste would land in now. Sent when a session is set up and
+        /// whenever it changes, only to peers offering `CarrierHello.capabilityTargetWatch`.
+        case target
     }
 
     public let version: Int
@@ -115,6 +118,7 @@ public struct CarrierEnvelope: Codable, Equatable, Sendable {
     public let receipt: CarrierDeliveryReceipt?
     public let message: String?
     public let sender: CarrierDeviceIdentity?
+    public let target: DeliveryTarget?
 
     public init(
         version: Int = 1,
@@ -123,7 +127,8 @@ public struct CarrierEnvelope: Codable, Equatable, Sendable {
         ackID: UUID? = nil,
         receipt: CarrierDeliveryReceipt? = nil,
         message: String? = nil,
-        sender: CarrierDeviceIdentity? = nil
+        sender: CarrierDeviceIdentity? = nil,
+        target: DeliveryTarget? = nil
     ) {
         self.version = version
         self.kind = kind
@@ -132,6 +137,7 @@ public struct CarrierEnvelope: Codable, Equatable, Sendable {
         self.receipt = receipt
         self.message = message
         self.sender = sender
+        self.target = target
     }
 
     public static func text(_ payload: CarrierPayload, sender: CarrierDeviceIdentity? = nil) -> CarrierEnvelope {
@@ -148,6 +154,10 @@ public struct CarrierEnvelope: Codable, Equatable, Sendable {
 
     public static func error(_ message: String) -> CarrierEnvelope {
         CarrierEnvelope(kind: .error, message: message)
+    }
+
+    public static func target(_ target: DeliveryTarget) -> CarrierEnvelope {
+        CarrierEnvelope(kind: .target, target: target)
     }
 }
 

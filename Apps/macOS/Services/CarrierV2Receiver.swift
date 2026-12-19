@@ -55,6 +55,9 @@ final class CarrierV2Receiver: ObservableObject {
     private var fallbackPort: NWEndpoint.Port?
     /// Held while listening so App Nap does not delay accepting a phone's connection.
     private var appNapActivity: NSObjectProtocol?
+    private let frontAppWatcher = FrontAppWatcher()
+    /// The app a paste would land in now, as last sent to watching phones.
+    private var currentTarget: DeliveryTarget?
 
     init(
         displayName: String,
@@ -92,6 +95,9 @@ final class CarrierV2Receiver: ObservableObject {
             )
         }
         startListener()
+        frontAppWatcher.start { [weak self] target in
+            self?.publish(target)
+        }
     }
 
 #if DEBUG
@@ -103,6 +109,8 @@ final class CarrierV2Receiver: ObservableObject {
 #endif
 
     func stop() {
+        frontAppWatcher.stop()
+        currentTarget = nil
         restartTask?.cancel()
         restartTask = nil
         listener?.cancel()
@@ -383,6 +391,9 @@ final class CarrierV2Receiver: ObservableObject {
                 other.close()
             }
             updateConnectedDevices()
+            if let currentTarget, Self.watchesTarget(peer) {
+                try? link.send(.target(currentTarget))
+            }
             record("v2.session.ready", message: "Session established (\(peer.platform.rawValue)).", peerName: peer.info.deviceName)
         case .received(let envelope):
             guard let peer = link.peer else { return }
@@ -402,6 +413,19 @@ final class CarrierV2Receiver: ObservableObject {
                 peerName: link.peer?.info.deviceName
             )
         }
+    }
+
+    private func publish(_ target: DeliveryTarget) {
+        guard target != currentTarget else { return }
+        currentTarget = target
+        for link in links.values where link.isEstablished {
+            guard let peer = link.peer, Self.watchesTarget(peer) else { continue }
+            try? link.send(.target(target))
+        }
+    }
+
+    private static func watchesTarget(_ peer: CarrierV2Peer) -> Bool {
+        peer.capabilities.contains(CarrierHello.capabilityTargetWatch)
     }
 
     private func updateConnectedDevices() {

@@ -557,7 +557,7 @@ public final class CarrierV2Client: ObservableObject {
                 staticKey: staticKey,
                 info: CarrierV2DeviceInfo(deviceID: deviceID, deviceName: displayName),
                 platform: platform,
-                capabilities: [CarrierHello.capabilitySendText]
+                capabilities: [CarrierHello.capabilitySendText, CarrierHello.capabilityTargetWatch]
             )
         )
         return CarrierV2Link(connection: NWConnection(to: endpoint, using: parameters), session: session, onEvent: onEvent)

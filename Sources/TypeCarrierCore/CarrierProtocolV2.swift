@@ -22,6 +22,9 @@ public enum CarrierHello {
     public static let capabilitySendText = "send.text"
     public static let capabilityReceivePaste = "receive.paste"
     public static let capabilityReceipt = "receipt"
+    /// The phone shows where a paste would land. Receivers send `target` envelopes only to peers
+    /// that offer this: older phones read an unknown envelope kind as an error.
+    public static let capabilityTargetWatch = "target.watch"
 }
 
 /// What a device tells the other side about itself inside the encrypted handshake.

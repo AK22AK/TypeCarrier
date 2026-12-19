@@ -37,6 +37,7 @@ final class MacAppCoordinator: NSObject, ObservableObject {
         #if DEBUG
         DebugScreenCapture.install(coordinator: self)
         DeliveryTargetPanelController.installIfRequested()
+        DebugAccessibilitySwitch.install()
         #endif
     }
 

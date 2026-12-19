@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		00CABB9E74B793388E8C933C /* FrontAppWatcher.swift in Sources */ = {isa = PBXBuildFile; fileRef = A77F7B315DA447E9DA96B52E /* FrontAppWatcher.swift */; };
 		039DC71ECCC2E4FEDC92499A /* CarrierDiagnosticExportTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB51D0AE3AC45C3DFBD6AB29 /* CarrierDiagnosticExportTests.swift */; };
 		03AB9481AC2842A4B2906985 /* ConnectionStateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA79C58E61BC27F240D3BFB0 /* ConnectionStateTests.swift */; };
 		074B385AC3005E670720DE07 /* ConnectionState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9BA8751B3877B14B54FCE73C /* ConnectionState.swift */; };
@@ -45,6 +46,7 @@
 		54785CB94981FB90324D7C7B /* EditorTextReplacementPolicyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2E2BE0561136D756708D78B /* EditorTextReplacementPolicyTests.swift */; };
 		548A4644EC3BED2897AC13A8 /* CarrierV2Session.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2AE41300F4C564DFD3125ABB /* CarrierV2Session.swift */; };
 		54F3D88FD5729F530E21005D /* ComposerStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 61558E86B02DFFB0EDEC64AA /* ComposerStore.swift */; };
+		58ABB32BB0BCE0D745F45167 /* DebugAccessibilitySwitch.swift in Sources */ = {isa = PBXBuildFile; fileRef = F4A88A353EF7B64EE6603641 /* DebugAccessibilitySwitch.swift */; };
 		5A0E284A465215F8B91D2BBD /* CarrierV2TrustStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 807A29E4611CB7278F7E6EAF /* CarrierV2TrustStoreTests.swift */; };
 		5DFD5368061DF274FDB68A05 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = F96EC8B1DA9061B45D4C1C9F /* Assets.xcassets */; };
 		618D5D6714E37C7484C453FC /* CarrierDiagnostics.swift in Sources */ = {isa = PBXBuildFile; fileRef = F04BB686145D93D137DAC006 /* CarrierDiagnostics.swift */; };
@@ -228,6 +230,7 @@
 		9F3E278EA718C6341BFFCD93 /* SendButtonSwipeDistanceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SendButtonSwipeDistanceTests.swift; sourceTree = "<group>"; };
 		A2731BBB4C93F87A12502B56 /* CarrierDeliveryReceipt.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarrierDeliveryReceipt.swift; sourceTree = "<group>"; };
 		A6A24CEF0ABE6B63FC2922DB /* TextInsertionPolicyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TextInsertionPolicyTests.swift; sourceTree = "<group>"; };
+		A77F7B315DA447E9DA96B52E /* FrontAppWatcher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FrontAppWatcher.swift; sourceTree = "<group>"; };
 		AB1EA119B629CE371AFBF8D0 /* CarrierCopy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarrierCopy.swift; sourceTree = "<group>"; };
 		AE38102DADF4007DD5CB8CD8 /* CarrierRecordStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarrierRecordStoreTests.swift; sourceTree = "<group>"; };
 		AFB982C381642F271CB5BA9E /* CarrierV2TrustStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarrierV2TrustStore.swift; sourceTree = "<group>"; };
@@ -261,6 +264,7 @@
 		F1C19CAA14D9F9F2C69CDD59 /* CarrierRecordStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarrierRecordStore.swift; sourceTree = "<group>"; };
 		F35D37032B3321166FB06C04 /* MacAppCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacAppCoordinator.swift; sourceTree = "<group>"; };
 		F3926DDD3A90E43FB20FFECE /* ReceiverStatusPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReceiverStatusPage.swift; sourceTree = "<group>"; };
+		F4A88A353EF7B64EE6603641 /* DebugAccessibilitySwitch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DebugAccessibilitySwitch.swift; sourceTree = "<group>"; };
 		F6C6A96C65AB0B7816FF80A7 /* CarrierPeer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarrierPeer.swift; sourceTree = "<group>"; };
 		F6EB5A9914747F0C973A1B33 /* MacManagementPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacManagementPage.swift; sourceTree = "<group>"; };
 		F87F986372F7595027ADCFA9 /* TypeCarrieriOSApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TypeCarrieriOSApp.swift; sourceTree = "<group>"; };
@@ -385,6 +389,7 @@
 				08EAF90297B755EC99D68243 /* AccessibilityPermissionChecker.swift */,
 				47C67E57F8F5D863227AC205 /* CarrierV2Receiver.swift */,
 				B21FD5F54C3C62BA7380A291 /* DeliveryTargetInspector.swift */,
+				A77F7B315DA447E9DA96B52E /* FrontAppWatcher.swift */,
 				4C11C4B65B4BB06F8B48A7B6 /* GlobalHotKeyMonitor.swift */,
 				6A5AA3611DB341E07B39CD93 /* PasteInjector.swift */,
 			);
@@ -468,6 +473,7 @@
 		9160EC6A8EA55D6234807B68 /* App */ = {
 			isa = PBXGroup;
 			children = (
+				F4A88A353EF7B64EE6603641 /* DebugAccessibilitySwitch.swift */,
 				FC3538733650333F5E1CB35F /* DebugScreenCapture.swift */,
 				F35D37032B3321166FB06C04 /* MacAppCoordinator.swift */,
 				F6EB5A9914747F0C973A1B33 /* MacManagementPage.swift */,
@@ -740,9 +746,11 @@
 				6DD72345DA9040F2987EA282 /* AccessibilityPermissionChecker.swift in Sources */,
 				AF2DF42974DD4EFCCF71FCE3 /* CarrierV2PairingSection.swift in Sources */,
 				2633E72B03F5CA78407D3DC4 /* CarrierV2Receiver.swift in Sources */,
+				58ABB32BB0BCE0D745F45167 /* DebugAccessibilitySwitch.swift in Sources */,
 				FD6A1CDE910981B7A5231429 /* DebugScreenCapture.swift in Sources */,
 				F5099DBBD9BBC4FC20E6B100 /* DeliveryTargetInspector.swift in Sources */,
 				C7227C11DFD7D4299671A771 /* DeliveryTargetPanel.swift in Sources */,
+				00CABB9E74B793388E8C933C /* FrontAppWatcher.swift in Sources */,
 				66F88CF541052FA030DEF6EE /* FunctionTestPage.swift in Sources */,
 				26D56C6B7135EE7DD6EAD029 /* GlobalHotKeyMonitor.swift in Sources */,
 				33187B483D7C9D3D0EFDF6C8 /* MacAppCoordinator.swift in Sources */,
