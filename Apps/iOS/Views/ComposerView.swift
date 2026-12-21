@@ -664,16 +664,7 @@ struct ComposerView: View {
                 ComposerTextView(
                     text: $store.text,
                     isFocused: $isEditorFocused,
-                    onDiagnostic: recordEditorDiagnostic,
-                    onSubmit: {
-                        guard store.canSend else {
-                            return
-                        }
-
-                        performEditorActionPreservingFocus {
-                            store.send(preservesActiveInputSession: true)
-                        }
-                    }
+                    onDiagnostic: recordEditorDiagnostic
                 )
 
                 if store.text.isEmpty {
@@ -2595,7 +2586,6 @@ private struct ComposerTextView: UIViewRepresentable {
         _ isFirstResponder: Bool,
         _ source: String
     ) -> Void
-    let onSubmit: () -> Void
 
     func makeUIView(context: Context) -> UITextView {
         let textView = UITextView()
@@ -2608,7 +2598,6 @@ private struct ComposerTextView: UIViewRepresentable {
         textView.textContainerInset = .zero
         textView.textContainer.lineFragmentPadding = 0
         textView.keyboardDismissMode = .interactive
-        textView.returnKeyType = .send
         textView.isScrollEnabled = true
         textView.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         textView.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
@@ -2684,26 +2673,6 @@ private struct ComposerTextView: UIViewRepresentable {
             }
 
             parent.text = textView.text
-        }
-
-        func textView(
-            _ textView: UITextView,
-            shouldChangeTextIn range: NSRange,
-            replacementText text: String
-        ) -> Bool {
-            guard text == "\n" else {
-                return true
-            }
-
-            parent.onDiagnostic(
-                "editor.submitKey",
-                textView.text.count,
-                nil,
-                textView.isFirstResponder,
-                "shouldChangeText"
-            )
-            parent.onSubmit()
-            return false
         }
 
         func recordDiagnosticAfterViewUpdate(
