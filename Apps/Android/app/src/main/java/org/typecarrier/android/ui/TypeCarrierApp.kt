@@ -678,13 +678,18 @@ private fun Header(
             onOpenAbout = onOpenAbout,
             onOpenDebug = onOpenDebug,
             targetButton = if (showsTargetButton) {
+                { TargetHeaderButton(state = state, onOpenPicker = openPicker) }
+            } else {
+                null
+            },
+            targetMenu = if (showsTargetButton) {
                 {
-                    TargetHeaderButton(
+                    TargetPickerMenu(
                         state = state,
-                        pickerOpen = pickerOpen,
-                        onOpenPicker = openPicker,
-                        onDismissPicker = dismissPicker,
+                        expanded = pickerOpen,
+                        onDismiss = dismissPicker,
                         onSelectMac = onSelectMac,
+                        align = MenuAlign.End,
                     )
                 }
             } else {
@@ -779,74 +784,86 @@ private fun HeaderActions(
     onOpenAbout: () -> Unit,
     onOpenDebug: () -> Unit,
     targetButton: (@Composable () -> Unit)? = null,
+    targetMenu: (@Composable () -> Unit)? = null,
 ) {
-    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-        targetButton?.invoke()
-        // Same rule as iOS: retry only while not connected and not sending.
-        if (state.canRetryFromHeader) {
-            HeaderActionButton(onClick = onRetry) {
-                Icon(Icons.Default.Refresh, contentDescription = "重试连接")
-            }
-        }
-
-        HeaderBadgeActionButton(onClick = onOpenHistory) {
-            BadgedBox(
-                badge = {
-                    if (state.draftCount > 0) {
-                        Badge { Text(state.draftCount.coerceAtMost(99).toString()) }
+    // The menus hang from the whole pill, end-aligned with it, rather than from a single button.
+    Box {
+        // One white pill, like the target capsule and the iOS glass button group, so the buttons
+        // read as a group apart from the title instead of running into it.
+        Surface(
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.surface,
+            shadowElevation = 2.dp,
+        ) {
+            Row(modifier = Modifier.padding(horizontal = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                targetButton?.invoke()
+                // Same rule as iOS: retry only while not connected and not sending.
+                if (state.canRetryFromHeader) {
+                    HeaderActionButton(onClick = onRetry) {
+                        Icon(Icons.Default.Refresh, contentDescription = "重试连接", modifier = Modifier.size(HeaderIconSize))
                     }
-                },
-            ) {
-                Icon(AppIcons.History, contentDescription = "历史和草稿")
+                }
+
+                HeaderActionButton(onClick = onOpenHistory) {
+                    BadgedBox(
+                        badge = {
+                            if (state.draftCount > 0) {
+                                Badge { Text(state.draftCount.coerceAtMost(99).toString()) }
+                            }
+                        },
+                    ) {
+                        Icon(AppIcons.History, contentDescription = "历史和草稿", modifier = Modifier.size(HeaderIconSize))
+                    }
+                }
+
+                HeaderActionButton(onClick = onOpenMenu) {
+                    Icon(AppIcons.More, contentDescription = "更多", modifier = Modifier.size(HeaderIconSize))
+                }
             }
         }
 
-        Box {
-            HeaderActionButton(onClick = onOpenMenu) {
-                Icon(AppIcons.More, contentDescription = "更多")
-            }
-            TypeCarrierMenu(
-                expanded = menuOpen,
-                onDismissRequest = onDismissMenu,
-                modifier = Modifier.widthIn(min = 164.dp),
-                align = MenuAlign.End,
-                properties = PopupProperties(focusable = false),
-            ) {
-                CompactMenuItem(
-                    icon = AppIcons.Device,
-                    text = "设备",
-                    onClick = {
-                        onDismissMenu()
-                        onOpenConnection()
-                    },
-                )
-                // Same order as iOS.
-                CompactMenuItem(
-                    icon = AppIcons.Settings,
-                    text = "设置",
-                    onClick = {
-                        onDismissMenu()
-                        onOpenSettings()
-                    },
-                )
-                CompactMenuItem(
-                    icon = AppIcons.About,
-                    text = "关于",
-                    onClick = {
-                        onDismissMenu()
-                        onOpenAbout()
-                    },
-                )
-                CompactMenuItem(
-                    icon = AppIcons.Debug,
-                    text = "调试功能",
-                    onClick = {
-                        onDismissMenu()
-                        onOpenDebug()
-                    },
-                )
-            }
+        TypeCarrierMenu(
+            expanded = menuOpen,
+            onDismissRequest = onDismissMenu,
+            modifier = Modifier.widthIn(min = 164.dp),
+            align = MenuAlign.End,
+            properties = PopupProperties(focusable = false),
+        ) {
+            CompactMenuItem(
+                icon = AppIcons.Device,
+                text = "设备",
+                onClick = {
+                    onDismissMenu()
+                    onOpenConnection()
+                },
+            )
+            // Same order as iOS.
+            CompactMenuItem(
+                icon = AppIcons.Settings,
+                text = "设置",
+                onClick = {
+                    onDismissMenu()
+                    onOpenSettings()
+                },
+            )
+            CompactMenuItem(
+                icon = AppIcons.About,
+                text = "关于",
+                onClick = {
+                    onDismissMenu()
+                    onOpenAbout()
+                },
+            )
+            CompactMenuItem(
+                icon = AppIcons.Debug,
+                text = "调试功能",
+                onClick = {
+                    onDismissMenu()
+                    onOpenDebug()
+                },
+            )
         }
+        targetMenu?.invoke()
     }
 }
 
@@ -896,22 +913,24 @@ internal fun connectionDisplayText(state: AndroidComposerUiState): String =
         }
     }
 
-@Composable
-private fun HeaderActionButton(onClick: () -> Unit, content: @Composable () -> Unit) {
-    IconButton(onClick = onClick, modifier = Modifier.size(44.dp)) {
-        content()
-    }
-}
+internal val HeaderButtonWidth = 44.dp
+internal val HeaderButtonHeight = 40.dp
+internal val HeaderIconSize = 22.dp
 
+/**
+ * A button inside the header pill: 44 × 40, the pill's height, with a 22dp icon. Not an
+ * IconButton, which pads itself to 48dp and would make the pill taller than the target capsule.
+ */
 @Composable
-private fun HeaderBadgeActionButton(onClick: () -> Unit, content: @Composable () -> Unit) {
+internal fun HeaderActionButton(onClick: () -> Unit, content: @Composable () -> Unit) {
     Box(
-        modifier = Modifier.size(48.dp),
+        modifier = Modifier
+            .size(HeaderButtonWidth, HeaderButtonHeight)
+            .clip(CircleShape)
+            .clickable(role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        IconButton(onClick = onClick, modifier = Modifier.size(44.dp)) {
-            content()
-        }
+        content()
     }
 }
 

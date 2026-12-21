@@ -19,7 +19,6 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -153,22 +152,21 @@ private val CarrierDeliveryTarget.displayName: String
 @Composable
 internal fun TargetHeaderButton(
     state: AndroidComposerUiState,
-    pickerOpen: Boolean,
     onOpenPicker: () -> Unit,
-    onDismissPicker: () -> Unit,
-    onSelectMac: (MacService) -> Unit,
 ) {
     val target = state.deliveryTarget
-    val ring = MaterialTheme.colorScheme.background
+    val ring = MaterialTheme.colorScheme.surface
     Box {
-        IconButton(onClick = onOpenPicker, modifier = Modifier.size(44.dp)) {
-            Icon(AppIcons.Device, contentDescription = "发送目标")
+        HeaderActionButton(onClick = onOpenPicker) {
+            Icon(AppIcons.Device, contentDescription = "发送目标", modifier = Modifier.size(HeaderIconSize))
         }
-        // Outside the button, which clips to its circle: the badge hangs off the icon's bottom-end
-        // corner (the 24dp icon spans 10..34dp of the 44dp button), ringed in the page colour.
+        // Outside the button, which clips to its shape: the badge hangs off the icon's bottom-end
+        // corner, ringed in the pill's colour.
+        val iconEnd = (HeaderButtonWidth + HeaderIconSize) / 2
+        val iconBottom = (HeaderButtonHeight + HeaderIconSize) / 2
         Box(
             modifier = Modifier
-                .offset(x = 34.dp + 5.dp - 16.dp, y = 34.dp + 4.dp - 16.dp)
+                .offset(x = iconEnd + 5.dp - 16.dp, y = iconBottom + 4.dp - 16.dp)
                 .size(16.dp)
                 .background(ring, RoundedCornerShape(6.dp)),
             contentAlignment = Alignment.Center,
@@ -187,7 +185,6 @@ internal fun TargetHeaderButton(
                 else -> ConnectionStatusMark(state.connectionStatus, isWarning = showsConnectionWarning(state))
             }
         }
-        TargetPickerMenu(state = state, expanded = pickerOpen, onDismiss = onDismissPicker, onSelectMac = onSelectMac, align = MenuAlign.End)
     }
 }
 
@@ -196,7 +193,7 @@ internal fun TargetHeaderButton(
  * it. Sized to the longest name so names rarely wrap, as on iOS.
  */
 @Composable
-private fun TargetPickerMenu(
+internal fun TargetPickerMenu(
     state: AndroidComposerUiState,
     expanded: Boolean,
     onDismiss: () -> Unit,
