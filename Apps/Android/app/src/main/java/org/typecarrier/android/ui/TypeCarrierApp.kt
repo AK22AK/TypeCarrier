@@ -808,7 +808,13 @@ private fun HeaderActions(
                     BadgedBox(
                         badge = {
                             if (state.draftCount > 0) {
-                                Badge { Text(state.draftCount.coerceAtMost(99).toString()) }
+                                // Ringed in the pill's colour with a 1dp gap, like the send target
+                                // badge and iOS, so it doesn't run into the clock.
+                                Badge(
+                                    modifier = Modifier
+                                        .background(MaterialTheme.colorScheme.surface, CircleShape)
+                                        .padding(1.dp),
+                                ) { Text(state.draftCount.coerceAtMost(99).toString()) }
                             }
                         },
                     ) {
