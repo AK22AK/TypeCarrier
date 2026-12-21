@@ -101,7 +101,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.SwipeToDismissBox
@@ -806,10 +805,11 @@ private fun HeaderActions(
             HeaderActionButton(onClick = onOpenMenu) {
                 Icon(AppIcons.More, contentDescription = "更多")
             }
-            DropdownMenu(
+            TypeCarrierMenu(
                 expanded = menuOpen,
                 onDismissRequest = onDismissMenu,
                 modifier = Modifier.widthIn(min = 164.dp),
+                align = MenuAlign.End,
                 properties = PopupProperties(focusable = false),
             ) {
                 CompactMenuItem(
@@ -1136,7 +1136,7 @@ private fun PairedDeviceRow(
                 ConnectionStatusMark(status)
             }
         }
-        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+        TypeCarrierMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
             DropdownMenuItem(
                 text = { Text(if (isDisconnected) "连接" else "断开") },
                 onClick = {
@@ -1926,7 +1926,7 @@ private fun HistoryScreen(
                         IconButton(onClick = { actionMenuOpen = true }) {
                             Icon(AppIcons.More, contentDescription = "历史操作")
                         }
-                        DropdownMenu(expanded = actionMenuOpen, onDismissRequest = { actionMenuOpen = false }) {
+                        TypeCarrierMenu(expanded = actionMenuOpen, onDismissRequest = { actionMenuOpen = false }, align = MenuAlign.End) {
                             DropdownMenuItem(
                                 text = { Text(if (selectedTab == HistoryTab.Drafts) "清空草稿" else "清空历史") },
                                 leadingIcon = { Icon(AppIcons.Delete, contentDescription = null) },
@@ -2411,6 +2411,7 @@ private fun TargetWhileTypingPicker(
                 onClick = { onSelect(value) },
                 shape = SegmentedButtonDefaults.itemShape(index = index, count = options.size),
                 icon = {},
+                colors = typeCarrierSegmentedColors(),
             ) {
                 Text(label, maxLines = 1)
             }
@@ -2432,6 +2433,7 @@ private fun SendWithReturnGesturePicker(
                 onClick = { onSelect(gesture) },
                 shape = SegmentedButtonDefaults.itemShape(index = index, count = options.size),
                 icon = {},
+                colors = typeCarrierSegmentedColors(),
             ) {
                 Text(label)
             }

@@ -18,7 +18,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -31,7 +30,6 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
@@ -189,7 +187,7 @@ internal fun TargetHeaderButton(
                 else -> ConnectionStatusMark(state.connectionStatus, isWarning = showsConnectionWarning(state))
             }
         }
-        TargetPickerMenu(state = state, expanded = pickerOpen, onDismiss = onDismissPicker, onSelectMac = onSelectMac)
+        TargetPickerMenu(state = state, expanded = pickerOpen, onDismiss = onDismissPicker, onSelectMac = onSelectMac, align = MenuAlign.End)
     }
 }
 
@@ -203,15 +201,16 @@ private fun TargetPickerMenu(
     expanded: Boolean,
     onDismiss: () -> Unit,
     onSelectMac: (MacService) -> Unit,
+    align: MenuAlign = MenuAlign.Center,
 ) {
     val peers = state.connectedMacs.ifEmpty { listOfNotNull(state.selectedMac) }
-    val maxWidth = LocalConfiguration.current.screenWidthDp.dp - 40.dp
     // Not focusable, like the 更多 menu: a focusable popup takes focus from the editor, the
     // keyboard drops and the header changes size under the open menu.
-    DropdownMenu(
+    TypeCarrierMenu(
         expanded = expanded && peers.isNotEmpty(),
         onDismissRequest = onDismiss,
-        modifier = Modifier.widthIn(min = 220.dp, max = maxWidth),
+        modifier = Modifier.widthIn(min = 220.dp),
+        align = align,
         properties = androidx.compose.ui.window.PopupProperties(focusable = false),
     ) {
         peers.forEach { mac ->
