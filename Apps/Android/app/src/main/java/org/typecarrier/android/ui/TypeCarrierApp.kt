@@ -5,6 +5,7 @@ package org.typecarrier.android.ui
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.draw.drawBehind
 import org.typecarrier.android.domain.SendWithReturnGesture
+import org.typecarrier.android.domain.TargetWhileTyping
 import kotlin.math.hypot
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
@@ -241,6 +242,8 @@ fun TypeCarrierApp(viewModel: AndroidComposerViewModel) {
     val clipboard = LocalClipboardManager.current
     val navController = rememberNavController()
     var shouldApplyLaunchFocus by remember { mutableStateOf(true) }
+    // Read once: the first connection turns the setting on for later launches, not this one.
+    val launchesIntoInputMode = remember { viewModel.uiState.value.launchesIntoInputMode }
 
     DisposableEffect(lifecycleOwner, viewModel) {
         val observer = LifecycleEventObserver { _, event ->
@@ -302,7 +305,7 @@ fun TypeCarrierApp(viewModel: AndroidComposerViewModel) {
             composable(AppRoutes.Home) {
                 HomeScreen(
                 state = state,
-                    shouldAutoFocusEditor = state.launchesIntoInputMode && shouldApplyLaunchFocus,
+                    shouldAutoFocusEditor = launchesIntoInputMode && shouldApplyLaunchFocus,
                     onEditorAutoFocusConsumed = { shouldApplyLaunchFocus = false },
                 onRefresh = viewModel::retryFromHeader,
                     onOpenDevices = { navController.navigate(AppRoutes.Devices) },
@@ -351,6 +354,8 @@ fun TypeCarrierApp(viewModel: AndroidComposerViewModel) {
                 onLongPressSendsReturnChange = viewModel::updateLongPressSendsReturn,
                 onSendWithReturnGestureChange = viewModel::updateSendWithReturnGesture,
                 onShowsKeepScreenOnToggleChange = viewModel::updateShowsKeepScreenOnToggle,
+                onTargetWhileTypingChange = viewModel::updateTargetWhileTyping,
+                onShowsHideKeyboardButtonChange = viewModel::updateShowsHideKeyboardButton,
                 )
             }
 
@@ -616,6 +621,8 @@ private fun HomeScreen(
 
         Footer(
             state = state,
+            showsHideKeyboard = state.showsHideKeyboardButton && isKeyboardVisible,
+            onHideKeyboard = leaveInputMode,
             onSaveDraft = onSaveDraft,
             onSend = onSend,
             onKeepsScreenOnChange = onKeepsScreenOnChange,
@@ -659,90 +666,7 @@ private fun Header(
         keepCompactForMenu = false
     }
 
-    if (!effectiveCompact) {
-        Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                HeaderActions(
-                    state = state,
-                    menuOpen = menuOpen,
-                    onOpenMenu = openMenu,
-                    onDismissMenu = dismissMenu,
-                    onRetry = onRetry,
-                    onOpenHistory = onOpenHistory,
-                    onOpenConnection = onOpenConnection,
-                    onOpenSettings = onOpenSettings,
-                    onOpenAbout = onOpenAbout,
-                    onOpenDebug = onOpenDebug,
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                LogoMark(size = 58.dp, iconSize = 42.dp)
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            "TypeCarrier",
-                            style = MaterialTheme.typography.headlineLarge,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                        DebugBuildTag()
-                    }
-                    TargetRow(
-                        state = state,
-                        textStyle = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                        spacing = 8.dp,
-                        pickerOpen = pickerOpen,
-                        onOpenPicker = openPicker,
-                        onDismissPicker = dismissPicker,
-                        onSelectMac = onSelectMac,
-                    )
-                }
-            }
-        }
-        return
-    }
-
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Row(
-            modifier = Modifier.weight(1f),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        "TypeCarrier",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    DebugBuildTag()
-                }
-                TargetRow(
-                    state = state,
-                    textStyle = MaterialTheme.typography.bodySmall,
-                    spacing = 7.dp,
-                    pickerOpen = pickerOpen,
-                    onOpenPicker = openPicker,
-                    onDismissPicker = dismissPicker,
-                    onSelectMac = onSelectMac,
-                )
-            }
-        }
-
+    val headerActions = @Composable { showsTargetButton: Boolean ->
         HeaderActions(
             state = state,
             menuOpen = menuOpen,
@@ -754,73 +678,92 @@ private fun Header(
             onOpenSettings = onOpenSettings,
             onOpenAbout = onOpenAbout,
             onOpenDebug = onOpenDebug,
+            targetButton = if (showsTargetButton) {
+                {
+                    TargetHeaderButton(
+                        state = state,
+                        pickerOpen = pickerOpen,
+                        onOpenPicker = openPicker,
+                        onDismissPicker = dismissPicker,
+                        onSelectMac = onSelectMac,
+                    )
+                }
+            } else {
+                null
+            },
         )
     }
-}
+    val capsule = @Composable {
+        TargetCapsule(
+            state = state,
+            pickerOpen = pickerOpen,
+            onOpenPicker = openPicker,
+            onDismissPicker = dismissPicker,
+            onSelectMac = onSelectMac,
+        )
+    }
 
-/**
- * Status mark and send target. With two or more computers connected, tapping it lists them to
- * switch the send target, like the iOS header.
- */
-@Composable
-private fun TargetRow(
-    state: AndroidComposerUiState,
-    textStyle: TextStyle,
-    spacing: Dp,
-    pickerOpen: Boolean,
-    onOpenPicker: () -> Unit,
-    onDismissPicker: () -> Unit,
-    onSelectMac: (MacService) -> Unit,
-) {
-    val showsPicker = state.connectedMacs.size >= 2
-    Box {
+    if (!effectiveCompact) {
+        Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                headerActions(false)
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                LogoMark(size = 58.dp, iconSize = 42.dp)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(
+                        "TypeCarrier",
+                        style = MaterialTheme.typography.headlineLarge,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    DebugBuildTag()
+                }
+            }
+
+            capsule()
+        }
+        return
+    }
+
+    // While typing: the title alone on the leading side; the target folds into a header button
+    // (retry takes its place while nothing is connected), or stays as the whole capsule below.
+    val keepsCapsule = state.targetWhileTyping == TargetWhileTyping.Bar
+    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(
-            modifier = if (showsPicker) {
-                Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable(onClickLabel = "切换已连接的设备") { onOpenPicker() }
-            } else {
-                Modifier
-            },
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(spacing),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            ConnectionStatusMark(state.connectionStatus, isWarning = showsConnectionWarning(state))
-            Text(
-                connectionDisplayText(state),
-                style = textStyle,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
-            )
-            if (showsPicker) {
-                Icon(
-                    Icons.Default.ChevronRight,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(16.dp),
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    "TypeCarrier",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
                 )
+                DebugBuildTag()
             }
+            headerActions(!keepsCapsule && !state.canRetryFromHeader)
         }
-        // Not focusable, like the 更多 menu: a focusable popup takes focus from the editor, the
-        // keyboard drops and the header changes size under the open menu.
-        DropdownMenu(
-            expanded = pickerOpen && showsPicker,
-            onDismissRequest = onDismissPicker,
-            properties = PopupProperties(focusable = false),
-        ) {
-            state.connectedMacs.forEach { mac ->
-                CompactMenuItem(
-                    icon = if (mac.id == state.selectedMac?.id) Icons.Default.Check else AppIcons.Device,
-                    text = mac.name,
-                    onClick = {
-                        onDismissPicker()
-                        onSelectMac(mac)
-                    },
-                )
-            }
-        }
+        if (keepsCapsule) capsule()
     }
 }
 
@@ -836,8 +779,10 @@ private fun HeaderActions(
     onOpenSettings: () -> Unit,
     onOpenAbout: () -> Unit,
     onOpenDebug: () -> Unit,
+    targetButton: (@Composable () -> Unit)? = null,
 ) {
     Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+        targetButton?.invoke()
         // Same rule as iOS: retry only while not connected and not sending.
         if (state.canRetryFromHeader) {
             HeaderActionButton(onClick = onRetry) {
@@ -975,7 +920,7 @@ private fun HeaderBadgeActionButton(onClick: () -> Unit, content: @Composable ()
  * when connected, an orange warning mark when nothing was found or the connection failed.
  */
 @Composable
-private fun ConnectionStatusMark(status: AndroidConnectionStatus, isWarning: Boolean = false) {
+internal fun ConnectionStatusMark(status: AndroidConnectionStatus, isWarning: Boolean = false) {
     when {
         status == AndroidConnectionStatus.Connected -> StatusMark(StatusLevel.Ok)
         isWarning && status == AndroidConnectionStatus.Idle -> StatusMark(StatusLevel.Warning)
@@ -995,7 +940,7 @@ private fun ConnectionStatusMark(status: AndroidConnectionStatus, isWarning: Boo
 }
 
 /** The header shows a failure title ("未找到设备", "连接失败"), so its mark is a warning. */
-private fun showsConnectionWarning(state: AndroidComposerUiState): Boolean =
+internal fun showsConnectionWarning(state: AndroidComposerUiState): Boolean =
     state.connectionStatus == AndroidConnectionStatus.Idle &&
         (state.searchTimedOut || state.connectionFailureMessage != null)
 
@@ -1588,6 +1533,8 @@ private fun KeepScreenOnToggle(checked: Boolean, onCheckedChange: (Boolean) -> U
 @Composable
 private fun Footer(
     state: AndroidComposerUiState,
+    showsHideKeyboard: Boolean,
+    onHideKeyboard: () -> Unit,
     onSaveDraft: () -> Unit,
     onSend: (pressesReturn: Boolean) -> Unit,
     onKeepsScreenOnChange: (Boolean) -> Unit,
@@ -1617,6 +1564,12 @@ private fun Footer(
         ) {
             FilledTonalIconButton(onClick = onSaveDraft, enabled = state.canSaveDraft) {
                 Icon(AppIcons.SaveDraft, contentDescription = "保存草稿")
+            }
+            if (showsHideKeyboard) {
+                Spacer(modifier = Modifier.width(8.dp))
+                FilledTonalIconButton(onClick = onHideKeyboard) {
+                    Icon(AppIcons.HideKeyboard, contentDescription = "收起键盘")
+                }
             }
             Spacer(modifier = Modifier.weight(1f))
             if (state.showsKeepScreenOnToggle) {
@@ -2332,6 +2285,8 @@ private fun SettingsScreen(
     onLongPressSendsReturnChange: (Boolean) -> Unit,
     onSendWithReturnGestureChange: (SendWithReturnGesture) -> Unit,
     onShowsKeepScreenOnToggleChange: (Boolean) -> Unit,
+    onTargetWhileTypingChange: (TargetWhileTyping) -> Unit,
+    onShowsHideKeyboardButtonChange: (Boolean) -> Unit,
 ) {
     var editingName by remember { mutableStateOf(false) }
     val effectiveName = state.senderDisplayName.ifBlank { state.deviceName }
@@ -2379,6 +2334,27 @@ private fun SettingsScreen(
             )
             HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
             SettingsListItem(
+                headline = "输入时的发送目标",
+                supporting = "键盘弹出时发送目标放在哪里：收成右上角的按钮；或在输入框上方保留整条，输入框会矮一些。",
+            )
+            // Its own row: beside the text the two labels get squeezed to a few characters.
+            TargetWhileTypingPicker(
+                selected = state.targetWhileTyping,
+                onSelect = onTargetWhileTypingChange,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+            )
+            HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+            SettingsListItem(
+                headline = "显示收起键盘按钮",
+                supporting = "键盘弹出时在保存草稿旁显示按钮，点一下收起键盘。",
+                trailing = {
+                    Switch(checked = state.showsHideKeyboardButton, onCheckedChange = onShowsHideKeyboardButtonChange)
+                },
+            )
+            HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+            SettingsListItem(
                 headline = "手势发送并回车",
                 supporting = sendWithReturnSupportingText(state.longPressSendsReturn, state.sendWithReturnGesture),
                 trailing = {
@@ -2418,6 +2394,28 @@ private fun sendWithReturnSupportingText(on: Boolean, gesture: SendWithReturnGes
     !on -> "打开后，长按或下滑发送按钮到出现提示再松开，文本粘贴到 Mac 后会再按一次回车。"
     gesture == SendWithReturnGesture.SwipeDown -> "按住发送按钮向下滑到出现提示再松开，文本粘贴到 Mac 后会再按一次回车。"
     else -> "长按发送按钮到出现提示再松开，文本粘贴到 Mac 后会再按一次回车。"
+}
+
+/** Where the target goes while typing; the same two options as iOS. */
+@Composable
+private fun TargetWhileTypingPicker(
+    selected: TargetWhileTyping,
+    onSelect: (TargetWhileTyping) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val options = listOf(TargetWhileTyping.Button to "收成按钮", TargetWhileTyping.Bar to "整条")
+    SingleChoiceSegmentedButtonRow(modifier = modifier) {
+        options.forEachIndexed { index, (value, label) ->
+            SegmentedButton(
+                selected = value == selected,
+                onClick = { onSelect(value) },
+                shape = SegmentedButtonDefaults.itemShape(index = index, count = options.size),
+                icon = {},
+            ) {
+                Text(label, maxLines = 1)
+            }
+        }
+    }
 }
 
 /** Two-option segmented control, like the iOS segmented picker. */

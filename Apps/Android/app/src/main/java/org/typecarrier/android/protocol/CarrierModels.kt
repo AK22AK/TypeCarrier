@@ -67,6 +67,7 @@ data class CarrierEnvelope(
     val receipt: CarrierDeliveryReceipt? = null,
     val message: String? = null,
     val sender: CarrierDeviceIdentity? = null,
+    val target: CarrierDeliveryTarget? = null,
 ) {
     @Serializable
     enum class Kind {
@@ -81,10 +82,47 @@ data class CarrierEnvelope(
 
         @SerialName("error")
         Error,
+
+        /** The receiver's front app or locked screen; sent only to peers offering [CAPABILITY_TARGET_WATCH]. */
+        @SerialName("target")
+        Target,
     }
 
     companion object {
+        const val CAPABILITY_SEND_TEXT = "send.text"
+        /** Receivers push [Kind.Target] envelopes only to peers that offer this, as on iOS. */
+        const val CAPABILITY_TARGET_WATCH = "target.watch"
+
         fun text(payload: CarrierPayload, sender: CarrierDeviceIdentity? = null): CarrierEnvelope =
             CarrierEnvelope(kind = Kind.Text, payload = payload, sender = sender)
+    }
+}
+
+/**
+ * Where the receiver would paste right now: its front app, or that its screen is locked. Matches
+ * the shared `DeliveryTarget`; states other than [State.Locked] only matter for input sensing.
+ */
+@Serializable
+data class CarrierDeliveryTarget(
+    val state: State,
+    val appName: String? = null,
+    val bundleIdentifier: String? = null,
+) {
+    @Serializable
+    enum class State {
+        @SerialName("locked")
+        Locked,
+
+        @SerialName("secureField")
+        SecureField,
+
+        @SerialName("editable")
+        Editable,
+
+        @SerialName("notEditable")
+        NotEditable,
+
+        @SerialName("unknown")
+        Unknown,
     }
 }

@@ -258,20 +258,22 @@ struct ComposerView: View {
     /// more receivers connected the capsule opens the target menu; the chevron sits right after
     /// the device name because only the device can be switched. The app is information.
     @ViewBuilder
+    /// Tappable whenever a receiver is connected, like the folded button: the bubble shows the full
+    /// device and app names the capsule may shorten, and switches devices when there are several.
     private var targetCapsule: some View {
-        if store.showsTargetPicker {
+        if store.connectionStatus == .connected {
             Button {
                 showsTargetPopover = true
             } label: {
-                targetCapsuleContent(showsChevron: true)
+                targetCapsuleContent(showsChevron: store.showsTargetPicker, isInteractive: true)
             }
             .buttonStyle(.plain)
             .targetPopover(isPresented: $showsTargetPopover) { targetPopoverContent }
             .accessibilityLabel(targetAccessibilityLabel)
-            .accessibilityHint("切换已连接的设备")
+            .accessibilityHint(store.showsTargetPicker ? "切换已连接的设备" : "查看完整的设备名和应用名")
             .accessibilityIdentifier("receiverTargetPicker")
         } else {
-            targetCapsuleContent(showsChevron: false)
+            targetCapsuleContent(showsChevron: false, isInteractive: false)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(targetAccessibilityLabel)
                 .accessibilityIdentifier("connectionStatusText")
@@ -292,14 +294,14 @@ struct ComposerView: View {
         "发送目标，\(store.headerAccessibilityText)\(targetAppName.map { "，粘贴到 \($0)" } ?? "")"
     }
 
-    private func targetCapsuleContent(showsChevron: Bool) -> some View {
+    private func targetCapsuleContent(showsChevron: Bool, isInteractive: Bool) -> some View {
         targetCapsuleRow(showsChevron: showsChevron)
             .padding(.leading, 12)
             .padding(.trailing, 14)
             .frame(height: 36)
             .frame(maxWidth: .infinity)
             .contentShape(Capsule())
-            .glassEffect(showsChevron ? .regular.interactive() : .regular, in: .capsule)
+            .glassEffect(isInteractive ? .regular.interactive() : .regular, in: .capsule)
     }
 
     private func targetCapsuleRow(showsChevron: Bool) -> some View {

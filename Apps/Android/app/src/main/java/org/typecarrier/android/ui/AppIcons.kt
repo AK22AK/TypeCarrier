@@ -15,6 +15,7 @@ import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.IosShare
 import androidx.compose.material.icons.outlined.LightMode
+import androidx.compose.material.icons.outlined.KeyboardHide
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.ui.graphics.Color
@@ -94,6 +95,9 @@ object AppIcons {
 
     /** `ellipsis` / `ellipsis.circle` */
     val More: ImageVector = Icons.Outlined.MoreHoriz
+
+    /** Hides the keyboard; iOS uses keyboard.chevron.compact.down. */
+    val HideKeyboard: ImageVector = Icons.Outlined.KeyboardHide
 
     /** `square.and.arrow.up` */
     val Export: ImageVector = Icons.Outlined.IosShare

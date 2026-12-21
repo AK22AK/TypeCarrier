@@ -1,5 +1,7 @@
 package org.typecarrier.android.viewmodel
 
+import org.typecarrier.android.domain.TargetWhileTyping
+import org.typecarrier.android.protocol.CarrierDeliveryTarget
 import java.io.File
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -39,6 +41,45 @@ import org.typecarrier.android.domain.SendWithReturnGesture
 class AndroidComposerViewModelTest {
     @get:Rule
     val temporaryFolder = TemporaryFolder()
+
+    @Test
+    fun firstConnectionTurnsOnLaunchingIntoInputModeWhenNeverSet() = runBlocking {
+        val fresh = FakeAndroidCarrierRepository().apply {
+            hasTrustToken = true
+            launchesIntoInputMode = false
+            hasStoredLaunchesIntoInputMode = false
+        }
+        val viewModel = makeViewModel(repository = fresh)
+        viewModel.selectMac(fresh.mac)
+        viewModel.connect().join()
+        assertTrue(fresh.launchesIntoInputMode)
+        assertTrue(viewModel.uiState.value.launchesIntoInputMode)
+    }
+
+    @Test
+    fun firstConnectionKeepsLaunchingIntoInputModeOffWhenThePersonChoseIt() = runBlocking {
+        val chosen = FakeAndroidCarrierRepository().apply {
+            hasTrustToken = true
+            launchesIntoInputMode = false
+        }
+        val other = makeViewModel(repository = chosen)
+        other.selectMac(chosen.mac)
+        other.connect().join()
+        assertFalse(chosen.launchesIntoInputMode)
+    }
+
+    @Test
+    fun deliveryTargetIsTheSelectedConnectedReceivers() = runBlocking {
+        val repository = FakeAndroidCarrierRepository().apply { hasTrustToken = true }
+        val viewModel = makeViewModel(repository = repository)
+        viewModel.selectMac(repository.mac)
+        viewModel.connect().join()
+        assertNull(viewModel.uiState.value.deliveryTarget)
+
+        val target = CarrierDeliveryTarget(CarrierDeliveryTarget.State.Unknown, "Claude")
+        repository.mutableReceiverTargets.value = mapOf(repository.mac.id to target)
+        assertEquals(target, viewModel.uiState.value.deliveryTarget)
+    }
 
     @Test
     fun saveDraftPersistsDraftClearsTextAndUpdatesBadge() = runBlocking {
@@ -1488,6 +1529,8 @@ private class FakeAndroidCarrierRepository(
     private val mutableDiscoveryPrecondition = MutableStateFlow(AndroidDiscoveryPrecondition.Available)
     private val mutableConnectedServices = MutableStateFlow<List<MacService>>(emptyList())
     override val connectedServices: StateFlow<List<MacService>> = mutableConnectedServices
+    val mutableReceiverTargets = MutableStateFlow<Map<String, CarrierDeliveryTarget>>(emptyMap())
+    override val receiverTargets: StateFlow<Map<String, CarrierDeliveryTarget>> = mutableReceiverTargets
     override val services: StateFlow<List<MacService>> = mutableServices
     override val discoveryError: StateFlow<String?> = mutableDiscoveryErrors
     override val discoveryPrecondition: StateFlow<AndroidDiscoveryPrecondition> = mutableDiscoveryPrecondition
@@ -1498,6 +1541,13 @@ private class FakeAndroidCarrierRepository(
     override var manualPort: String = "17641"
     override var senderDisplayName: String = ""
     override var launchesIntoInputMode: Boolean = true
+        set(value) {
+            field = value
+            hasStoredLaunchesIntoInputMode = true
+        }
+    override var hasStoredLaunchesIntoInputMode: Boolean = true
+    override var targetWhileTyping: TargetWhileTyping = TargetWhileTyping.Button
+    override var showsHideKeyboardButton: Boolean = false
     override var longPressSendsReturn: Boolean = false
     override var sendWithReturnGesture: SendWithReturnGesture = SendWithReturnGesture.LongPress
     override var showsKeepScreenOnToggle: Boolean = false

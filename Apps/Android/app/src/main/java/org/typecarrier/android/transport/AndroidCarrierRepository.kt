@@ -10,7 +10,10 @@ import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import org.typecarrier.android.copy.CarrierCopy
+import org.typecarrier.android.domain.TargetWhileTyping
 import org.typecarrier.android.protocol.CarrierDeliveryReceipt
+import org.typecarrier.android.protocol.CarrierDeliveryTarget
+import org.typecarrier.android.protocol.CarrierEnvelope
 import org.typecarrier.android.protocol.CarrierPostPasteAction
 import uniffi.carrier_core.CoreCloseReason
 import uniffi.carrier_core.CoreIdentity
@@ -47,6 +50,8 @@ sealed interface AndroidConnectResult {
 
 interface AndroidCarrierRepository : Closeable {
     val connectedServices: StateFlow<List<MacService>>
+    /** Each connected receiver's front app or locked screen, by service ID; absent until reported. */
+    val receiverTargets: StateFlow<Map<String, CarrierDeliveryTarget>>
     val services: StateFlow<List<MacService>>
     val discoveryError: StateFlow<String?>
     val discoveryPrecondition: StateFlow<AndroidDiscoveryPrecondition>
@@ -61,7 +66,14 @@ interface AndroidCarrierRepository : Closeable {
     var manualHost: String
     var manualPort: String
     var senderDisplayName: String
+    /** Off until the first connection turns it on, unless the person set it themselves. */
     var launchesIntoInputMode: Boolean
+    /** True once [launchesIntoInputMode] has been stored, by the person or the first connection. */
+    val hasStoredLaunchesIntoInputMode: Boolean get() = true
+    /** Where the send target goes while the keyboard is up. */
+    var targetWhileTyping: TargetWhileTyping
+    /** When on, a hide-keyboard button sits beside save-draft while typing. */
+    var showsHideKeyboardButton: Boolean
     /** When on, a long press on the send button sends and then presses Return on the Mac. */
     var longPressSendsReturn: Boolean
     /** Which gesture sends with Return while [longPressSendsReturn] is on. */
@@ -115,6 +127,7 @@ class AndroidCarrierRepositoryImpl(
     private val _discoveryPrecondition = MutableStateFlow(AndroidNetworkDiscoveryPreconditions.current(appContext))
     private val connections = AndroidConnectionPool()
     override val connectedServices: StateFlow<List<MacService>> = connections.connectedServices
+    override val receiverTargets: StateFlow<Map<String, CarrierDeliveryTarget>> = connections.targets
     private var manualHostValue = ""
     private var manualPortValue = defaultCarrierPort.toString()
     private val trustStore = AndroidV2TrustStore(prefs, KeystoreSecretSealer())
@@ -191,9 +204,24 @@ class AndroidCarrierRepositoryImpl(
         }
 
     override var launchesIntoInputMode: Boolean
-        get() = prefs.getBoolean("launches_into_input_mode", true)
+        get() = prefs.getBoolean("launches_into_input_mode", false)
         set(value) {
             prefs.edit().putBoolean("launches_into_input_mode", value).apply()
+        }
+
+    override val hasStoredLaunchesIntoInputMode: Boolean
+        get() = prefs.contains("launches_into_input_mode")
+
+    override var targetWhileTyping: TargetWhileTyping
+        get() = TargetWhileTyping.fromStorage(prefs.getString("target_while_typing", null))
+        set(value) {
+            prefs.edit().putString("target_while_typing", value.storageValue).apply()
+        }
+
+    override var showsHideKeyboardButton: Boolean
+        get() = prefs.getBoolean("shows_hide_keyboard_button", false)
+        set(value) {
+            prefs.edit().putBoolean("shows_hide_keyboard_button", value).apply()
         }
 
     override var longPressSendsReturn: Boolean
@@ -335,7 +363,7 @@ class AndroidCarrierRepositoryImpl(
         deviceId = deviceID,
         deviceName = displayName,
         platform = CorePlatform.ANDROID,
-        capabilities = listOf("send.text"),
+        capabilities = listOf(CarrierEnvelope.CAPABILITY_SEND_TEXT, CarrierEnvelope.CAPABILITY_TARGET_WATCH),
     )
 
     /** Discovered Macs carry their ID; a manually entered address matches the last place a Mac answered. */

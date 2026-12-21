@@ -1,5 +1,7 @@
 package org.typecarrier.android.viewmodel
 
+import org.typecarrier.android.domain.TargetWhileTyping
+import org.typecarrier.android.protocol.CarrierDeliveryTarget
 import org.typecarrier.android.config.CarrierTiming
 import java.io.File
 import java.time.Instant
@@ -79,7 +81,11 @@ data class AndroidComposerUiState(
     /** While pairing: the code to compare with the one the Mac shows. */
     val pairingPrompt: AndroidPairingPrompt? = null,
     val senderDisplayName: String = "",
-    val launchesIntoInputMode: Boolean = true,
+    val launchesIntoInputMode: Boolean = false,
+    val targetWhileTyping: TargetWhileTyping = TargetWhileTyping.Button,
+    val showsHideKeyboardButton: Boolean = false,
+    /** Each connected receiver's front app or locked screen, by service ID. */
+    val receiverTargets: Map<String, CarrierDeliveryTarget> = emptyMap(),
     val longPressSendsReturn: Boolean = false,
     val sendWithReturnGesture: SendWithReturnGesture = SendWithReturnGesture.LongPress,
     val showsKeepScreenOnToggle: Boolean = false,
@@ -128,6 +134,10 @@ sealed interface AndroidSendState {
     data object Sending : AndroidSendState
     data class Failed(val message: String) : AndroidSendState
 }
+
+/** The selected receiver's front app or locked screen, while it is connected and has reported one. */
+val AndroidComposerUiState.deliveryTarget: CarrierDeliveryTarget?
+    get() = selectedMac?.takeIf { connectionStatus == AndroidConnectionStatus.Connected }?.let { receiverTargets[it.id] }
 
 /** The screen is kept on only while its toggle is both shown on the home screen and switched on. */
 val AndroidComposerUiState.screenStaysOn: Boolean
@@ -241,6 +251,8 @@ class AndroidComposerViewModel(
             manualPort = repository.manualPort,
             senderDisplayName = repository.senderDisplayName,
             launchesIntoInputMode = repository.launchesIntoInputMode,
+            targetWhileTyping = repository.targetWhileTyping,
+            showsHideKeyboardButton = repository.showsHideKeyboardButton,
             longPressSendsReturn = repository.longPressSendsReturn,
             sendWithReturnGesture = repository.sendWithReturnGesture,
             showsKeepScreenOnToggle = repository.showsKeepScreenOnToggle,
@@ -370,6 +382,26 @@ class AndroidComposerViewModel(
                     repairOnResume = true
                     recordDiagnostic("connection.droppedInBackground", "${service.name} dropped; repairing when the app returns.")
                 }
+            }
+        }
+    }
+
+    private val receiverTargetsJob: Job = scope.launch {
+        repository.receiverTargets.collect { targets ->
+            _uiState.update { it.copy(receiverTargets = targets) }
+        }
+    }
+
+    /**
+     * Like iOS: a fresh install opens with the full header so the name shows; once a computer has
+     * connected, later launches go straight to typing, unless the person set this themselves.
+     */
+    private val firstConnectionJob: Job = scope.launch {
+        repository.connectedServices.collect { connected ->
+            if (connected.isNotEmpty() && !repository.hasStoredLaunchesIntoInputMode) {
+                repository.launchesIntoInputMode = true
+                _uiState.update { it.copy(launchesIntoInputMode = true) }
+                recordDiagnostic("settings.launchesIntoInputMode.adopted", "First connection; launching into input mode from now on.")
             }
         }
     }
@@ -841,6 +873,18 @@ class AndroidComposerViewModel(
         repository.launchesIntoInputMode = value
         _uiState.update { it.copy(launchesIntoInputMode = value).withDerivedValues(repository) }
         recordDiagnostic("settings.launchesIntoInputMode.updated", "launchesIntoInputMode=$value")
+    }
+
+    fun updateTargetWhileTyping(value: TargetWhileTyping) {
+        repository.targetWhileTyping = value
+        _uiState.update { it.copy(targetWhileTyping = value) }
+        recordDiagnostic("settings.targetWhileTyping.updated", "targetWhileTyping=${value.storageValue}")
+    }
+
+    fun updateShowsHideKeyboardButton(value: Boolean) {
+        repository.showsHideKeyboardButton = value
+        _uiState.update { it.copy(showsHideKeyboardButton = value) }
+        recordDiagnostic("settings.showsHideKeyboardButton.updated", "showsHideKeyboardButton=$value")
     }
 
     fun updateLongPressSendsReturn(value: Boolean) {

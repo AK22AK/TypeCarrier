@@ -5,9 +5,26 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 import org.typecarrier.android.protocol.CarrierDeliveryReceipt
+import org.typecarrier.android.protocol.CarrierDeliveryTarget
 import org.typecarrier.android.protocol.CarrierPostPasteAction
 
 class AndroidConnectionPoolTest {
+    @Test fun targetsAreKeptPerReceiverAndDroppedWithTheirConnection() {
+        val pool = AndroidConnectionPool()
+        val a = MacService("A", "host-a", 1, macID = "a")
+        val b = MacService("B", "host-b", 2, macID = "b")
+        val first = FakeConnection().apply { latestTarget = CarrierDeliveryTarget(CarrierDeliveryTarget.State.Unknown, "微信") }
+        val second = FakeConnection()
+        pool.addAuthenticated(a, first)
+        pool.addAuthenticated(b, second)
+        // Reported before the connection joined the pool, then a later change.
+        assertEquals(mapOf(a.id to first.latestTarget), pool.targets.value)
+        second.report(CarrierDeliveryTarget(CarrierDeliveryTarget.State.Locked))
+        assertEquals(CarrierDeliveryTarget.State.Locked, pool.targets.value[b.id]?.state)
+        pool.disconnect(a)
+        assertEquals(setOf(b.id), pool.targets.value.keys)
+    }
+
     @Test fun sameNameReceiversRouteOnlyToSelectedIdentityAndDisconnectIndependently() = runBlocking {
         val pool = AndroidConnectionPool()
         val a = MacService("Mac", "host-a", 1, macID = "a")
@@ -77,5 +94,11 @@ class AndroidConnectionPoolTest {
             return null
         }
         override fun close() { closed = true }
+        override var latestTarget: CarrierDeliveryTarget? = null
+        override var onTargetChange: ((CarrierDeliveryTarget) -> Unit)? = null
+        fun report(target: CarrierDeliveryTarget) {
+            latestTarget = target
+            onTargetChange?.invoke(target)
+        }
     }
 }

@@ -6,6 +6,19 @@ import org.junit.Test
 
 class CarrierJsonTest {
     @Test
+    fun decodesTheReceiversFrontAppAndLockedScreen() {
+        val app = CarrierJson.decodeEnvelope(
+            """{"version":1,"kind":"target","target":{"state":"unknown","appName":"微信","bundleIdentifier":"com.tencent.xinWeChat"}}""",
+        )
+        assertEquals(CarrierEnvelope.Kind.Target, app.kind)
+        assertEquals(CarrierDeliveryTarget(CarrierDeliveryTarget.State.Unknown, "微信", "com.tencent.xinWeChat"), app.target)
+
+        val locked = CarrierJson.decodeEnvelope("""{"version":1,"kind":"target","target":{"state":"locked"}}""")
+        assertEquals(CarrierDeliveryTarget.State.Locked, locked.target?.state)
+        assertNull(locked.target?.appName)
+    }
+
+    @Test
     fun encodesTextEnvelopeUsingSharedWireNames() {
         val envelope = CarrierEnvelope.text(
             payload = CarrierPayload(

@@ -24,6 +24,7 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import org.typecarrier.android.copy.CarrierCopy
 import org.typecarrier.android.protocol.CarrierDeliveryReceipt
+import org.typecarrier.android.protocol.CarrierDeliveryTarget
 import org.typecarrier.android.protocol.CarrierDeviceIdentity
 import org.typecarrier.android.protocol.CarrierEnvelope
 import org.typecarrier.android.protocol.CarrierJson
@@ -62,6 +63,9 @@ class AndroidV2CarrierClient(
     @Volatile private var session: CoreSession? = null
     @Volatile var peer: CorePeer? = null
         private set
+    @Volatile override var latestTarget: CarrierDeliveryTarget? = null
+        private set
+    @Volatile override var onTargetChange: ((CarrierDeliveryTarget) -> Unit)? = null
     @Volatile override var lastReceivedAtMillis: Long = System.currentTimeMillis()
         private set
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -197,8 +201,17 @@ class AndroidV2CarrierClient(
                     peer = event.peer
                     outcome.complete(Outcome.Established(event.peer))
                 }
-                is CoreSessionEvent.Received ->
-                    runCatching { CarrierJson.decodeEnvelope(event.envelopeJson) }.getOrNull()?.let { envelopes.trySend(it) }
+                is CoreSessionEvent.Received -> {
+                    // Unknown kinds fail to decode and are dropped, so a newer receiver can't break this.
+                    val envelope = runCatching { CarrierJson.decodeEnvelope(event.envelopeJson) }.getOrNull()
+                    val target = envelope?.target
+                    if (envelope?.kind == CarrierEnvelope.Kind.Target && target != null) {
+                        latestTarget = target
+                        onTargetChange?.invoke(target)
+                    } else if (envelope != null) {
+                        envelopes.trySend(envelope)
+                    }
+                }
                 is CoreSessionEvent.Closed -> {
                     outcome.complete(Outcome.Closed(event.reason, "Closed by protocol: ${event.reason}"))
                     close()
