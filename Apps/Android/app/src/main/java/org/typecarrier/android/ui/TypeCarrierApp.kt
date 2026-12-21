@@ -1163,7 +1163,16 @@ private fun PairedDeviceRow(
         }
         TypeCarrierMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
             DropdownMenuItem(
-                text = { Text(if (isDisconnected) "连接" else "断开") },
+                // Disconnecting also stops connecting automatically; say only that when it isn't connected now.
+                text = {
+                    Text(
+                        when {
+                            isDisconnected -> "连接"
+                            isConnected -> "断开"
+                            else -> "不再自动连接"
+                        },
+                    )
+                },
                 onClick = {
                     menuOpen = false
                     if (isDisconnected) onReconnect(trusted) else onDisconnect(trusted)

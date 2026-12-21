@@ -85,7 +85,7 @@ struct MacPairingView: View {
             if isDisconnected(device) {
                 Button("连接") { client.reconnect(deviceID: device.deviceID) }
             } else {
-                Button("断开") { client.disconnect(deviceID: device.deviceID) }
+                Button(disconnectTitle(device)) { client.disconnect(deviceID: device.deviceID) }
             }
             Button("移除", role: .destructive) { removalCandidate = device }
         }
@@ -156,7 +156,7 @@ struct MacPairingView: View {
                 Button("连接") { client.reconnect(deviceID: device.deviceID) }
                     .tint(.accentColor)
             } else {
-                Button("断开") { client.disconnect(deviceID: device.deviceID) }
+                Button(disconnectTitle(device)) { client.disconnect(deviceID: device.deviceID) }
                     .tint(.gray)
             }
         }
@@ -164,6 +164,11 @@ struct MacPairingView: View {
 
     private func isDisconnected(_ device: CarrierV2PairedDevice) -> Bool {
         client.disconnectedReceiverIDs.contains(device.deviceID)
+    }
+
+    /// Disconnecting also stops connecting automatically; say only that when it isn't connected now.
+    private func disconnectTitle(_ device: CarrierV2PairedDevice) -> String {
+        rowStatus(device) == .connected ? "断开" : "不再自动连接"
     }
 
     private func rowStatus(_ device: CarrierV2PairedDevice) -> ComposerStore.ConnectionStatus {
