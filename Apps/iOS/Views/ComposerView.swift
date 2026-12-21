@@ -1668,8 +1668,9 @@ private extension View {
         mask {
             Rectangle()
                 .overlay(alignment: alignment) {
-                    RoundedRectangle(cornerRadius: size.height * 0.36, style: .continuous)
-                        .frame(width: size.width + 4, height: size.height + 4)
+                    // A 1pt gap all round, like the history badge; the corner follows the badge's.
+                    RoundedRectangle(cornerRadius: size.height * 0.28 + 1, style: .continuous)
+                        .frame(width: size.width + 2, height: size.height + 2)
                         .offset(offset)
                         .blendMode(.destinationOut)
                 }

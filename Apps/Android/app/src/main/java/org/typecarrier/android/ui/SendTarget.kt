@@ -161,14 +161,15 @@ internal fun TargetHeaderButton(
             Icon(AppIcons.Device, contentDescription = "发送目标", modifier = Modifier.size(HeaderIconSize))
         }
         // Outside the button, which clips to its shape: the badge hangs off the icon's bottom-end
-        // corner, ringed in the pill's colour.
+        // corner, ringed in the pill's colour: a 1dp gap all round, like iOS, with the corner
+        // following the 13dp badge's.
         val iconEnd = (HeaderButtonWidth + HeaderIconSize) / 2
         val iconBottom = (HeaderButtonHeight + HeaderIconSize) / 2
         Box(
             modifier = Modifier
-                .offset(x = iconEnd + 5.dp - 16.dp, y = iconBottom + 4.dp - 16.dp)
-                .size(16.dp)
-                .background(ring, RoundedCornerShape(6.dp)),
+                .offset(x = iconEnd + 4.5.dp - 15.dp, y = iconBottom + 3.5.dp - 15.dp)
+                .size(15.dp)
+                .background(ring, RoundedCornerShape(13.dp * 0.28f + 1.dp)),
             contentAlignment = Alignment.Center,
         ) {
             when {
