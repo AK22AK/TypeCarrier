@@ -31,9 +31,20 @@ struct TargetAppLabel: View {
 }
 
 @MainActor
-private enum AppIconCache {
+enum AppIconCache {
     private static var icons: [String: NSImage] = [:]
+    private static var menuIcons: [String: NSImage] = [:]
     private static var missing: Set<String> = []
+
+    /// Menus draw an image at its own size, so menu items get a 16pt copy.
+    static func menuIcon(for bundleIdentifier: String?) -> NSImage? {
+        guard let bundleIdentifier, let icon = icon(for: bundleIdentifier) else { return nil }
+        if let cached = menuIcons[bundleIdentifier] { return cached }
+        let sized = icon.copy() as! NSImage
+        sized.size = NSSize(width: 16, height: 16)
+        menuIcons[bundleIdentifier] = sized
+        return sized
+    }
 
     static func icon(for bundleIdentifier: String?) -> NSImage? {
         guard let bundleIdentifier, !missing.contains(bundleIdentifier) else { return nil }

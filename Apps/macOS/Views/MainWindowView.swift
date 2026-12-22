@@ -7,6 +7,8 @@ struct MainWindowView: View {
     @ObservedObject private var store: MacCarrierStore
     @ObservedObject private var editor: ReceivedRecordEditor
     @State private var selectedRecordID: UUID?
+    /// Not remembered: a new window shows every app.
+    @State private var appFilter: ReceivedAppFilter = .all
     @State private var measuredListWidth: CGFloat = 240
     @State private var recordSelectionRevision = 0
     @State private var pageSelectionRevision = 0
@@ -44,7 +46,10 @@ struct MainWindowView: View {
                 .padding(20)
                 .frame(width: 360)
         }
-        .onChange(of: store.records) { _, _ in ensureSelectedRecord() }
+        .onChange(of: store.records) { _, _ in
+            resetAppFilterIfGone()
+            ensureSelectedRecord()
+        }
         #if DEBUG
         // Screenshots of the paste-failed sample open it in the detail pane.
         .onChange(of: store.debugScenario) { _, scenario in
@@ -58,8 +63,11 @@ struct MainWindowView: View {
     }
 
     private var activePage: MacManagementPage { coordinator.selectedPage ?? .received }
+    private var visibleRecords: [CarrierRecord] {
+        appFilter == .all ? store.receivedHistory : store.receivedHistory.filter(appFilter.matches)
+    }
     private var selectedRecord: CarrierRecord? {
-        store.receivedHistory.first { $0.id == selectedRecordID }
+        visibleRecords.first { $0.id == selectedRecordID }
             ?? (editor.recordID == selectedRecordID ? editor.targetRecord : nil)
     }
 
@@ -117,7 +125,11 @@ struct MainWindowView: View {
         case .received:
             GeometryReader { available in
             HSplitView {
-                ReceivedRecordsListPane(records: store.receivedHistory, selectedRecordID: Binding(
+                ReceivedRecordsListPane(records: visibleRecords,
+                                        appFilterOptions: ReceivedAppFilterOption.options(for: store.receivedHistory),
+                                        appFilter: appFilter,
+                                        onSelectAppFilter: selectAppFilter,
+                                        selectedRecordID: Binding(
                     get: { selectedRecordID },
                     set: { id in
                         // A pruned row must not dismiss its still-visible draft.
@@ -175,9 +187,34 @@ struct MainWindowView: View {
         return Set(identities).count > 1
     }
 
+    /// Keeps the selected record when the filter still shows it; otherwise selects the first one
+    /// it shows, after any unsaved edit is resolved (cancelling keeps the old filter).
+    private func selectAppFilter(_ filter: ReceivedAppFilter) {
+        guard filter != appFilter else { return }
+        let shown = filter == .all ? store.receivedHistory : store.receivedHistory.filter(filter.matches)
+        if let selectedRecordID, shown.contains(where: { $0.id == selectedRecordID }) {
+            appFilter = filter
+            return
+        }
+        coordinator.resolveRecordEdits {
+            appFilter = filter
+            selectedRecordID = shown.first?.id
+        }
+    }
+
+    /// Back to every app once the chosen app has no records left, or only one app remains
+    /// (the menu is hidden then, so the filter could not be cleared).
+    private func resetAppFilterIfGone() {
+        guard appFilter != .all else { return }
+        let options = ReceivedAppFilterOption.options(for: store.receivedHistory)
+        if options.count < 2 || !options.contains(where: { $0.filter == appFilter }) {
+            appFilter = .all
+        }
+    }
+
     private func ensureSelectedRecord() {
         guard selectedRecord == nil else { return }
-        let nextID = store.receivedHistory.first?.id
+        let nextID = visibleRecords.first?.id
         guard selectedRecordID != nextID else { return }
         coordinator.resolveRecordEdits { selectedRecordID = nextID }
     }
