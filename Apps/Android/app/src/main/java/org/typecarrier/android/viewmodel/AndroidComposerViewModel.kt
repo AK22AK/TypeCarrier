@@ -84,6 +84,8 @@ data class AndroidComposerUiState(
     val launchesIntoInputMode: Boolean = false,
     val targetWhileTyping: TargetWhileTyping = TargetWhileTyping.Button,
     val showsHideKeyboardButton: Boolean = false,
+    /** Experimental input sensing: see [sendReadiness]. */
+    val inputSensingEnabled: Boolean = false,
     /** Each connected receiver's front app or locked screen, by service ID. */
     val receiverTargets: Map<String, CarrierDeliveryTarget> = emptyMap(),
     val longPressSendsReturn: Boolean = false,
@@ -106,7 +108,17 @@ data class AndroidComposerUiState(
     val targetConfirmation: AndroidTargetConfirmation? = null,
 )
 
-data class AndroidTargetConfirmation(val pressesReturn: Boolean)
+/**
+ * [wontLandReason] is set when input sensing knows the selected receiver cannot take the text: the
+ * dialog says why and its first button sends anyway (as on iOS).
+ */
+data class AndroidTargetConfirmation(
+    val pressesReturn: Boolean,
+    val wontLandReason: CarrierDeliveryTarget.State? = null,
+)
+
+/** Whether the text would land, marked on the send button while input sensing is on. */
+enum class AndroidSendReadiness { WillLand, Unsure, WontLand }
 
 /**
  * Why connecting failed, from the person's point of view: what they should check differs.
@@ -138,6 +150,20 @@ sealed interface AndroidSendState {
 /** The selected receiver's front app or locked screen, while it is connected and has reported one. */
 val AndroidComposerUiState.deliveryTarget: CarrierDeliveryTarget?
     get() = selectedMac?.takeIf { connectionStatus == AndroidConnectionStatus.Connected }?.let { receiverTargets[it.id] }
+
+/** Only beside a send that can happen, and only with input sensing on (as on iOS). */
+val AndroidComposerUiState.sendReadiness: AndroidSendReadiness?
+    get() {
+        if (!inputSensingEnabled || !canSend) return null
+        return when (deliveryTarget?.state ?: return null) {
+            CarrierDeliveryTarget.State.Editable -> AndroidSendReadiness.WillLand
+            CarrierDeliveryTarget.State.Unknown -> AndroidSendReadiness.Unsure
+            CarrierDeliveryTarget.State.NotEditable,
+            CarrierDeliveryTarget.State.SecureField,
+            CarrierDeliveryTarget.State.Locked,
+            -> AndroidSendReadiness.WontLand
+        }
+    }
 
 /** The screen is kept on only while its toggle is both shown on the home screen and switched on. */
 val AndroidComposerUiState.screenStaysOn: Boolean
@@ -253,6 +279,7 @@ class AndroidComposerViewModel(
             launchesIntoInputMode = repository.launchesIntoInputMode,
             targetWhileTyping = repository.targetWhileTyping,
             showsHideKeyboardButton = repository.showsHideKeyboardButton,
+            inputSensingEnabled = repository.inputSensingEnabled,
             longPressSendsReturn = repository.longPressSendsReturn,
             sendWithReturnGesture = repository.sendWithReturnGesture,
             showsKeepScreenOnToggle = repository.showsKeepScreenOnToggle,
@@ -478,6 +505,7 @@ class AndroidComposerViewModel(
     fun handleAppEnteredBackground() {
         saveEditorTextNow()
         appInForeground = false
+        updateFocusWatch()
         backgroundEnteredAtNanos = System.nanoTime()
         cancelSearchTimeout()
         repository.stopDiscovery()
@@ -573,6 +601,7 @@ class AndroidComposerViewModel(
             disconnectForBackground()
         }
         appInForeground = true
+        updateFocusWatch()
         val state = _uiState.value
         repository.startDiscovery()
         scheduleSearchTimeout(searchTimeoutMillis)
@@ -879,6 +908,18 @@ class AndroidComposerViewModel(
         repository.targetWhileTyping = value
         _uiState.update { it.copy(targetWhileTyping = value) }
         recordDiagnostic("settings.targetWhileTyping.updated", "targetWhileTyping=${value.storageValue}")
+    }
+
+    fun updateInputSensingEnabled(value: Boolean) {
+        repository.inputSensingEnabled = value
+        _uiState.update { it.copy(inputSensingEnabled = value) }
+        updateFocusWatch()
+        recordDiagnostic("settings.inputSensing.updated", "inputSensingEnabled=$value")
+    }
+
+    /** Receivers read their focus only while a phone in front wants it. */
+    private fun updateFocusWatch() {
+        repository.setWatchesFocus(_uiState.value.inputSensingEnabled && appInForeground)
     }
 
     fun updateShowsHideKeyboardButton(value: Boolean) {
@@ -1337,9 +1378,13 @@ class AndroidComposerViewModel(
         )
         if (liveTarget != null) {
             val receiverIDs = state.connectedMacs.map { it.id }
-            if (!targetConfirmed && sendTargetConfirmation.needsConfirmation(receiverIDs, liveTarget.id, nowMillis())) {
-                recordDiagnostic("send.targetConfirmationShown", "target=${liveTarget.name}")
-                _uiState.update { it.copy(targetConfirmation = AndroidTargetConfirmation(pressesReturn)) }
+            // Several receivers, or one that surely cannot take the text: the person decides first.
+            val wontLandReason = state.deliveryTarget?.state?.takeIf { state.sendReadiness == AndroidSendReadiness.WontLand }
+            if (!targetConfirmed &&
+                (wontLandReason != null || sendTargetConfirmation.needsConfirmation(receiverIDs, liveTarget.id, nowMillis()))
+            ) {
+                recordDiagnostic("send.targetConfirmationShown", "target=${liveTarget.name} wontLand=$wontLandReason")
+                _uiState.update { it.copy(targetConfirmation = AndroidTargetConfirmation(pressesReturn, wontLandReason)) }
                 return@launch
             }
             sendTargetConfirmation.confirm(liveTarget.id, receiverIDs, nowMillis())

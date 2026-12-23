@@ -30,7 +30,7 @@ class DebugMultiDeviceRepository(private val real: AndroidCarrierRepository) : A
         mapOf(
             macs[0].id to CarrierDeliveryTarget(CarrierDeliveryTarget.State.Editable, "微信", "com.tencent.xinWeChat"),
             macs[1].id to CarrierDeliveryTarget(CarrierDeliveryTarget.State.Locked),
-            macs[2].id to CarrierDeliveryTarget(CarrierDeliveryTarget.State.NotEditable, "Visual Studio Code", "com.microsoft.VSCode"),
+            macs[2].id to CarrierDeliveryTarget(CarrierDeliveryTarget.State.Unknown, "Visual Studio Code", "com.microsoft.VSCode"),
         ),
     )
 

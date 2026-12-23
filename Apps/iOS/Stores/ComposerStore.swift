@@ -82,8 +82,10 @@ final class ComposerStore: ObservableObject {
         return receiverTargets[id]
     }
     /// The experimental input sensing (off by default): marks the send button with whether the
-    /// focus on the selected receiver takes text.
+    /// focus on the selected receiver takes text, and asks before sending where it surely does not.
     @Published private(set) var inputSensingEnabled = false
+    /// Receivers read their focus only while a phone in front wants it.
+    private var isInForeground = true
 
     var sendReadiness: SendReadiness? {
         // Only beside a send that can happen: with nothing to send there is nothing to predict.
@@ -93,6 +95,22 @@ final class ComposerStore: ObservableObject {
         case .unknown: return .unsure
         case .notEditable, .secureField, .locked: return .wontLand
         }
+    }
+
+    /// Why a send to the selected receiver would not land, when input sensing knows for sure.
+    private var wontLandReason: DeliveryTarget.State? {
+        guard sendReadiness == .wontLand else { return nil }
+        return deliveryTarget?.state
+    }
+
+    func setInputSensingEnabled(_ enabled: Bool) {
+        userDefaults.set(enabled, forKey: ComposerPreferenceKeys.inputSensing)
+        inputSensingEnabled = enabled
+        updateFocusWatch()
+    }
+
+    private func updateFocusWatch() {
+        carrierService.watchesFocus = inputSensingEnabled && isInForeground
     }
 
     @Published private(set) var sendState: SendState = .idle {
@@ -179,6 +197,7 @@ final class ComposerStore: ObservableObject {
         debugDiagnosticLogFileURL = try? CarrierDiagnosticLogStore.defaultFileURL(fileName: "ios-debug-events.jsonl")
         editorAutosave = (try? CarrierRecordStore.defaultFileURL(fileName: "ios-editor-text.txt"))
             .map(EditorAutosaveStore.init(fileURL:))
+        inputSensingEnabled = userDefaults.bool(forKey: ComposerPreferenceKeys.inputSensing)
         carrierService = Self.makeCarrierService(
             displayName: CarrierDeviceIdentity.preferredDisplayName(
                 customName: storedCustomSenderDisplayName,
@@ -548,6 +567,7 @@ final class ComposerStore: ObservableObject {
     }
 
     private func bindCarrierService() {
+        updateFocusWatch()
         carrierServiceCancellables.removeAll()
         reconnectHold.reset()
 
@@ -632,6 +652,8 @@ final class ComposerStore: ObservableObject {
     /// Same rule as Android: stop searching at once, keep established sessions for the background
     /// grace, then disconnect them all.
     private func handleAppDidEnterBackground() {
+        isInForeground = false
+        updateFocusWatch()
         saveEditorTextNow()
         cancelBackgroundStop()
         foregroundRecovery.didEnterBackground(at: Date())
@@ -668,6 +690,8 @@ final class ComposerStore: ObservableObject {
     /// connect then overlaps the system's foreground transition. didBecomeActive still runs the
     /// usual recovery decision and finds the sender already started.
     private func handleAppWillEnterForeground() {
+        isInForeground = true
+        updateFocusWatch()
         cancelBackgroundStop()
         guard sendState != .sending else { return }
         if hasStarted {
@@ -838,11 +862,18 @@ final class ComposerStore: ObservableObject {
             return
         }
         let receiverIDs = connectedReceivers.map(\.id)
-        if !targetConfirmed, sendTargetConfirmation.needsConfirmation(receiverIDs: receiverIDs, targetID: target.id) {
+        // Several receivers, or one that surely cannot take the text: the person decides first.
+        let wontLandReason = wontLandReason
+        if !targetConfirmed,
+           wontLandReason != nil || sendTargetConfirmation.needsConfirmation(receiverIDs: receiverIDs, targetID: target.id) {
             targetConfirmationRequest = TargetConfirmationRequest(
                 postPasteAction: postPasteAction,
-                preservesActiveInputSession: preservesActiveInputSession
+                preservesActiveInputSession: preservesActiveInputSession,
+                wontLandReason: wontLandReason
             )
+            if let wontLandReason {
+                carrierService.recordDiagnosticMarker("send.heldForTarget", message: "Asked before sending: target is \(wontLandReason.rawValue).")
+            }
             return
         }
         sendTargetConfirmation.confirm(targetID: target.id, receiverIDs: receiverIDs)
@@ -1340,7 +1371,7 @@ enum ComposerDebugScenario: String {
     static let multiDeviceTargets: [String: DeliveryTarget] = [
         "v2:debug-studio": DeliveryTarget(state: .editable, appName: "微信", bundleIdentifier: "com.tencent.xinWeChat"),
         "v2:debug-home": DeliveryTarget(state: .locked, appName: "loginwindow", bundleIdentifier: "com.apple.loginwindow"),
-        "v2:debug-design": DeliveryTarget(state: .notEditable, appName: "Visual Studio Code", bundleIdentifier: "com.microsoft.VSCode"),
+        "v2:debug-design": DeliveryTarget(state: .unknown, appName: "Visual Studio Code", bundleIdentifier: "com.microsoft.VSCode"),
     ]
 
     var status: ComposerStore.ConnectionStatus {
@@ -1426,6 +1457,22 @@ struct TargetConfirmationRequest: Identifiable, Equatable {
     let id = UUID()
     let postPasteAction: CarrierPostPasteAction?
     let preservesActiveInputSession: Bool
+    /// Set when input sensing knows the selected receiver cannot take the text: the card says why
+    /// and its first button sends anyway.
+    var wontLandReason: DeliveryTarget.State? = nil
+
+    var wontLandMessage: String? {
+        switch wontLandReason {
+        case .locked: CarrierCopy.Sender.sendHoldLocked
+        case .secureField: CarrierCopy.Sender.sendHoldSecureField
+        case .notEditable: CarrierCopy.Sender.sendHoldNotEditable
+        case .editable, .unknown, nil: nil
+        }
+    }
+
+    var sendTitle: String {
+        wontLandReason == nil ? CarrierCopy.Sender.sendConfirmTargetSend : CarrierCopy.Sender.sendConfirmTargetSendAnyway
+    }
 
     func title(device: String) -> String {
         postPasteAction == .pressReturn

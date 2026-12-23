@@ -31,15 +31,31 @@ final class DeliveryTargetClassifierTests: XCTestCase {
 
     func testOpaqueNativeRolesAreUnknown() {
         XCTAssertEqual(state(.init(role: "AXGroup")), .unknown)
-        XCTAssertEqual(state(.init(role: "AXWebArea")), .unknown)
+        XCTAssertEqual(state(.init(role: "AXScrollArea")), .unknown)
+    }
+
+    func testPageAreasOfAWebViewAreNotEditable() {
+        XCTAssertEqual(state(.init(role: "AXWebArea", isInWebContent: true)), .notEditable)
+        XCTAssertEqual(state(.init(role: "AXGroup", isInWebContent: true)), .notEditable)
+    }
+
+    func testPageEditableAsAWholeIsEditable() {
+        XCTAssertEqual(state(.init(role: "AXWebArea", valueSettable: true, isInWebContent: true)), .editable)
     }
 
     func testUnreadableFocusIsUnknown() {
         XCTAssertEqual(state(.init(engine: .chromium)), .unknown)
     }
 
-    func testListsButtonsAndWindowsAreNotEditable() {
-        for role in ["AXOutline", "AXButton", "AXWindow", "AXList"] {
+    func testFocusOnlyOnTheWindowIsUnknown() {
+        // Zed and Qt apps (PixPin) report only the window while their text areas take typing.
+        XCTAssertEqual(state(.init(role: "AXWindow", subrole: "AXStandardWindow")), .unknown)
+        XCTAssertEqual(state(.init(role: "AXWindow", subrole: "AXDialog")), .unknown)
+        XCTAssertEqual(state(.init(engine: .chromium, role: "AXWindow")), .unknown)
+    }
+
+    func testListsButtonsAndLinksAreNotEditable() {
+        for role in ["AXOutline", "AXButton", "AXList", "AXLink"] {
             XCTAssertEqual(state(.init(role: role)), .notEditable, role)
         }
     }

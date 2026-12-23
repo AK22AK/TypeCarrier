@@ -208,6 +208,8 @@ import org.typecarrier.android.viewmodel.AndroidSelfCheckSeverity
 import org.typecarrier.android.viewmodel.AndroidOperationNotice
 import org.typecarrier.android.viewmodel.AndroidSendState
 import org.typecarrier.android.viewmodel.AndroidTargetConfirmation
+import org.typecarrier.android.viewmodel.AndroidSendReadiness
+import org.typecarrier.android.viewmodel.sendReadiness
 import org.typecarrier.android.viewmodel.screenStaysOn
 import org.typecarrier.android.viewmodel.AndroidComposerViewModel
 
@@ -355,6 +357,7 @@ fun TypeCarrierApp(viewModel: AndroidComposerViewModel) {
                 onShowsKeepScreenOnToggleChange = viewModel::updateShowsKeepScreenOnToggle,
                 onTargetWhileTypingChange = viewModel::updateTargetWhileTyping,
                 onShowsHideKeyboardButtonChange = viewModel::updateShowsHideKeyboardButton,
+                onInputSensingChange = viewModel::updateInputSensingEnabled,
                 )
             }
 
@@ -478,9 +481,15 @@ private fun SendTargetConfirmationDialog(
                 parts.drop(1).joinToString("").trim().takeIf { it.isNotEmpty() }?.let { tail ->
                     Text(tail, style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center)
                 }
+                request.wontLandReason?.wontLandMessage()?.let { WontLandReasonLine(it) }
                 Spacer(Modifier.height(16.dp))
                 current?.let { mac ->
-                    ConfirmationChoice(CarrierCopy.Sender.sendConfirmTargetSend) { onPick(mac) }
+                    val sendTitle = if (request.wontLandReason == null) {
+                        CarrierCopy.Sender.sendConfirmTargetSend
+                    } else {
+                        CarrierCopy.Sender.sendConfirmTargetSendAnyway
+                    }
+                    ConfirmationChoice(sendTitle) { onPick(mac) }
                 }
                 others.forEach { mac ->
                     Spacer(Modifier.height(8.dp))
@@ -1618,6 +1627,7 @@ private fun Footer(
             SendButton(
                 title = sendButtonText(state.sendState),
                 enabled = state.canSend,
+                readiness = state.sendReadiness,
                 longPressSendsReturn = state.longPressSendsReturn,
                 returnGesture = state.sendWithReturnGesture,
                 onSend = onSend,
@@ -1707,6 +1717,7 @@ private enum class SendPressPhase {
 private fun SendButton(
     title: String,
     enabled: Boolean,
+    readiness: AndroidSendReadiness?,
     longPressSendsReturn: Boolean,
     returnGesture: SendWithReturnGesture,
     onSend: (pressesReturn: Boolean) -> Unit,
@@ -1875,7 +1886,7 @@ private fun SendButton(
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(AppIcons.Send, contentDescription = null, modifier = Modifier.size(20.dp))
+                    SendReadinessIcon(readiness)
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(title, style = MaterialTheme.typography.labelLarge)
                 }
@@ -2321,6 +2332,7 @@ private fun SettingsScreen(
     onShowsKeepScreenOnToggleChange: (Boolean) -> Unit,
     onTargetWhileTypingChange: (TargetWhileTyping) -> Unit,
     onShowsHideKeyboardButtonChange: (Boolean) -> Unit,
+    onInputSensingChange: (Boolean) -> Unit,
 ) {
     var editingName by remember { mutableStateOf(false) }
     val effectiveName = state.senderDisplayName.ifBlank { state.deviceName }
@@ -2420,6 +2432,23 @@ private fun SettingsScreen(
                     )
                 },
             )
+        }
+
+        SettingsGroup(
+            title = "实验功能",
+            footer = "在发送按钮上标出 Mac 的光标能否接收文字。要判断 Chrome、ChatGPT 等应用，可在 Mac 的设置里打开「增强检测」。",
+        ) {
+            SettingsListItem(
+                headline = "输入状态感知",
+                trailing = {
+                    Switch(checked = state.inputSensingEnabled, onCheckedChange = onInputSensingChange)
+                },
+            )
+            HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+            InputSensingLegendRow(AndroidSendReadiness.WillLand, "光标在输入框")
+            InputSensingLegendRow(AndroidSendReadiness.Unsure, "无法判断，照常发送")
+            InputSensingLegendRow(AndroidSendReadiness.WontLand, "粘贴不进去，发送前先确认")
+            Spacer(Modifier.height(8.dp))
         }
     }
 }

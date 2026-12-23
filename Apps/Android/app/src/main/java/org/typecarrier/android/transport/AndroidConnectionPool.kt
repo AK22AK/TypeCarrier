@@ -18,6 +18,8 @@ interface CarrierConnection : Closeable {
     var onTargetChange: ((CarrierDeliveryTarget) -> Unit)?
         get() = null
         set(_) {}
+    /** Tells the receiver whether to read its focus (input sensing); ignored by receivers that can't. */
+    fun setWatchesFocus(watches: Boolean) {}
 }
 
 /** Each authenticated receiver owns a separate connection. Selection never broadcasts or falls back. */
@@ -29,12 +31,21 @@ class AndroidConnectionPool : Closeable {
     private val _targets = MutableStateFlow<Map<String, CarrierDeliveryTarget>>(emptyMap())
     /** Each connected receiver's front app or locked screen, by service ID; absent until reported. */
     val targets: StateFlow<Map<String, CarrierDeliveryTarget>> = _targets
+    /** Whether receivers should read their focus; told to each connection now and as it joins. */
+    @set:Synchronized
+    var watchesFocus: Boolean = false
+        set(value) {
+            if (field == value) return
+            field = value
+            entries.values.forEach { it.connection.setWatchesFocus(value) }
+        }
 
     @Synchronized
     fun addAuthenticated(service: MacService, connection: CarrierConnection) {
         check(connection.isOpen) { "设备连接已关闭" }
         val old = entries.put(service.id, Entry(service, connection))
         connection.onTargetChange = { updateTarget(connection) }
+        connection.setWatchesFocus(watchesFocus)
         publish()
         old?.connection?.close()
     }

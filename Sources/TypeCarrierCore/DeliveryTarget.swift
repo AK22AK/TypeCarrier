@@ -45,6 +45,8 @@ public struct DeliveryTargetFacts: Equatable, Sendable {
     public var valueSettable: Bool
     public var hasSelectedTextRange: Bool
     public var hasEditableAncestor: Bool
+    /// The focus is a web page or something in one. Browser engines say exactly what has the focus.
+    public var isInWebContent: Bool
 
     public init(
         engine: Engine = .native,
@@ -54,7 +56,8 @@ public struct DeliveryTargetFacts: Equatable, Sendable {
         subrole: String? = nil,
         valueSettable: Bool = false,
         hasSelectedTextRange: Bool = false,
-        hasEditableAncestor: Bool = false
+        hasEditableAncestor: Bool = false,
+        isInWebContent: Bool = false
     ) {
         self.engine = engine
         self.screenLocked = screenLocked
@@ -64,22 +67,29 @@ public struct DeliveryTargetFacts: Equatable, Sendable {
         self.valueSettable = valueSettable
         self.hasSelectedTextRange = hasSelectedTextRange
         self.hasEditableAncestor = hasEditableAncestor
+        self.isInWebContent = isInWebContent
     }
 }
 
 public enum DeliveryTargetClassifier {
     static let textRoles: Set<String> = ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"]
+    static let windowRoles: Set<String> = ["AXWindow", "AXApplication"]
     /// Roles that say nothing on their own in native apps: a custom-drawn view often reports one of
-    /// these and still takes typing.
-    static let opaqueRoles: Set<String> = ["AXGroup", "AXUnknown", "AXWebArea", "AXScrollArea"]
+    /// these and still takes typing. In web content they are plain page areas.
+    public static let opaqueRoles: Set<String> = ["AXGroup", "AXUnknown", "AXScrollArea"]
 
     public static func state(for facts: DeliveryTargetFacts) -> DeliveryTarget.State {
         if facts.screenLocked { return .locked }
         if facts.subrole == "AXSecureTextField" || facts.secureInput { return .secureField }
         guard let role = facts.role else { return .unknown }
+        // Custom-drawn apps (Zed, Qt apps such as PixPin) report only their window as focused even
+        // while a text area takes typing: they do not say which control has the focus.
+        if windowRoles.contains(role) { return .unknown }
         if textRoles.contains(role) || facts.hasEditableAncestor { return .editable }
         if facts.valueSettable && facts.hasSelectedTextRange { return .editable }
-        if facts.engine == .native && opaqueRoles.contains(role) { return .unknown }
+        // A page that is editable as a whole (design mode).
+        if role == "AXWebArea" && facts.valueSettable { return .editable }
+        if facts.engine == .native && !facts.isInWebContent && opaqueRoles.contains(role) { return .unknown }
         return .notEditable
     }
 }

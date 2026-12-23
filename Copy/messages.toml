@@ -128,6 +128,22 @@ text = "确认"
 note = "发送目标确认弹窗里，改发到另一台已连接设备的按钮；点了它也成为之后的发送目标。"
 text = "改为 {device}"
 
+[sender.send.confirmTargetSendAnyway]
+note = "输入状态感知打开、发送目标确定接不住文本（红色感叹号）时，确认弹窗里代替 send.confirmTargetSend 的按钮：照样发给当前目标。远程桌面这类应用会被判为不在输入框，实际能收，所以总要留这个按钮。"
+text = "仍然发送"
+
+[sender.send.holdLocked]
+note = "确认弹窗标题下面一行，柔和红色，前面一个感叹号：输入状态感知打开、点发送时目标 Mac 已锁屏。标题已写出设备名，这里不再写。"
+text = "已锁屏"
+
+[sender.send.holdSecureField]
+note = "同 send.holdLocked：Mac 上的光标在密码框里。"
+text = "光标在密码框里"
+
+[sender.send.holdNotEditable]
+note = "同 send.holdLocked：Mac 上的光标确定不在输入框。"
+text = "光标不在输入框"
+
 [sender.send.noReceipt]
 note = "文本已发出，但在等待时间内没有收到对方的确认回执。文本可能已送达，也可能没有，所以不自动重发。"
 text = "未收到接收端确认，文本可能未送达。"

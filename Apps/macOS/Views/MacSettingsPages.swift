@@ -41,6 +41,14 @@ struct SettingsReceivingPage: View {
             } header: { Text("自动粘贴") } footer: {
                 Text("开启后，自动粘贴完成会把剪贴板恢复成原来的内容。收到的文字可以在接收历史里再复制。")
             }
+            Section {
+                Toggle("增强检测", isOn: Binding(
+                    get: { store.usesEnhancedDetection },
+                    set: { store.setUsesEnhancedDetection($0) }
+                ))
+            } header: { Text("输入状态感知（实验功能）") } footer: {
+                Text("手机打开「输入状态感知」后，这台 Mac 会告诉它光标是否在输入框。大多数应用不用开增强检测；开启后 Chrome、ChatGPT 等应用也能判断，但会让它们多占内存，关闭后要退出重开这些应用才恢复。")
+            }
         }
     }
 }

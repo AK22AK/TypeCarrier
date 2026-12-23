@@ -11,6 +11,7 @@ enum ComposerPreferenceKeys {
     static let keepsScreenOn = "keepsScreenOn"
     static let showsHideKeyboardButton = "showsHideKeyboardButton"
     static let targetWhileTyping = "targetWhileTyping"
+    static let inputSensing = "inputSensingEnabled"
 }
 
 /// Where the send target goes while the keyboard is up.
@@ -1094,10 +1095,17 @@ private struct SendTargetConfirmationCard: View {
         let titleWidth = width - 40
         let choiceWidth = titleWidth - 32
         return VStack(spacing: 16) {
-            title(width: titleWidth)
+            VStack(spacing: 10) {
+                title(width: titleWidth)
+                if let message = request.wontLandMessage {
+                    Label(message, systemImage: SendReadiness.wontLandSymbol)
+                        .font(.subheadline)
+                        .foregroundStyle(SendReadiness.wontLand.color)
+                }
+            }
             VStack(spacing: 8) {
                 if let current {
-                    choice(CarrierCopy.Sender.sendConfirmTargetSend, width: choiceWidth) { onPick(current) }
+                    choice(request.sendTitle, width: choiceWidth) { onPick(current) }
                 }
                 ForEach(others) { peer in
                     choice(CarrierCopy.Sender.sendConfirmTargetSwitch(device: label(peer)), width: choiceWidth) { onPick(peer) }
@@ -1200,27 +1208,76 @@ private struct HeadAndTailText: View {
     }
 }
 
-/// Whether the text would land, shown as a small mark on the send button's paper plane when input
-/// sensing is on. Nil when it is off.
+/// Whether the text would land, shown by the send button's icon when input sensing is on. Nil when
+/// it is off.
 enum SendReadiness: Equatable {
     case willLand
     case unsure
     case wontLand
 
-    var symbol: String {
-        switch self {
-        case .willLand: "checkmark.circle.fill"
-        case .unsure: "questionmark.circle.fill"
-        case .wontLand: "exclamationmark.circle.fill"
-        }
-    }
+    /// Also marks the reason line in the send confirmation.
+    static let wontLandSymbol = "exclamationmark.circle.fill"
 
     var color: Color {
         switch self {
         case .willLand: StatusLevel.ok.color
-        case .unsure: Color.secondary
-        case .wontLand: StatusLevel.warning.color
+        case .unsure: StatusLevel.warning.color
+        case .wontLand: StatusLevel.error.color
         }
+    }
+}
+
+/// The send button's icon, also shown in the settings legend. Each state has its own shape, not only
+/// its own color: a green paper plane, a plain one with an orange dot, or a red "!" in its place.
+/// Unsure is common and the send goes ahead, so it stays the lightest mark.
+private struct SendReadinessIcon: View {
+    let readiness: SendReadiness?
+
+    private let dotSize: CGFloat = 7
+    private let dotOffset = CGSize(width: -0.5, height: -1.5)
+
+    var body: some View {
+        Group {
+            switch readiness {
+            case .wontLand:
+                Image(systemName: SendReadiness.wontLandSymbol)
+                    .font(.system(size: 19))
+                    .symbolRenderingMode(.palette)
+                    .foregroundStyle(.white, SendReadiness.wontLand.color)
+                    .transition(.scale.combined(with: .opacity))
+            case .unsure:
+                plane
+                    .mask {
+                        Rectangle()
+                            .overlay(alignment: .bottomTrailing) {
+                                // A gap around the dot, so it doesn't touch the plane.
+                                Circle()
+                                    .frame(width: dotSize + 3, height: dotSize + 3)
+                                    .offset(x: dotOffset.width + 1.5, y: dotOffset.height + 1.5)
+                                    .blendMode(.destinationOut)
+                            }
+                            .compositingGroup()
+                    }
+                    .overlay(alignment: .bottomTrailing) {
+                        Circle()
+                            .fill(SendReadiness.unsure.color)
+                            .frame(width: dotSize, height: dotSize)
+                            .offset(dotOffset)
+                    }
+            case .willLand:
+                plane.foregroundStyle(SendReadiness.willLand.color)
+            case nil:
+                plane
+            }
+        }
+        .frame(width: 24, height: 24)
+        .animation(.snappy(duration: 0.2), value: readiness)
+    }
+
+    private var plane: some View {
+        Image(systemName: "paperplane.fill")
+            .font(.system(size: 15, weight: .semibold))
+            .frame(width: 24, height: 24)
     }
 }
 
@@ -1264,21 +1321,7 @@ private struct SendButton: View {
     var body: some View {
         let returnReady = phase == .returnReady
         HStack(spacing: 8) {
-            Image(systemName: "paperplane.fill")
-                .font(.system(size: 15, weight: .semibold))
-                .frame(width: 24, height: 24)
-                .overlay(alignment: .bottomTrailing) {
-                    if let readiness {
-                        Image(systemName: readiness.symbol)
-                            .font(.system(size: 10, weight: .bold))
-                            .symbolRenderingMode(.palette)
-                            .foregroundStyle(.white, readiness.color)
-                            .background(Circle().fill(Color(.systemBackground)).padding(-1.5))
-                            .offset(x: 4, y: 3)
-                            .transition(.scale.combined(with: .opacity))
-                    }
-                }
-                .animation(.snappy(duration: 0.2), value: readiness)
+            SendReadinessIcon(readiness: readiness)
             Text(title)
                 .font(.subheadline.weight(.semibold))
                 .lineLimit(1)
@@ -1961,10 +2004,39 @@ private struct ComposerSettingsView: View {
             } footer: {
                 Text("在发送按钮旁显示开关，开启后停留在应用内时屏幕不会熄灭。")
             }
+
+            Section {
+                Toggle("输入状态感知", isOn: Binding(
+                    get: { store.inputSensingEnabled },
+                    set: { store.setInputSensingEnabled($0) }
+                ))
+                InputSensingLegendRow(readiness: .willLand, text: "光标在输入框")
+                InputSensingLegendRow(readiness: .unsure, text: "无法判断，照常发送")
+                InputSensingLegendRow(readiness: .wontLand, text: "粘贴不进去，发送前先确认")
+            } header: {
+                Text("实验功能")
+            } footer: {
+                Text("在发送按钮上标出 Mac 的光标能否接收文字。要判断 Chrome、ChatGPT 等应用，可在 Mac 的设置里打开「增强检测」。")
+            }
         }
         .softTopScrollEdge()
         .navigationTitle("设置")
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// One line of the input sensing legend: the mark as the send button shows it, and what it means.
+private struct InputSensingLegendRow: View {
+    let readiness: SendReadiness
+    let text: String
+
+    var body: some View {
+        Label {
+            Text(text).foregroundStyle(.secondary)
+        } icon: {
+            SendReadinessIcon(readiness: readiness).foregroundStyle(.primary)
+        }
+        .accessibilityElement(children: .combine)
     }
 }
 

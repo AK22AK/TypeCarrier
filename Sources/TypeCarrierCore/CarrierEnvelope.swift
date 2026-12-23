@@ -109,6 +109,11 @@ public struct CarrierEnvelope: Codable, Equatable, Sendable {
         /// Receiver -> phone: the app a paste would land in now. Sent when a session is set up and
         /// whenever it changes, only to peers offering `CarrierHello.capabilityTargetWatch`.
         case target
+        /// Phone -> receiver: whether the phone wants `target` envelopes to say if the focus takes
+        /// text (`watchesFocus`). Sent when a session is set up and whenever it changes, only to
+        /// receivers offering `CarrierHello.capabilityTargetFocus`. Reading the focus turns on the
+        /// accessibility tree in Chromium and Electron apps, so receivers do it only while asked.
+        case watch
     }
 
     public let version: Int
@@ -119,6 +124,7 @@ public struct CarrierEnvelope: Codable, Equatable, Sendable {
     public let message: String?
     public let sender: CarrierDeviceIdentity?
     public let target: DeliveryTarget?
+    public let watchesFocus: Bool?
 
     public init(
         version: Int = 1,
@@ -128,7 +134,8 @@ public struct CarrierEnvelope: Codable, Equatable, Sendable {
         receipt: CarrierDeliveryReceipt? = nil,
         message: String? = nil,
         sender: CarrierDeviceIdentity? = nil,
-        target: DeliveryTarget? = nil
+        target: DeliveryTarget? = nil,
+        watchesFocus: Bool? = nil
     ) {
         self.version = version
         self.kind = kind
@@ -138,6 +145,7 @@ public struct CarrierEnvelope: Codable, Equatable, Sendable {
         self.message = message
         self.sender = sender
         self.target = target
+        self.watchesFocus = watchesFocus
     }
 
     public static func text(_ payload: CarrierPayload, sender: CarrierDeviceIdentity? = nil) -> CarrierEnvelope {
@@ -158,6 +166,10 @@ public struct CarrierEnvelope: Codable, Equatable, Sendable {
 
     public static func target(_ target: DeliveryTarget) -> CarrierEnvelope {
         CarrierEnvelope(kind: .target, target: target)
+    }
+
+    public static func watch(focus: Bool) -> CarrierEnvelope {
+        CarrierEnvelope(kind: .watch, watchesFocus: focus)
     }
 }
 

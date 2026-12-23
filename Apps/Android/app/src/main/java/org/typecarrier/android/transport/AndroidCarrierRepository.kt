@@ -74,6 +74,12 @@ interface AndroidCarrierRepository : Closeable {
     var targetWhileTyping: TargetWhileTyping
     /** When on, a hide-keyboard button sits beside save-draft while typing. */
     var showsHideKeyboardButton: Boolean
+    /** Experimental input sensing: marks the send button with whether the Mac's focus takes text. */
+    var inputSensingEnabled: Boolean
+        get() = false
+        set(_) {}
+    /** Asks connected receivers to read their focus, or to stop. */
+    fun setWatchesFocus(watches: Boolean) {}
     /** When on, a long press on the send button sends and then presses Return on the Mac. */
     var longPressSendsReturn: Boolean
     /** Which gesture sends with Return while [longPressSendsReturn] is on. */
@@ -223,6 +229,16 @@ class AndroidCarrierRepositoryImpl(
         set(value) {
             prefs.edit().putBoolean("shows_hide_keyboard_button", value).apply()
         }
+
+    override var inputSensingEnabled: Boolean
+        get() = prefs.getBoolean("input_sensing_enabled", false)
+        set(value) {
+            prefs.edit().putBoolean("input_sensing_enabled", value).apply()
+        }
+
+    override fun setWatchesFocus(watches: Boolean) {
+        connections.watchesFocus = watches
+    }
 
     override var longPressSendsReturn: Boolean
         get() = prefs.getBoolean("long_press_sends_return", false)

@@ -162,6 +162,30 @@ object CarrierCopy {
         fun sendConfirmTargetSwitch(device: String): String = "改为 ${device}"
 
         /**
+         * 输入状态感知打开、发送目标确定接不住文本（红色感叹号）时，确认弹窗里代替 send.confirmTargetSend 的按钮：照样发给当前目标。远程桌面这类应用会被判为不在输入框，实际能收，所以总要留这个按钮。
+         * Key: sender.send.confirmTargetSendAnyway
+         */
+        const val sendConfirmTargetSendAnyway: String = "仍然发送"
+
+        /**
+         * 确认弹窗标题下面一行，柔和红色，前面一个感叹号：输入状态感知打开、点发送时目标 Mac 已锁屏。标题已写出设备名，这里不再写。
+         * Key: sender.send.holdLocked
+         */
+        const val sendHoldLocked: String = "已锁屏"
+
+        /**
+         * 同 send.holdLocked：Mac 上的光标在密码框里。
+         * Key: sender.send.holdSecureField
+         */
+        const val sendHoldSecureField: String = "光标在密码框里"
+
+        /**
+         * 同 send.holdLocked：Mac 上的光标确定不在输入框。
+         * Key: sender.send.holdNotEditable
+         */
+        const val sendHoldNotEditable: String = "光标不在输入框"
+
+        /**
          * 文本已发出，但在等待时间内没有收到对方的确认回执。文本可能已送达，也可能没有，所以不自动重发。
          * Key: sender.send.noReceipt
          */

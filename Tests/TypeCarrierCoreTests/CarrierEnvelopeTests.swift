@@ -149,6 +149,17 @@ final class CarrierEnvelopeTests: XCTestCase {
         }
     }
 
+    func testWatchEnvelopeCarriesWhetherThePhoneWantsTheFocus() throws {
+        for focus in [true, false] {
+            let json = String(decoding: try CarrierCodec.encode(.watch(focus: focus)), as: UTF8.self)
+            XCTAssertTrue(json.contains(#""kind":"watch""#))
+            XCTAssertTrue(json.contains(#""watchesFocus":\#(focus)"#))
+            let decoded = try CarrierCodec.decode(Data(json.utf8))
+            XCTAssertEqual(decoded.kind, .watch)
+            XCTAssertEqual(decoded.watchesFocus, focus)
+        }
+    }
+
     func testEnvelopesWithoutATargetStillDecode() throws {
         let json = #"{"ackID":"8E6D5DB2-6DAB-4F17-A0C7-4986F929992E","kind":"ack","version":1}"#
         XCTAssertNil(try CarrierCodec.decode(Data(json.utf8)).target)

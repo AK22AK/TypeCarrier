@@ -152,6 +152,16 @@ class AndroidV2CarrierClient(
         }
     }
 
+    override fun setWatchesFocus(watches: Boolean) {
+        val activeSession = session?.takeIf { isOpen } ?: return
+        if (peer?.capabilities?.contains(CarrierEnvelope.CAPABILITY_TARGET_FOCUS) != true) return
+        scope.launch {
+            sendMutex.withLock {
+                runCatching { apply(activeSession.sendEnvelope(CarrierJson.encode(CarrierEnvelope.watch(watches)))) }
+            }
+        }
+    }
+
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
         session?.let { runCatching { write(it.shutdown()) } }

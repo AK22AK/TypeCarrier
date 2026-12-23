@@ -68,6 +68,8 @@ data class CarrierEnvelope(
     val message: String? = null,
     val sender: CarrierDeviceIdentity? = null,
     val target: CarrierDeliveryTarget? = null,
+    /** On [Kind.Watch]: whether the phone wants targets to say if the focus takes text. */
+    val watchesFocus: Boolean? = null,
 ) {
     @Serializable
     enum class Kind {
@@ -86,12 +88,23 @@ data class CarrierEnvelope(
         /** The receiver's front app or locked screen; sent only to peers offering [CAPABILITY_TARGET_WATCH]. */
         @SerialName("target")
         Target,
+
+        /**
+         * Phone -> receiver: whether input sensing wants the focus read. Sent only to receivers
+         * offering [CAPABILITY_TARGET_FOCUS], as on iOS.
+         */
+        @SerialName("watch")
+        Watch,
     }
 
     companion object {
         const val CAPABILITY_SEND_TEXT = "send.text"
         /** Receivers push [Kind.Target] envelopes only to peers that offer this, as on iOS. */
         const val CAPABILITY_TARGET_WATCH = "target.watch"
+        /** Receivers that can say whether their focus takes text, when asked with [Kind.Watch]. */
+        const val CAPABILITY_TARGET_FOCUS = "target.focus"
+
+        fun watch(focus: Boolean): CarrierEnvelope = CarrierEnvelope(kind = Kind.Watch, watchesFocus = focus)
 
         fun text(payload: CarrierPayload, sender: CarrierDeviceIdentity? = null): CarrierEnvelope =
             CarrierEnvelope(kind = Kind.Text, payload = payload, sender = sender)

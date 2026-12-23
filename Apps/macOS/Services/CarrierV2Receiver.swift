@@ -58,6 +58,9 @@ final class CarrierV2Receiver: ObservableObject {
     private let frontAppWatcher = FrontAppWatcher()
     /// The app a paste would land in now, as last sent to watching phones.
     private var currentTarget: DeliveryTarget?
+    /// Sessions whose phone asked to know whether the focus takes text. The focus is read only
+    /// while there is one.
+    private var focusWatchers: Set<ObjectIdentifier> = []
 
     init(
         displayName: String,
@@ -80,7 +83,7 @@ final class CarrierV2Receiver: ObservableObject {
                 staticKey: try trustStore.identityKey(),
                 info: CarrierV2DeviceInfo(deviceID: deviceID, deviceName: displayName),
                 platform: .macOS,
-                capabilities: [CarrierHello.capabilityReceivePaste, CarrierHello.capabilityReceipt]
+                capabilities: [CarrierHello.capabilityReceivePaste, CarrierHello.capabilityReceipt, CarrierHello.capabilityTargetFocus]
             )
         } catch {
             fail("无法读取钥匙串中的设备密钥：\(error.localizedDescription)")
@@ -111,6 +114,7 @@ final class CarrierV2Receiver: ObservableObject {
     func stop() {
         frontAppWatcher.stop()
         currentTarget = nil
+        focusWatchers = []
         restartTask?.cancel()
         restartTask = nil
         listener?.cancel()
@@ -397,11 +401,18 @@ final class CarrierV2Receiver: ObservableObject {
             record("v2.session.ready", message: "Session established (\(peer.platform.rawValue)).", peerName: peer.info.deviceName)
         case .received(let envelope):
             guard let peer = link.peer else { return }
+            if envelope.kind == .watch {
+                setWatchesFocus(envelope.watchesFocus ?? false, linkID: id, peerName: peer.info.deviceName)
+                return
+            }
             envelopeHandler?(envelope, peer.info.deviceName, "v2:\(peer.info.deviceID)") { [weak link] reply in
                 try? link?.send(reply)
             }
         case .closed(let reason, let networkError):
             links[id] = nil
+            if focusWatchers.contains(id) {
+                setWatchesFocus(false, linkID: id, peerName: link.peer?.info.deviceName)
+            }
             if pendingPairing?.id == id {
                 pendingPairing = nil
             }
@@ -415,6 +426,11 @@ final class CarrierV2Receiver: ObservableObject {
         }
     }
 
+    func setUsesEnhancedDetection(_ enabled: Bool) {
+        DeliveryTargetInspector.shared.usesEnhancedDetection = enabled
+        frontAppWatcher.refresh()
+    }
+
     private func publish(_ target: DeliveryTarget) {
         guard target != currentTarget else { return }
         currentTarget = target
@@ -422,6 +438,15 @@ final class CarrierV2Receiver: ObservableObject {
             guard let peer = link.peer, Self.watchesTarget(peer) else { continue }
             try? link.send(.target(target))
         }
+    }
+
+    private func setWatchesFocus(_ watches: Bool, linkID: ObjectIdentifier, peerName: String?) {
+        let wasSensing = !focusWatchers.isEmpty
+        if watches { focusWatchers.insert(linkID) } else { focusWatchers.remove(linkID) }
+        let sensing = !focusWatchers.isEmpty
+        guard sensing != wasSensing else { return }
+        frontAppWatcher.sensesFocus = sensing
+        record("v2.target.focus", message: sensing ? "Reading the focus for a phone." : "Stopped reading the focus.", peerName: peerName)
     }
 
     private static func watchesTarget(_ peer: CarrierV2Peer) -> Bool {

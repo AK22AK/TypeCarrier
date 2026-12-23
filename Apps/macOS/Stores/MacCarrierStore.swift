@@ -6,6 +6,7 @@ import TypeCarrierCore
 enum MacReceiverPreferenceKeys {
     static let displayName = "MacReceiverDisplayName"
     static let restoresClipboardAfterAutomaticPaste = "MacReceiverRestoresClipboardAfterAutomaticPaste"
+    static let usesEnhancedDetection = "MacReceiverUsesEnhancedDetection"
 }
 
 @MainActor
@@ -28,6 +29,8 @@ final class MacCarrierStore: ObservableObject {
     @Published private(set) var lastDiagnosticExportErrorMessage: String?
     @Published private(set) var lastAccessibilityResetMessage: String?
     @Published private(set) var restoresClipboardAfterAutomaticPaste: Bool
+    /// Experimental, off by default: lets input sensing turn on other apps' accessibility switches.
+    @Published private(set) var usesEnhancedDetection: Bool
     @Published private(set) var customReceiverDisplayName: String
     @Published private(set) var receiverDisplayName: String
 
@@ -57,6 +60,7 @@ final class MacCarrierStore: ObservableObject {
         restoresClipboardAfterAutomaticPaste = userDefaults.object(
             forKey: MacReceiverPreferenceKeys.restoresClipboardAfterAutomaticPaste
         ) as? Bool ?? true
+        usesEnhancedDetection = userDefaults.bool(forKey: MacReceiverPreferenceKeys.usesEnhancedDetection)
         connectionDiagnosticLogFileURL = try? CarrierDiagnosticLogStore.defaultFileURL(fileName: "mac-connection-events.jsonl")
         v2Receiver = CarrierV2Receiver(
             displayName: initialReceiverDisplayName,
@@ -79,6 +83,7 @@ final class MacCarrierStore: ObservableObject {
         v2ReceiverCancellable = v2Receiver.objectWillChange
             .sink { [weak self] _ in self?.objectWillChange.send() }
         refreshAccessibilityStatus()
+        v2Receiver.setUsesEnhancedDetection(usesEnhancedDetection)
         start()
     }
 
@@ -334,6 +339,12 @@ final class MacCarrierStore: ObservableObject {
             restoresClipboard,
             forKey: MacReceiverPreferenceKeys.restoresClipboardAfterAutomaticPaste
         )
+    }
+
+    func setUsesEnhancedDetection(_ enabled: Bool) {
+        usesEnhancedDetection = enabled
+        userDefaults.set(enabled, forKey: MacReceiverPreferenceKeys.usesEnhancedDetection)
+        v2Receiver.setUsesEnhancedDetection(enabled)
     }
 
     private func restart(reason: String, message: String) {

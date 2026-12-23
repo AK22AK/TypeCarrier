@@ -19,6 +19,12 @@ class CarrierJsonTest {
     }
 
     @Test
+    fun encodesTheFocusWatchAsTheMacReadsIt() {
+        assertEquals("""{"version":1,"kind":"watch","watchesFocus":true}""", CarrierJson.encode(CarrierEnvelope.watch(true)))
+        assertEquals("""{"version":1,"kind":"watch","watchesFocus":false}""", CarrierJson.encode(CarrierEnvelope.watch(false)))
+    }
+
+    @Test
     fun encodesTextEnvelopeUsingSharedWireNames() {
         val envelope = CarrierEnvelope.text(
             payload = CarrierPayload(
