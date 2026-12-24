@@ -10,6 +10,7 @@ import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import org.typecarrier.android.copy.CarrierCopy
+import org.typecarrier.android.domain.AppAppearance
 import org.typecarrier.android.domain.TargetWhileTyping
 import org.typecarrier.android.protocol.CarrierDeliveryReceipt
 import org.typecarrier.android.protocol.CarrierDeliveryTarget
@@ -70,6 +71,8 @@ interface AndroidCarrierRepository : Closeable {
     var launchesIntoInputMode: Boolean
     /** True once [launchesIntoInputMode] has been stored, by the person or the first connection. */
     val hasStoredLaunchesIntoInputMode: Boolean get() = true
+    /** Light, dark, or whatever the system uses. */
+    var appearance: AppAppearance
     /** Where the send target goes while the keyboard is up. */
     var targetWhileTyping: TargetWhileTyping
     /** When on, a hide-keyboard button sits beside save-draft while typing. */
@@ -217,6 +220,12 @@ class AndroidCarrierRepositoryImpl(
 
     override val hasStoredLaunchesIntoInputMode: Boolean
         get() = prefs.contains("launches_into_input_mode")
+
+    override var appearance: AppAppearance
+        get() = AppAppearance.fromStorage(prefs.getString("appearance", null))
+        set(value) {
+            prefs.edit().putString("appearance", value.storageValue).apply()
+        }
 
     override var targetWhileTyping: TargetWhileTyping
         get() = TargetWhileTyping.fromStorage(prefs.getString("target_while_typing", null))

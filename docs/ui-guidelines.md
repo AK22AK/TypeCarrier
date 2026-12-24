@@ -27,7 +27,8 @@
 | 分隔线 | `#E5E5EA` | |
 
 - 红色只用于错误和删除这类破坏性操作，不作为强调色。
-- 深色模式：iOS 跟随系统；Android 目前只有浅色。
+- **外观**：设置里一行「外观」，三个选项：跟随系统（默认）、浅色、深色，用弹出菜单选择，不加说明。选了立即生效，重新打开后保留，作用于应用的全部窗口和弹窗（iOS 包括键盘；Android 的键盘由输入法自己决定）。Mac 放在设置「通用」的第一行，手机放在设置页第一行。选项和文案定义在 `AppAppearance.swift` 和 Android `domain/AppAppearance.kt`。
+- **深色配色**：iOS 和 macOS 用系统的语义颜色（`primary`、`secondary`、系统材质），不为深色另写一套颜色；上表的色值是浅色。Android 照 iOS 的深色系统色另配一套：页面 `#000000`、卡片 `#1C1C1E`、浮在卡片上的菜单和短提示 `#2C2C2E`（深色里看不出阴影，靠更浅的底色分层）、主要文字白色、次要文字 `#98989F`、分隔线 `#38383A`、强调色 `#0A84FF`。状态色和强调色深浅两种同值或随系统。新界面深浅两种都要看过。
 
 ## 控件状态
 
@@ -44,7 +45,7 @@
 - **图标开关**：开启时用实心图标，关闭时用空心图标，作为颜色之外的辅助区分，但不能单靠图标区分。每次点击都给一句短提示，说明现在是什么状态（见「提示与反馈」）。
 - **设置里的开关**：用平台原生开关（iOS `Toggle`、Android `Switch`），打开时为强调色。
 - **二选一**：iOS 用系统分段控件。Android 的系统默认只把选中项染成浅灰，一眼分不清，所以选中项用强调色底加白字，另一项白底（`typeCarrierSegmentedColors`）。
-- **弹出菜单**：iOS 用系统菜单和气泡。Android 统一用 `TypeCarrierMenu`：白底、16dp 圆角、柔和阴影，不用 Material 默认的 4dp 方角。菜单出现在触发它的元素下方，留 8dp 间隙，下方放不下时改到上方；按钮在左侧时对齐它的左边，在右侧时对齐右边，从整行宽的胶囊弹出时水平居中、左右对称；离屏幕左右边至少 20dp，和页面边距一致，宽度最多是屏幕宽减去两边边距。右上角按钮组里的菜单（更多、发送目标设备菜单）挂在整个按钮组下，和按钮组右边对齐。首页的菜单不抢焦点，以免收起键盘。
+- **弹出菜单**：iOS 用系统菜单和气泡。Android 统一用 `TypeCarrierMenu`：白底（深色见「颜色」）、16dp 圆角、柔和阴影，不用 Material 默认的 4dp 方角。菜单出现在触发它的元素下方，留 8dp 间隙，下方放不下时改到上方；按钮在左侧时对齐它的左边，在右侧时对齐右边，从整行宽的胶囊弹出时水平居中、左右对称；离屏幕左右边至少 20dp，和页面边距一致，宽度最多是屏幕宽减去两边边距。右上角按钮组里的菜单（更多、发送目标设备菜单）挂在整个按钮组下，和按钮组右边对齐。首页的菜单不抢焦点，以免收起键盘。
 
 ## 状态呈现
 
@@ -184,4 +185,4 @@
 | 提示文案 | `Copy/messages.toml`（`script/generate_copy.py` 生成） |
 | 超时与时机 | `Configs/timing.toml`（`script/generate_timing.py` 生成） |
 | 状态色与标记 | `Sources/TypeCarrierCore/StatusStyle.swift`、Android `ui/StatusStyle.kt` |
-| Android 配色 | `ui/TypeCarrierApp.kt` 中的 `TypeCarrierColorScheme` |
+| Android 配色 | `ui/TypeCarrierApp.kt` 中的 `TypeCarrierLightColorScheme`、`TypeCarrierDarkColorScheme` |

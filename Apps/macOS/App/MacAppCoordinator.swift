@@ -33,6 +33,11 @@ final class MacAppCoordinator: NSObject, ObservableObject {
     private var lastWakeRestartAt: Date?
     private let wakeRestartDebounceInterval: TimeInterval = 2
 
+    /// Before any window exists, so none shows the other colors first.
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        store.applyAppearance()
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         updateActivationPolicy()
         observeWindowClose()

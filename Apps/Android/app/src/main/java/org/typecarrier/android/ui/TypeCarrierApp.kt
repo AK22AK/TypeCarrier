@@ -5,6 +5,7 @@ package org.typecarrier.android.ui
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.draw.drawBehind
 import org.typecarrier.android.domain.SendWithReturnGesture
+import org.typecarrier.android.domain.AppAppearance
 import org.typecarrier.android.domain.TargetWhileTyping
 import kotlin.math.hypot
 import androidx.compose.ui.geometry.Offset
@@ -85,6 +86,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardReturn
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.UnfoldMore
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Refresh
@@ -129,6 +131,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.TopAppBarScrollBehavior
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -148,6 +151,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -354,6 +358,7 @@ fun TypeCarrierApp(viewModel: AndroidComposerViewModel) {
                 onLongPressSendsReturnChange = viewModel::updateLongPressSendsReturn,
                 onSendWithReturnGestureChange = viewModel::updateSendWithReturnGesture,
                 onShowsKeepScreenOnToggleChange = viewModel::updateShowsKeepScreenOnToggle,
+                onAppearanceChange = viewModel::updateAppearance,
                 onTargetWhileTypingChange = viewModel::updateTargetWhileTyping,
                 onShowsHideKeyboardButtonChange = viewModel::updateShowsHideKeyboardButton,
                 onInputSensingChange = viewModel::updateInputSensingEnabled,
@@ -906,7 +911,10 @@ private fun LogoMark(size: Dp, iconSize: Dp) {
     ) {
         Box(contentAlignment = Alignment.Center) {
             Image(
-                painter = painterResource(id = R.drawable.typecarrier_logo_mark),
+                painter = painterResource(
+                    // The theme, not a night resource: before Android 12 a chosen appearance does not reach resources.
+                    if (MaterialTheme.colorScheme.background.luminance() < 0.5f) R.drawable.typecarrier_logo_mark_dark else R.drawable.typecarrier_logo_mark,
+                ),
                 contentDescription = null,
                 modifier = Modifier.size(iconSize),
             )
@@ -1718,7 +1726,7 @@ private fun ShortNotice(text: String, highlight: String? = null, modifier: Modif
     }
     Surface(
         shape = RoundedCornerShape(50),
-        color = MaterialTheme.colorScheme.surface,
+        color = MaterialTheme.colorScheme.surfaceContainer,
         contentColor = MaterialTheme.colorScheme.onSurface,
         shadowElevation = 6.dp,
         border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
@@ -1964,7 +1972,7 @@ private fun ReleaseToSendWithReturnBubble(modifier: Modifier = Modifier) {
     // A light card bubble like the iOS one: accent only on the Return icon.
     Surface(
         shape = RoundedCornerShape(50),
-        color = MaterialTheme.colorScheme.surface,
+        color = MaterialTheme.colorScheme.surfaceContainer,
         contentColor = MaterialTheme.colorScheme.onSurface,
         shadowElevation = 6.dp,
         border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
@@ -2377,11 +2385,16 @@ private fun SettingsScreen(
     onLongPressSendsReturnChange: (Boolean) -> Unit,
     onSendWithReturnGestureChange: (SendWithReturnGesture) -> Unit,
     onShowsKeepScreenOnToggleChange: (Boolean) -> Unit,
+    onAppearanceChange: (AppAppearance) -> Unit,
     onTargetWhileTypingChange: (TargetWhileTyping) -> Unit,
     onShowsHideKeyboardButtonChange: (Boolean) -> Unit,
     onInputSensingChange: (Boolean) -> Unit,
 ) {
     ScreenScaffold(title = "设置", onBack = onBack) {
+        SettingsGroup {
+            AppearanceRow(selected = state.appearance, onSelect = onAppearanceChange)
+        }
+
         SettingsGroup {
             SettingsListItem(
                 headline = "启动时进入输入状态",
@@ -2469,6 +2482,46 @@ private fun sendWithReturnSupportingText(on: Boolean, gesture: SendWithReturnGes
     !on -> "打开后，长按或下滑发送按钮到出现提示再松开，文本粘贴到 Mac 后会再按一次回车。"
     gesture == SendWithReturnGesture.SwipeDown -> "按住发送按钮向下滑到出现提示再松开，文本粘贴到 Mac 后会再按一次回车。"
     else -> "长按发送按钮到出现提示再松开，文本粘贴到 Mac 后会再按一次回车。"
+}
+
+/** The current choice at the end of the row; a tap opens the three, like the iOS picker. */
+@Composable
+private fun AppearanceRow(selected: AppAppearance, onSelect: (AppAppearance) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    ListItem(
+        headlineContent = { Text("外观") },
+        trailingContent = {
+            Box {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(selected.title, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Icon(
+                        Icons.Filled.UnfoldMore,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 4.dp).size(18.dp),
+                    )
+                }
+                TypeCarrierMenu(expanded = expanded, onDismissRequest = { expanded = false }, align = MenuAlign.End) {
+                    AppAppearance.entries.forEach { option ->
+                        DropdownMenuItem(
+                            text = { Text(option.title) },
+                            leadingIcon = {
+                                if (option == selected) {
+                                    Icon(Icons.Filled.Check, contentDescription = "已选", tint = MaterialTheme.colorScheme.primary)
+                                }
+                            },
+                            onClick = {
+                                expanded = false
+                                onSelect(option)
+                            },
+                        )
+                    }
+                }
+            }
+        },
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+        modifier = Modifier.clickable(onClickLabel = "选择外观") { expanded = true },
+    )
 }
 
 /** Where the target goes while typing; the same two options as iOS. */
@@ -2681,7 +2734,7 @@ private fun AndroidSelfCheckFindingRow(finding: AndroidSelfCheckFinding) {
             }
         },
         leadingContent = {
-            Icon(finding.severity.icon, contentDescription = null, tint = finding.severity.statusLevel.color)
+            Icon(finding.severity.icon, contentDescription = null, tint = finding.severity.statusLevel.themedColor)
         },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
     )
@@ -2839,7 +2892,7 @@ private fun currentAppVersionText(context: Context): String =
     }
 
 /** iOS system colours (light): systemBlue, systemGroupedBackground, systemGray3/5/6, label. */
-private val TypeCarrierColorScheme = lightColorScheme(
+private val TypeCarrierLightColorScheme = lightColorScheme(
     primary = Color(0xFF007AFF),
     onPrimary = Color.White,
     primaryContainer = Color(0xFFD6E8FF),
@@ -2866,14 +2919,44 @@ private val TypeCarrierColorScheme = lightColorScheme(
     error = StatusLevel.Error.color,
 )
 
+/**
+ * iOS system colours (dark), role by role as above: a black page, cards one step lighter. Shadows
+ * do not show on black, so what floats over a card (surfaceContainer: menus, notices) is lighter still.
+ */
+private val TypeCarrierDarkColorScheme = darkColorScheme(
+    primary = Color(0xFF0A84FF),
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFF12365C),
+    onPrimaryContainer = Color(0xFFD6E8FF),
+    secondary = Color(0xFF8E8E93),
+    onSecondary = Color.White,
+    secondaryContainer = Color(0xFF2C2C2E),
+    onSecondaryContainer = Color.White,
+    background = Color.Black,
+    onBackground = Color.White,
+    surface = Color(0xFF1C1C1E),
+    onSurface = Color.White,
+    surfaceVariant = Color(0xFF2C2C2E),
+    onSurfaceVariant = Color(0xFF98989F),
+    surfaceTint = Color.Transparent,
+    surfaceContainerLowest = Color(0xFF1C1C1E),
+    surfaceContainerLow = Color(0xFF242426),
+    surfaceContainer = Color(0xFF2C2C2E),
+    surfaceContainerHigh = Color(0xFF2C2C2E),
+    surfaceContainerHighest = Color(0xFF3A3A3C),
+    outline = Color(0xFF636366),
+    outlineVariant = Color(0xFF38383A),
+    error = StatusLevel.Error.color,
+)
+
 @Composable
-fun TypeCarrierTheme(content: @Composable () -> Unit) {
-    // Mirrors the iOS look: neutral grey page, white cards, neutral grey tonal buttons, and the
+fun TypeCarrierTheme(dark: Boolean, content: @Composable () -> Unit) {
+    // Mirrors the iOS look: neutral page and cards, neutral grey tonal buttons, and the
     // iOS system blue as the only accent. No dynamic colour, so the app looks the same on every
-    // phone and matches iOS. Surface tint is off so elevated surfaces stay white, not accent-tinted.
+    // phone and matches iOS. Surface tint is off so elevated surfaces stay neutral, not accent-tinted.
     // Status colours (connected, warnings) stay semantic and are set where they are used.
     MaterialTheme(
-        colorScheme = TypeCarrierColorScheme,
+        colorScheme = if (dark) TypeCarrierDarkColorScheme else TypeCarrierLightColorScheme,
         content = content,
     )
 }

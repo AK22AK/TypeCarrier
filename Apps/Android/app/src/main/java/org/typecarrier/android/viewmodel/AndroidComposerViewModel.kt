@@ -1,5 +1,6 @@
 package org.typecarrier.android.viewmodel
 
+import org.typecarrier.android.domain.AppAppearance
 import org.typecarrier.android.domain.TargetWhileTyping
 import org.typecarrier.android.protocol.CarrierDeliveryTarget
 import org.typecarrier.android.config.CarrierTiming
@@ -82,6 +83,7 @@ data class AndroidComposerUiState(
     val pairingPrompt: AndroidPairingPrompt? = null,
     val senderDisplayName: String = "",
     val launchesIntoInputMode: Boolean = false,
+    val appearance: AppAppearance = AppAppearance.System,
     val targetWhileTyping: TargetWhileTyping = TargetWhileTyping.Button,
     val showsHideKeyboardButton: Boolean = false,
     /** Experimental input sensing: see [sendReadiness]. */
@@ -277,6 +279,7 @@ class AndroidComposerViewModel(
             manualPort = repository.manualPort,
             senderDisplayName = repository.senderDisplayName,
             launchesIntoInputMode = repository.launchesIntoInputMode,
+            appearance = repository.appearance,
             targetWhileTyping = repository.targetWhileTyping,
             showsHideKeyboardButton = repository.showsHideKeyboardButton,
             inputSensingEnabled = repository.inputSensingEnabled,
@@ -902,6 +905,12 @@ class AndroidComposerViewModel(
         repository.launchesIntoInputMode = value
         _uiState.update { it.copy(launchesIntoInputMode = value).withDerivedValues(repository) }
         recordDiagnostic("settings.launchesIntoInputMode.updated", "launchesIntoInputMode=$value")
+    }
+
+    fun updateAppearance(value: AppAppearance) {
+        repository.appearance = value
+        _uiState.update { it.copy(appearance = value) }
+        recordDiagnostic("settings.appearance.updated", "appearance=${value.storageValue}")
     }
 
     fun updateTargetWhileTyping(value: TargetWhileTyping) {

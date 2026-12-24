@@ -7,6 +7,7 @@ enum MacReceiverPreferenceKeys {
     static let displayName = "MacReceiverDisplayName"
     static let restoresClipboardAfterAutomaticPaste = "MacReceiverRestoresClipboardAfterAutomaticPaste"
     static let usesEnhancedDetection = "MacReceiverUsesEnhancedDetection"
+    static let appearance = "MacAppAppearance"
 }
 
 @MainActor
@@ -33,6 +34,8 @@ final class MacCarrierStore: ObservableObject {
     @Published private(set) var restoresClipboardAfterAutomaticPaste: Bool
     /// Experimental, off by default: lets input sensing turn on other apps' accessibility switches.
     @Published private(set) var usesEnhancedDetection: Bool
+    /// Light, dark, or whatever the system uses; every window of the app follows it.
+    @Published private(set) var appearance: AppAppearance
     @Published private(set) var customReceiverDisplayName: String
     @Published private(set) var receiverDisplayName: String
 
@@ -63,6 +66,7 @@ final class MacCarrierStore: ObservableObject {
             forKey: MacReceiverPreferenceKeys.restoresClipboardAfterAutomaticPaste
         ) as? Bool ?? true
         usesEnhancedDetection = userDefaults.bool(forKey: MacReceiverPreferenceKeys.usesEnhancedDetection)
+        appearance = AppAppearance(storedValue: userDefaults.string(forKey: MacReceiverPreferenceKeys.appearance))
         connectionDiagnosticLogFileURL = try? CarrierDiagnosticLogStore.defaultFileURL(fileName: "mac-connection-events.jsonl")
         v2Receiver = CarrierV2Receiver(
             displayName: initialReceiverDisplayName,
@@ -347,6 +351,21 @@ final class MacCarrierStore: ObservableObject {
         usesEnhancedDetection = enabled
         userDefaults.set(enabled, forKey: MacReceiverPreferenceKeys.usesEnhancedDetection)
         v2Receiver.setUsesEnhancedDetection(enabled)
+    }
+
+    func setAppearance(_ appearance: AppAppearance) {
+        self.appearance = appearance
+        userDefaults.set(appearance.rawValue, forKey: MacReceiverPreferenceKeys.appearance)
+        applyAppearance()
+    }
+
+    /// Set on the app, so the pairing window, panels, sheets, menus and alerts follow it too.
+    func applyAppearance() {
+        NSApp.appearance = switch appearance {
+        case .system: nil
+        case .light: NSAppearance(named: .aqua)
+        case .dark: NSAppearance(named: .darkAqua)
+        }
     }
 
     private func restart(reason: String, message: String) {

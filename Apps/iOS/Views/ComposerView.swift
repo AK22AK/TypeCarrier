@@ -12,6 +12,7 @@ enum ComposerPreferenceKeys {
     static let showsHideKeyboardButton = "showsHideKeyboardButton"
     static let targetWhileTyping = "targetWhileTyping"
     static let inputSensing = "inputSensingEnabled"
+    static let appearance = "appearance"
 }
 
 /// Where the send target goes while the keyboard is up.
@@ -1890,9 +1891,17 @@ private struct ComposerSettingsView: View {
     @AppStorage(ComposerPreferenceKeys.showsKeepScreenOnToggle) private var showsKeepScreenOnToggle = false
     @AppStorage(ComposerPreferenceKeys.showsHideKeyboardButton) private var showsHideKeyboardButton = false
     @AppStorage(ComposerPreferenceKeys.targetWhileTyping) private var targetWhileTyping = TargetWhileTyping.button
+    @AppStorage(ComposerPreferenceKeys.appearance) private var appearance = AppAppearance.system
 
     var body: some View {
         List {
+            Section {
+                Picker("外观", selection: $appearance) {
+                    ForEach(AppAppearance.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+                .accessibilityIdentifier("appearance")
+            }
+
             Section {
                 Toggle("启动时进入输入状态", isOn: $launchesIntoInputMode)
             } footer: {

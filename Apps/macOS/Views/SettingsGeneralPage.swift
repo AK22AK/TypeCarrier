@@ -7,6 +7,15 @@ struct SettingsGeneralPage: View {
     var body: some View {
         Form {
             Section {
+                Picker("外观", selection: Binding(
+                    get: { store.appearance },
+                    set: { store.setAppearance($0) }
+                )) {
+                    ForEach(AppAppearance.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+                .accessibilityIdentifier("appearance")
+            }
+            Section {
                 Toggle("粘贴后恢复原剪贴板", isOn: Binding(
                     get: { store.restoresClipboardAfterAutomaticPaste },
                     set: { store.setRestoresClipboardAfterAutomaticPaste($0) }

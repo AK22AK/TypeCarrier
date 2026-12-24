@@ -272,6 +272,8 @@ private struct RecordEditorBody: View {
             TextEditor(text: $editor.draft)
                 .font(RecordTextLayout.font)
                 .lineSpacing(RecordTextLayout.editorLineSpacing)
+                // The editor's own color is brighter than the text it replaces.
+                .foregroundStyle(.primary)
                 .scrollContentBackground(.hidden)
                 .scrollEdgeEffectStyle(.soft, for: .top)
                 .focused($isFocused)

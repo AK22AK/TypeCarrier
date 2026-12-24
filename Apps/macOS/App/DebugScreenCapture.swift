@@ -1,6 +1,8 @@
 #if DEBUG
 import AppKit
+import ApplicationServices
 import SwiftUI
+import TypeCarrierCore
 
 /// Debug builds only: lets `script/capture_mac_screens.sh` open a page of the main window and
 /// save it as a PNG, so visual changes can be checked without Screen Recording permission (an app
@@ -12,6 +14,10 @@ import SwiftUI
 /// or a `MainPage` raw value, and scenario a `DebugScenario` raw value (made-up state, nothing
 /// persisted). Without a scenario the real state is shown. The page `targetPanel`
 /// (`targetPanel+hover` with the close button) saves the floating target panel instead.
+///
+/// `<page>#<button>` also presses the button with that label or title and saves the sheet or popover
+/// it opens. `appearance+<system|light|dark>` changes the 外观 setting, as the settings page does,
+/// and saves nothing.
 @MainActor
 enum DebugScreenCapture {
     static let notification = Notification.Name("org.typecarrier.debug.capture")
@@ -48,12 +54,18 @@ enum DebugScreenCapture {
             guard let request = note.object as? String else { return }
             let parts = request.split(separator: "|", maxSplits: 1).map(String.init)
             guard parts.count == 2 else { return }
-            let spec = parts[0].split(separator: "+").map(String.init)
+            let target = parts[0].split(separator: "#", maxSplits: 1).map(String.init)
+            let button = target.count > 1 ? target[1] : nil
+            let spec = target[0].split(separator: "+").map(String.init)
             let scenario = spec.count > 1 ? DebugScenario(rawValue: spec[1]) : nil
             let path = parts[1]
             MainActor.assumeIsolated {
                 if spec[0] == "targetPanel" {
                     DeliveryTargetPanelController.shared.captureForDebug(hovering: spec.count > 1, to: path)
+                    return
+                }
+                if spec[0] == "appearance" {
+                    if spec.count > 1, let choice = AppAppearance(rawValue: spec[1]) { coordinator.store.setAppearance(choice) }
                     return
                 }
                 coordinator.store.applyDebugScenario(scenario)
@@ -73,11 +85,38 @@ enum DebugScreenCapture {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
                     MainActor.assumeIsolated {
                         guard let window = NSApp.windows.first(where: { $0.identifier?.rawValue == windowID }) else { return }
-                        capture(window, to: path)
+                        guard let button else { return capture(window, to: path) }
+                        press(button)
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+                            MainActor.assumeIsolated {
+                                guard let opened = window.attachedSheet ?? window.childWindows?.last else { return }
+                                capture(opened, to: path)
+                                if let sheet = window.attachedSheet { window.endSheet(sheet) } else { opened.close() }
+                            }
+                        }
                     }
                 }
             }
         }
+    }
+
+    /// Through the Accessibility API, because SwiftUI only builds its elements for a client that
+    /// asks. Main thread only: within one process the button's action runs on the calling thread.
+    /// Needs the app's own Accessibility permission.
+    private static func press(_ label: String) {
+        func value(_ element: AXUIElement, _ attribute: String) -> AnyObject? {
+            var result: AnyObject?
+            return AXUIElementCopyAttributeValue(element, attribute as CFString, &result) == .success ? result : nil
+        }
+        func search(_ element: AXUIElement) -> Bool {
+            if value(element, kAXRoleAttribute) as? String == kAXButtonRole,
+               value(element, kAXTitleAttribute) as? String == label || value(element, kAXDescriptionAttribute) as? String == label {
+                return AXUIElementPerformAction(element, kAXPressAction as CFString) == .success
+            }
+            return (value(element, kAXChildrenAttribute) as? [AXUIElement] ?? []).contains(where: search)
+        }
+        let app = AXUIElementCreateApplication(getpid())
+        _ = (value(app, kAXWindowsAttribute) as? [AXUIElement] ?? []).contains(where: search)
     }
 
     /// The window server's picture of the window, which includes glass and the sidebar; an app may

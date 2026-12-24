@@ -14,6 +14,7 @@
 		0CBDD510BEE7D2A6EF0419E1 /* MultiDeviceCompatibilityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD53829BB07473D00A766D96 /* MultiDeviceCompatibilityTests.swift */; };
 		145FEE635CDF12DC8D5FDD0E /* CarrierPasteQueueTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 55EE223233955B5C05E1B67D /* CarrierPasteQueueTests.swift */; };
 		1591F23A5EE50FF3C61DC362 /* CarrierDiagnosticLogStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 48C30BB74AE7F9EECB38B858 /* CarrierDiagnosticLogStore.swift */; };
+		16262475A75F7F2E8F0FE237 /* AppAppearance.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0EF6776EBA1D9B45D190C927 /* AppAppearance.swift */; };
 		1B5F3159D6FE409931B16C41 /* CarrierTiming.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2855166949DFA7E008B9A2AC /* CarrierTiming.swift */; };
 		1C0FB6A776819E2742E9D3DE /* ComposerRecordStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 90979E4DC194262169EE3654 /* ComposerRecordStore.swift */; };
 		1DDEDF32DE7AE2B84DD3F9F7 /* MacDeviceNameEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = A5012A7CE83819BA46DF5850 /* MacDeviceNameEditor.swift */; };
@@ -106,6 +107,7 @@
 		F1205DF3E291DA2763CDFB6D /* TextInsertionPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = D966E7A828BFB1699FD5266B /* TextInsertionPolicy.swift */; };
 		F334F55AE0BF13F3283F7520 /* CarrierEnvelope.swift in Sources */ = {isa = PBXBuildFile; fileRef = F891A213FC44B36B4E906FAE /* CarrierEnvelope.swift */; };
 		F5099DBBD9BBC4FC20E6B100 /* DeliveryTargetInspector.swift in Sources */ = {isa = PBXBuildFile; fileRef = B21FD5F54C3C62BA7380A291 /* DeliveryTargetInspector.swift */; };
+		F64AC8F13291FEEC72D098C2 /* AppAppearanceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1F727B62BF86EDE5A9C94FAE /* AppAppearanceTests.swift */; };
 		F82692FE30684D1DF44A6DA3 /* ReceivedRecordsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = EA94B0C8DAB39D042E7B018B /* ReceivedRecordsView.swift */; };
 		FADA3277B99C5CFD1B1601A4 /* PairingRequestView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 91F7A94A2DC5432A99C8C465 /* PairingRequestView.swift */; };
 		FCDC0E72CAE29F546607F35D /* DeliveryConfirmationWait.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3BC6EF1AF971AB8BCCB8CA2 /* DeliveryConfirmationWait.swift */; };
@@ -178,11 +180,13 @@
 		08E2B7C49CB75411D89A7242 /* SoftTopScrollEdge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SoftTopScrollEdge.swift; sourceTree = "<group>"; };
 		08EAF90297B755EC99D68243 /* AccessibilityPermissionChecker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccessibilityPermissionChecker.swift; sourceTree = "<group>"; };
 		0CBC5EDEAA504D926640A76F /* ComposerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComposerView.swift; sourceTree = "<group>"; };
+		0EF6776EBA1D9B45D190C927 /* AppAppearance.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppAppearance.swift; sourceTree = "<group>"; };
 		0F03C77884B2B203E57A7E6E /* DeliveryTargetPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeliveryTargetPanel.swift; sourceTree = "<group>"; };
 		10AB9CB0DDE3B1E55A0F4CD3 /* AppIconView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppIconView.swift; sourceTree = "<group>"; };
 		1307D3D66F359CD335C92E0E /* TextEditHistoryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TextEditHistoryTests.swift; sourceTree = "<group>"; };
 		18CBF34C87BCA5370EA5C999 /* MainWindowView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MainWindowView.swift; sourceTree = "<group>"; };
 		1D2C63FB126F149F14DF8410 /* EditorAutosave.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorAutosave.swift; sourceTree = "<group>"; };
+		1F727B62BF86EDE5A9C94FAE /* AppAppearanceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppAppearanceTests.swift; sourceTree = "<group>"; };
 		1F975BDE51A6297BC8A98C6B /* ReceiverManagementPresentation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReceiverManagementPresentation.swift; sourceTree = "<group>"; };
 		23C74F8959C9D2A48625CB10 /* LargeTitleExpansion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LargeTitleExpansion.swift; sourceTree = "<group>"; };
 		2855166949DFA7E008B9A2AC /* CarrierTiming.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarrierTiming.swift; sourceTree = "<group>"; };
@@ -321,6 +325,7 @@
 		1C9827CC5304AB81DFDD1A55 /* TypeCarrierCoreTests */ = {
 			isa = PBXGroup;
 			children = (
+				1F727B62BF86EDE5A9C94FAE /* AppAppearanceTests.swift */,
 				CB51D0AE3AC45C3DFBD6AB29 /* CarrierDiagnosticExportTests.swift */,
 				3B7106806474AA029F4FAE09 /* CarrierEnvelopeTests.swift */,
 				55EE223233955B5C05E1B67D /* CarrierPasteQueueTests.swift */,
@@ -427,6 +432,7 @@
 		77AA3151611E4D023656AA61 /* TypeCarrierCore */ = {
 			isa = PBXGroup;
 			children = (
+				0EF6776EBA1D9B45D190C927 /* AppAppearance.swift */,
 				A2731BBB4C93F87A12502B56 /* CarrierDeliveryReceipt.swift */,
 				075FD96C252600678C48831E /* CarrierDiagnosticExport.swift */,
 				48C30BB74AE7F9EECB38B858 /* CarrierDiagnosticLogStore.swift */,
@@ -784,6 +790,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				16262475A75F7F2E8F0FE237 /* AppAppearance.swift in Sources */,
 				FF76776DA3BDF0C9704968FE /* CarrierCopy.swift in Sources */,
 				2306B2656B9CF782674EF173 /* CarrierDeliveryReceipt.swift in Sources */,
 				6AA34F8561C789E875644762 /* CarrierDiagnosticExport.swift in Sources */,
@@ -826,6 +833,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				F64AC8F13291FEEC72D098C2 /* AppAppearanceTests.swift in Sources */,
 				039DC71ECCC2E4FEDC92499A /* CarrierDiagnosticExportTests.swift in Sources */,
 				C284646B63523FAAA32606B1 /* CarrierEnvelopeTests.swift in Sources */,
 				145FEE635CDF12DC8D5FDD0E /* CarrierPasteQueueTests.swift in Sources */,

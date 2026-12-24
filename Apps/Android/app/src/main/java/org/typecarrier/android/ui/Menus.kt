@@ -93,7 +93,7 @@ internal fun TypeCarrierMenu(
         ) { if (it) 1f else 0f }
         Surface(
             shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.surface,
+            color = MaterialTheme.colorScheme.surfaceContainer,
             shadowElevation = 8.dp,
             modifier = Modifier
                 // Room for the shadow inside the popup, so it is not cut off at the card's edge.

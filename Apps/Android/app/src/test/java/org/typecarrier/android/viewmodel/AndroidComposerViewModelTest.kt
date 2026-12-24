@@ -1,5 +1,6 @@
 package org.typecarrier.android.viewmodel
 
+import org.typecarrier.android.domain.AppAppearance
 import org.typecarrier.android.domain.TargetWhileTyping
 import org.typecarrier.android.protocol.CarrierDeliveryTarget
 import java.io.File
@@ -1546,6 +1547,7 @@ private class FakeAndroidCarrierRepository(
             hasStoredLaunchesIntoInputMode = true
         }
     override var hasStoredLaunchesIntoInputMode: Boolean = true
+    override var appearance: AppAppearance = AppAppearance.System
     override var targetWhileTyping: TargetWhileTyping = TargetWhileTyping.Button
     override var showsHideKeyboardButton: Boolean = false
     override var longPressSendsReturn: Boolean = false
