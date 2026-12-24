@@ -112,7 +112,7 @@ struct MacPairingView: View {
             }
             .disabled(manualHost.trimmingCharacters(in: .whitespaces).isEmpty)
         } message: {
-            Text("附近找不到设备时，输入电脑端 TypeCarrier“高级信息”里的地址和端口。")
+            Text("附近找不到设备时，输入电脑端 TypeCarrier“本机”里的地址和端口。")
         }
         // Keep searching while the list is open, and search again if the last search timed out.
         .onAppear { client.beginSearchHold() }

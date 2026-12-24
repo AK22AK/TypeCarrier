@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
-# Saves PNGs of the running Mac debug app's main window, one per page, into the given folder.
+# Saves PNGs of the running Mac debug app's windows, one per page, into the given folder.
 # Debug builds only (see Apps/macOS/App/DebugScreenCapture.swift); needs no Screen Recording
-# permission because the app draws its own window.
+# permission because the app reads its own windows.
 #
 # Usage: script/capture_mac_screens.sh <output dir> [page ...]
-#   pages: received connections receiving diagnostics functionTest about (default: all)
+#   pages: main connections general diagnostics about pairing (default: all)
 set -euo pipefail
 
 OUT="${1:?output directory}"
 shift || true
 PAGES=("$@")
-[ ${#PAGES[@]} -eq 0 ] && PAGES=(received connections receiving diagnostics functionTest about)
+[ ${#PAGES[@]} -eq 0 ] && PAGES=(main connections general diagnostics about pairing)
 mkdir -p "$OUT"
 OUT="$(cd "$OUT" && pwd)"
 

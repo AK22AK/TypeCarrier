@@ -1298,7 +1298,7 @@ private fun ManualAddDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
-                    "附近找不到设备时，输入电脑端 TypeCarrier“高级信息”里的地址和端口。",
+                    "附近找不到设备时，输入电脑端 TypeCarrier“本机”里的地址和端口。",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

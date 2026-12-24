@@ -1,7 +1,8 @@
 import SwiftUI
+import TypeCarrierCore
 
 struct MenuBarContentView: View {
-    @ObservedObject var coordinator: MacAppCoordinator
+    let coordinator: MacAppCoordinator
     @ObservedObject private var store: MacCarrierStore
 
     init(coordinator: MacAppCoordinator) {
@@ -14,17 +15,34 @@ struct MenuBarContentView: View {
     }
 
     var body: some View {
-        Button(presentation.menuTitle) {}.disabled(true)
-        Divider()
-        Button("打开接收列表") { coordinator.showMainWindow(page: .received) }
+        Button("打开 TypeCarrier") { coordinator.showMainWindow() }
             .keyboardShortcut("t", modifiers: [.command, .option])
-        Button("连接管理…") { coordinator.showMainWindow(page: .connections) }
-        Button("接收设置…") { coordinator.showMainWindow(page: .receiving) }
-        if presentation.needsAttention {
-            Button("处理问题…") { coordinator.showMainWindow(page: .diagnostics) }
+        Button("复制最近一条") { coordinator.copyLatestRecord() }
+            .disabled(store.receivedHistory.isEmpty)
+        Divider()
+        if let issue = presentation.issueTitle {
+            Button { coordinator.show(.diagnostics) } label: {
+                Label(issue, systemImage: presentation.level.symbolName ?? "exclamationmark.circle.fill")
+            }
+            Divider()
+        }
+        let devices = store.receiverStatusSummary.connectedDevices
+        if devices.isEmpty {
+            Text("没有已连接的设备")
+        } else {
+            Section("已连接") {
+                ForEach(Array(devices.enumerated()), id: \.offset) { _, device in
+                    Button { coordinator.show(.connections) } label: {
+                        Label(device.name, systemImage: device.platform == .apple ? "iphone" : "apps.iphone")
+                    }
+                }
+            }
         }
         Divider()
+        Button("设置…") { coordinator.show(.general) }
+            .keyboardShortcut(",")
         Button("退出 TypeCarrier") { NSApplication.shared.terminate(nil) }
-        .onAppear { store.refreshAccessibilityStatus() }
+            .keyboardShortcut("q")
+            .onAppear { store.refreshAccessibilityStatus() }
     }
 }

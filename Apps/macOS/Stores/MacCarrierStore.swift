@@ -11,6 +11,8 @@ enum MacReceiverPreferenceKeys {
 
 @MainActor
 final class MacCarrierStore: ObservableObject {
+    /// The detail of a record whose text was edited here.
+    static let editedDetail = "已编辑接收文本"
     private static let clipboardRestoreDelay: TimeInterval = 1.25
 
     @Published private(set) var lastPayloadText = ""
@@ -432,7 +434,7 @@ final class MacCarrierStore: ObservableObject {
         var updated = record
         updated.text = text
         updated.updatedAt = Date()
-        updated.detail = "已编辑接收文本"
+        updated.detail = Self.editedDetail
 
         guard let recordStore else {
             lastPasteResult = PasteInjectionResult(status: "历史记录存储不可用", succeeded: false)

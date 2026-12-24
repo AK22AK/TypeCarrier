@@ -1,32 +1,31 @@
 import AppKit
 import SwiftUI
 
-/// The app a record was pasted into: its icon (when the app is still installed) and name.
-struct TargetAppLabel: View {
-    let name: String
+/// An app's icon, or a neutral placeholder of the same size when the app is unknown or no longer
+/// installed, so rows stay aligned.
+struct AppIconView: View {
     let bundleIdentifier: String?
-    var iconSize: CGFloat = 14
-    /// Show only the icon (the name goes in a tooltip); falls back to the name when there is no icon.
-    var iconOnly = false
+    let size: CGFloat
 
     var body: some View {
-        let icon = AppIconCache.icon(for: bundleIdentifier)
-        HStack(spacing: 3) {
-            if let icon {
+        Group {
+            if let icon = AppIconCache.icon(for: bundleIdentifier) {
                 Image(nsImage: icon)
                     .resizable()
                     .interpolation(.high)
-                    .frame(width: iconSize, height: iconSize)
-                    .accessibilityHidden(true)
-            }
-            if !iconOnly || icon == nil {
-                Text(name)
-                    .lineLimit(1)
+            } else {
+                RoundedRectangle(cornerRadius: size * 0.24)
+                    .fill(.quaternary)
+                    .overlay {
+                        Image(systemName: "text.alignleft")
+                            .font(.system(size: size * 0.42))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(size * 0.07)
             }
         }
-        .help("粘贴到 \(name)")
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("粘贴到 \(name)")
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
     }
 }
 
@@ -40,7 +39,7 @@ enum AppIconCache {
     static func menuIcon(for bundleIdentifier: String?) -> NSImage? {
         guard let bundleIdentifier, let icon = icon(for: bundleIdentifier) else { return nil }
         if let cached = menuIcons[bundleIdentifier] { return cached }
-        let sized = icon.copy() as! NSImage
+        guard let sized = icon.copy() as? NSImage else { return icon }
         sized.size = NSSize(width: 16, height: 16)
         menuIcons[bundleIdentifier] = sized
         return sized

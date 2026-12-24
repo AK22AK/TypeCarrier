@@ -5,29 +5,37 @@ import TypeCarrierCore
 
 @MainActor
 final class MacAppCoordinator: NSObject, ObservableObject {
-    static let mainWindowID = "main"
+    /// Not "main": that name restores the column widths saved by the old three-column window.
+    static let mainWindowID = "history"
+    static let pairingWindowID = "pairing"
     private(set) lazy var store = MacCarrierStore()
-    @Published private(set) var selectedPage: MacManagementPage? = .received
+    private(set) lazy var history: ReceivedHistoryModel = {
+        let history = ReceivedHistoryModel(store: store, editor: recordEditor)
+        history.resolveEdits = { [weak self] onCancel, action in
+            self?.resolveRecordEdits(onCancel: onCancel, then: action)
+        }
+        return history
+    }()
     let recordEditor = ReceivedRecordEditor()
     private var isPresentingEditPrompt = false
     private var closeGuard: ManagementWindowCloseGuard?
 
     private let logger = Logger(subsystem: "org.typecarrier.mac", category: "Lifecycle")
     private let hotKeyMonitor = GlobalHotKeyMonitor()
-    private var mainWindowRequestHandler: (() -> Void)?
-    private var hasPendingMainWindowRequest = false
-    private var hasManagementWindow = false
+    private var windowActions: WindowActions?
+    private var pendingWindowRequests: [(WindowActions) -> Void] = []
+    /// The main window while it is open. The app has a Dock icon only while there is one.
+    private var openWindows: Set<ObjectIdentifier> = []
     private var windowCloseObserver: NSObjectProtocol?
     private var workspaceObservers: [NSObjectProtocol] = []
     private var pairingRequestCancellable: AnyCancellable?
     private var sleepStartedAt: Date?
     private var lastWakeRestartAt: Date?
     private let wakeRestartDebounceInterval: TimeInterval = 2
-    private let compactWindowSizeAppliedKey = "MacManagementWindowSize740x609Applied"
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        setManagementWindowOpen(hasManagementWindow)
-        observeManagementWindowClose()
+        updateActivationPolicy()
+        observeWindowClose()
         _ = store // Start receiving even when the management window has never opened.
         hotKeyMonitor.register { [weak self] in
             self?.showMainWindow()
@@ -41,57 +49,87 @@ final class MacAppCoordinator: NSObject, ObservableObject {
         #endif
     }
 
-    /// A phone's pairing request is answered in the main window, so bring it forward even when the
-    /// app is only in the menu bar.
+    /// A phone's pairing request gets its own small window, so answering it never brings the
+    /// main window forward.
     private func observePairingRequests() {
         pairingRequestCancellable = store.$v2Receiver
             .map { $0.$pendingPairing }
             .switchToLatest()
             .map { $0?.id }
             .removeDuplicates()
+            .dropFirst()
             .sink { [weak self] id in
-                guard id != nil else { return }
-                self?.showMainWindow()
+                self?.perform { actions in
+                    if id == nil {
+                        actions.dismissPairing()
+                    } else {
+                        actions.openPairing()
+                        NSApp.activate(ignoringOtherApps: true)
+                    }
+                }
             }
     }
 
-    func setMainWindowRequestHandler(_ handler: @escaping () -> Void) {
-        mainWindowRequestHandler = handler
-        if hasPendingMainWindowRequest {
-            hasPendingMainWindowRequest = false
-            handler()
-        }
+    /// SwiftUI only opens scenes from a view, so the menu bar label hands its actions over here.
+    struct WindowActions {
+        let openMain: () -> Void
+        let openPairing: () -> Void
+        let dismissPairing: () -> Void
     }
 
-    func showMainWindow(page: MacManagementPage? = nil) {
-        if let page { selectPage(page) }
-        setManagementWindowOpen(true)
-        if let existingWindow = NSApp.windows.first(where: { $0.identifier?.rawValue == Self.mainWindowID && $0.canBecomeMain }) {
+    func installWindowActions(_ actions: WindowActions) {
+        windowActions = actions
+        let requests = pendingWindowRequests
+        pendingWindowRequests = []
+        requests.forEach { $0(actions) }
+    }
+
+    /// A reopen event may arrive before the menu bar label has installed the actions.
+    private func perform(_ request: @escaping (WindowActions) -> Void) {
+        if let windowActions { request(windowActions) } else { pendingWindowRequests.append(request) }
+    }
+
+    func showMainWindow() {
+        if let window = mainWindow, window.isMiniaturized { window.deminiaturize(nil) }
+        perform { actions in
+            actions.openMain()
             NSApp.activate(ignoringOtherApps: true)
-            if existingWindow.isMiniaturized { existingWindow.deminiaturize(nil) }
-            existingWindow.makeKeyAndOrderFront(nil)
-            return
-        }
-
-        guard let mainWindowRequestHandler else {
-            // A reopen event may arrive before the menu label installs openWindow.
-            hasPendingMainWindowRequest = true
-            return
-        }
-        mainWindowRequestHandler()
-    }
-
-    func managementWindowDidAppear() {
-        setManagementWindowOpen(true)
-        DispatchQueue.main.async { [weak self] in
-            self?.applyCompactWindowSizeOnce()
-            self?.updateEditingCloseGuard()
         }
     }
 
-    func selectPage(_ page: MacManagementPage?, onCancel: @escaping () -> Void = {}) {
-        guard selectedPage != page else { return }
-        resolveRecordEdits(onCancel: onCancel) { self.selectedPage = page }
+    /// The window comes first: a question about unsaved edits is a sheet on it.
+    func show(_ page: MainPage) {
+        showMainWindow()
+        history.show(page)
+    }
+
+    /// The main window reports itself here when it appears.
+    func windowDidAppear(_ window: NSWindow) {
+        openWindows.insert(ObjectIdentifier(window))
+        updateActivationPolicy()
+        updateEditingCloseGuard()
+    }
+
+    #if DEBUG
+    func showSamplePairing() {
+        DebugPairingSample.shared.isShown = true
+        perform { $0.openPairing() }
+    }
+    #endif
+
+    private var mainWindow: NSWindow? {
+        NSApp.windows.first { $0.identifier?.rawValue == Self.mainWindowID }
+    }
+
+    /// Puts the newest received text on the clipboard; the menu never shows the text itself.
+    func copyLatestRecord() {
+        guard let record = store.receivedHistory.max(by: { $0.createdAt < $1.createdAt }) else { return }
+        copy(record)
+    }
+
+    func copy(_ record: CarrierRecord) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(record.text, forType: .string)
     }
 
     @discardableResult
@@ -108,7 +146,7 @@ final class MacAppCoordinator: NSObject, ObservableObject {
         return succeeded
     }
 
-    /// Called before a selection, route, close, or quit is allowed to change.
+    /// Called before a selection, filter, close, or quit is allowed to change.
     func resolveRecordEdits(onCancel: @escaping () -> Void = {}, then action: @escaping () -> Void) {
         finishRecordTextComposition()
         guard recordEditor.hasChanges else {
@@ -118,7 +156,7 @@ final class MacAppCoordinator: NSObject, ObservableObject {
             return
         }
         guard !isPresentingEditPrompt,
-              let window = NSApp.windows.first(where: { $0.identifier?.rawValue == Self.mainWindowID }),
+              let window = mainWindow,
               window.attachedSheet == nil else {
             onCancel()
             return
@@ -159,14 +197,14 @@ final class MacAppCoordinator: NSObject, ObservableObject {
     /// A composing input method may not publish its text binding until commit.
     func finishRecordTextComposition() {
         guard recordEditor.recordID != nil,
-              let window = NSApp.windows.first(where: { $0.identifier?.rawValue == Self.mainWindowID }),
+              let window = mainWindow,
               let input = window.firstResponder as? NSTextView, input.hasMarkedText() else { return }
         input.unmarkText()
         recordEditor.draft = input.string
     }
 
     func updateEditingCloseGuard() {
-        guard let window = NSApp.windows.first(where: { $0.identifier?.rawValue == Self.mainWindowID }) else { return }
+        guard let window = mainWindow else { return }
         guard recordEditor.recordID != nil else {
             closeGuard?.restoreDelegate(on: window)
             closeGuard = nil
@@ -178,30 +216,15 @@ final class MacAppCoordinator: NSObject, ObservableObject {
         window.delegate = guardDelegate
     }
 
-    private func applyCompactWindowSizeOnce() {
-        guard let window = NSApp.windows.first(where: { $0.identifier?.rawValue == Self.mainWindowID }) else { return }
-        let autosaveName = window.frameAutosaveName.isEmpty ? "TypeCarrierManagementWindow" : window.frameAutosaveName
-        _ = window.setFrameAutosaveName(autosaveName)
-        if UserDefaults.standard.bool(forKey: compactWindowSizeAppliedKey) {
-            _ = window.setFrameUsingName(autosaveName)
-            return
-        }
-        var frame = window.frame
-        frame.size = NSSize(width: 740, height: 609)
-        window.setFrame(frame, display: true)
-        window.saveFrame(usingName: autosaveName)
-        UserDefaults.standard.set(true, forKey: compactWindowSizeAppliedKey)
-    }
-
-    private func setManagementWindowOpen(_ isOpen: Bool) {
-        hasManagementWindow = isOpen
-        let policy: NSApplication.ActivationPolicy = isOpen ? .regular : .accessory
+    private func updateActivationPolicy() {
+        let policy: NSApplication.ActivationPolicy = openWindows.isEmpty ? .accessory : .regular
         if NSApp.activationPolicy() != policy {
             NSApp.setActivationPolicy(policy)
         }
     }
 
-    private func observeManagementWindowClose() {
+    /// Only a real close removes the Dock icon; minimizing, menus and panels do not.
+    private func observeWindowClose() {
         windowCloseObserver = NotificationCenter.default.addObserver(
             forName: NSWindow.willCloseNotification,
             object: nil,
@@ -209,10 +232,10 @@ final class MacAppCoordinator: NSObject, ObservableObject {
         ) { [weak self] notification in
             guard let window = notification.object as? NSWindow else { return }
             MainActor.assumeIsolated {
-                guard window.identifier?.rawValue == Self.mainWindowID else { return }
-                // Only a real close removes the Dock entry. Minimizing and closing
-                // menus or auxiliary panels must not change management-window state.
-                self?.setManagementWindowOpen(false)
+                guard let self, self.openWindows.remove(ObjectIdentifier(window)) != nil else { return }
+                self.updateActivationPolicy()
+                // Opened again, the window starts at the history.
+                self.history.show(.records)
             }
         }
     }
@@ -295,7 +318,7 @@ extension MacAppCoordinator: NSApplicationDelegate {
         finishRecordTextComposition()
         guard recordEditor.hasChanges else { return .terminateNow }
         guard !isPresentingEditPrompt,
-              let window = NSApp.windows.first(where: { $0.identifier?.rawValue == Self.mainWindowID }),
+              let window = mainWindow,
               window.attachedSheet == nil else { return .terminateCancel }
         resolveRecordEdits(onCancel: { sender.reply(toApplicationShouldTerminate: false) }) {
             sender.reply(toApplicationShouldTerminate: true)

@@ -16,21 +16,35 @@ struct TypeCarrierMacApp: App {
     var body: some Scene {
         Window("TypeCarrier", id: MacAppCoordinator.mainWindowID) {
             MainWindowView(coordinator: coordinator)
-                .onAppear { coordinator.managementWindowDidAppear() }
         }
-        .defaultSize(width: 740, height: 609)
-        .windowResizability(.contentSize)
+        .defaultSize(width: 760, height: 520)
         .defaultLaunchBehavior(.suppressed)
         .restorationBehavior(.disabled)
         .commands {
             CommandGroup(replacing: .newItem) {}
+            CommandGroup(replacing: .appSettings) {
+                Button("设置…") { coordinator.show(.general) }
+                    .keyboardShortcut(",")
+            }
         }
+
+        Window("配对请求", id: MacAppCoordinator.pairingWindowID) {
+            PairingRequestWindow(receiver: coordinator.store.v2Receiver)
+                .windowMinimizeBehavior(.disabled)
+        }
+        .windowStyle(.hiddenTitleBar)
+        .windowResizability(.contentSize)
+        .windowLevel(.floating)
+        .defaultPosition(.center)
+        .defaultLaunchBehavior(.suppressed)
+        .restorationBehavior(.disabled)
+        .commandsRemoved()
 
         MenuBarExtra(isInserted: .constant(true)) {
             MenuBarContentView(coordinator: coordinator)
         } label: {
             MenuBarStatusIcon(store: coordinator.store)
-                .background(MainWindowRequestInstaller(coordinator: coordinator))
+                .background(WindowActionsInstaller(coordinator: coordinator))
         }
         .menuBarExtraStyle(.menu)
     }
@@ -57,19 +71,55 @@ struct TypeCarrierMacApp: App {
     }
 }
 
-private struct MainWindowRequestInstaller: View {
-    @ObservedObject var coordinator: MacAppCoordinator
+/// Hands the scene actions, which only views can read, to the coordinator.
+private struct WindowActionsInstaller: View {
+    let coordinator: MacAppCoordinator
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.dismissWindow) private var dismissWindow
 
     var body: some View {
         Color.clear
             .frame(width: 0, height: 0)
             .onAppear {
-                coordinator.setMainWindowRequestHandler {
-                    openWindow(id: MacAppCoordinator.mainWindowID)
-                    NSApp.activate(ignoringOtherApps: true)
+                coordinator.installWindowActions(.init(
+                    openMain: { openWindow(id: MacAppCoordinator.mainWindowID) },
+                    openPairing: { openWindow(id: MacAppCoordinator.pairingWindowID) },
+                    dismissPairing: { dismissWindow(id: MacAppCoordinator.pairingWindowID) }
+                ))
+            }
+    }
+}
+
+/// Tells the coordinator which NSWindow a scene got, once it has one.
+struct WindowReporter: NSViewRepresentable {
+    let onWindow: @MainActor (NSWindow) -> Void
+
+    func makeNSView(context: Context) -> ReporterView {
+        let view = ReporterView()
+        view.onWindow = onWindow
+        return view
+    }
+
+    func updateNSView(_ view: ReporterView, context: Context) {}
+
+    final class ReporterView: NSView {
+        var onWindow: (@MainActor (NSWindow) -> Void)?
+        private var visibleObserver: NSObjectProtocol?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let visibleObserver { NotificationCenter.default.removeObserver(visibleObserver) }
+            visibleObserver = nil
+            guard let window else { return }
+            onWindow?(window)
+            // SwiftUI keeps a closed window's views, so a reopened window reports itself on key.
+            visibleObserver = NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, let window = self.window else { return }
+                    self.onWindow?(window)
                 }
             }
+        }
     }
 }
 

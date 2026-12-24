@@ -110,7 +110,7 @@ check_mac_record_action_toolbar() {
   block="$(
     awk '
       /^struct ReceivedRecordDetail: View/ { in_block = 1 }
-      /^private struct ReceiverStatusPage: View/ { in_block = 0 }
+      /^private enum RecordTextLayout/ { in_block = 0 }
       in_block { print }
     ' Apps/macOS/Views/ReceivedRecordsView.swift
   )"
@@ -149,13 +149,13 @@ check_mac_main_window_uses_single_scene_path() {
 }
 
 check_mac_connection_management_has_restart_action() {
-  if ! grep -q 'store.restartFromUserAction()' Apps/macOS/Views/ReceiverStatusPage.swift; then
-    echo "Connection management must retain the receiver restart action."
+  if ! grep -q 'store.restartFromUserAction()' Apps/macOS/Views/SettingsDiagnosticsPage.swift; then
+    echo "The diagnostics settings must retain the receiver restart action."
     return 1
   fi
 
   if grep -q 'restartFromUserAction\|pasteTestText\|exportConnectionDiagnosticsToFinder' Apps/macOS/Views/MenuBarContentView.swift; then
-    echo "Restart, test paste, and export belong in management pages, not the menu."
+    echo "Restart, test paste, and export belong in the settings window, not the menu."
     return 1
   fi
 }

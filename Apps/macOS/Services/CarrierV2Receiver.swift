@@ -34,6 +34,7 @@ final class CarrierV2Receiver: ObservableObject {
     @Published private(set) var state: ListenerState = .stopped
     @Published private(set) var connectedDeviceNames: [String] = []
     @Published private(set) var connectedDevices: [ReceiverConnectedDevice] = []
+    @Published private(set) var connectedDeviceIDs: Set<String> = []
     @Published private(set) var pendingPairing: PendingPairing?
     @Published private(set) var pairedDevices: [CarrierV2PairedDevice] = []
     @Published private(set) var lastErrorMessage: String?
@@ -454,6 +455,8 @@ final class CarrierV2Receiver: ObservableObject {
     }
 
     private func updateConnectedDevices() {
+        let deviceIDs = Set(links.values.filter(\.isEstablished).compactMap { $0.peer?.info.deviceID })
+        if deviceIDs != connectedDeviceIDs { connectedDeviceIDs = deviceIDs }
         let devices = links.values
             .filter(\.isEstablished)
             .compactMap { link in

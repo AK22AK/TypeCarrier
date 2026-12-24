@@ -1,32 +1,32 @@
+import AppKit
 import SwiftUI
 
 struct SettingsAboutPage: View {
     var body: some View {
-        MacManagementPageContent {
-            VStack(spacing: 8) {
-                Image(systemName: "waveform").font(.system(size: 28)).foregroundStyle(.secondary)
-                Text("TypeCarrier").font(.system(size: 20, weight: .semibold))
-                Text("手机输入，Mac 接收。").foregroundStyle(.secondary)
-            }.frame(maxWidth: .infinity).padding(.vertical, 12)
-            MacManagementGroup {
-                LabeledContent("版本", value: appVersionText).padding(16)
+        VStack(spacing: 0) {
+            Image(nsImage: NSApp.applicationIconImage)
+                .resizable()
+                .frame(width: 88, height: 88)
+                .accessibilityHidden(true)
+            Text("TypeCarrier")
+                .font(.title2.weight(.semibold))
+                .padding(.top, 10)
+            Text("手机输入，Mac 接收。")
+                .foregroundStyle(.secondary)
+                .padding(.top, 4)
+            Text("版本 \(appVersionText)")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+                .padding(.top, 12)
+            HStack(spacing: 20) {
+                Link("下载其他平台", destination: URL(string: "https://github.com/AK22AK/TypeCarrier/releases")!)
+                Link("项目源码", destination: URL(string: "https://github.com/AK22AK/TypeCarrier")!)
             }
-            VStack(alignment: .leading, spacing: 10) {
-                Text("更多平台").font(.system(size: 13, weight: .medium)).foregroundStyle(.secondary)
-                MacManagementGroup {
-                    LabeledContent("iOS") { Text("通过 TestFlight 邀请测试").foregroundStyle(.secondary) }.padding(16)
-                    Divider().padding(.horizontal, 16)
-                    if let url = URL(string: "https://github.com/AK22AK/TypeCarrier/releases") {
-                        Link(destination: url) {
-                            LabeledContent("Android / macOS") { Label("GitHub Releases", systemImage: "arrow.up.right") }
-                        }.buttonStyle(.plain).padding(16)
-                    }
-                }
-            }
-            if let url = URL(string: "https://github.com/AK22AK/TypeCarrier") {
-                Link("项目源码", destination: url)
-            }
+            .font(.callout)
+            .padding(.top, 20)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var appVersionText: String {

@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 import TypeCarrierCore
 
-/// A floating panel, switched on from 诊断与测试, that shows the current delivery target without
+/// A floating panel, switched on from 诊断 in the settings window, that shows the current delivery target without
 /// taking focus, so detection can be checked by clicking around other apps. Not remembered across
 /// launches. Debug builds also append each change to ~/Library/Logs/TypeCarrier/delivery-target.jsonl
 /// (no text content) and open it at launch with TYPECARRIER_TARGET_PANEL=1.
@@ -251,24 +251,14 @@ private struct DeliveryTargetPanelView: View {
     }
 }
 
-/// The 诊断与测试 row that shows or hides the panel, laid out like `MacManagementActionRow`.
+/// The 诊断 row that shows or hides the panel.
 struct DeliveryTargetPanelToggleRow: View {
     @ObservedObject private var controller = DeliveryTargetPanelController.shared
 
     var body: some View {
         Toggle(isOn: Binding(get: { controller.isShown }, set: { controller.setShown($0) })) {
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Image(systemName: "text.cursor").font(.system(size: 15)).frame(width: 18)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("目标悬浮窗")
-                    Text("屏幕角落实时显示当前光标能否接收文字。开启后部分应用会多用一些性能。")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
+            Text("目标悬浮窗")
+            Text("实时显示当前光标能否接收文字，部分应用会多用一些性能。")
         }
-        .toggleStyle(.switch)
-        .padding(.horizontal, 16).padding(.vertical, 12)
     }
 }

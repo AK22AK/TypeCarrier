@@ -7,10 +7,11 @@ import SwiftUI
 /// may always draw its own window).
 ///
 /// Post the distributed notification `org.typecarrier.debug.capture` with the object
-/// `"<page>[+<scenario>]|<absolute png path>"`, where page is a `MacManagementPage` raw value and
-/// scenario a `DebugScenario` raw value (made-up state, nothing persisted). Without a scenario the
-/// real state is shown. The page `targetPanel` (`targetPanel+hover` with the close button) saves
-/// the floating target panel instead.
+/// `"<page>[+<scenario>]|<absolute png path>"`, where page is `main`, `editing` (the selected
+/// record), `filtered` (by the most used app), `pairing` (a made-up request)
+/// or a `MainPage` raw value, and scenario a `DebugScenario` raw value (made-up state, nothing
+/// persisted). Without a scenario the real state is shown. The page `targetPanel`
+/// (`targetPanel+hover` with the close button) saves the floating target panel instead.
 @MainActor
 enum DebugScreenCapture {
     static let notification = Notification.Name("org.typecarrier.debug.capture")
@@ -48,7 +49,6 @@ enum DebugScreenCapture {
             let parts = request.split(separator: "|", maxSplits: 1).map(String.init)
             guard parts.count == 2 else { return }
             let spec = parts[0].split(separator: "+").map(String.init)
-            let page = MacManagementPage(rawValue: spec[0])
             let scenario = spec.count > 1 ? DebugScenario(rawValue: spec[1]) : nil
             let path = parts[1]
             MainActor.assumeIsolated {
@@ -57,20 +57,52 @@ enum DebugScreenCapture {
                     return
                 }
                 coordinator.store.applyDebugScenario(scenario)
-                coordinator.showMainWindow(page: page)
+                let windowID: String
+                if spec[0] == "pairing" {
+                    windowID = MacAppCoordinator.pairingWindowID
+                    coordinator.showSamplePairing()
+                } else {
+                    windowID = MacAppCoordinator.mainWindowID
+                    coordinator.showMainWindow()
+                    coordinator.recordEditor.discard()
+                    coordinator.history.show(MainPage(rawValue: spec[0]) ?? .records)
+                    if scenario == .pasteFailedRecord { coordinator.history.select(coordinator.history.records.first?.id) }
+                    if spec[0] == "editing", let record = coordinator.history.selectedRecord { coordinator.recordEditor.begin(record) }
+                    if spec[0] == "filtered", let option = coordinator.history.filterOptions.first { coordinator.history.selectFilter(option.filter) }
+                }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-                    MainActor.assumeIsolated { capture(to: path) }
+                    MainActor.assumeIsolated {
+                        guard let window = NSApp.windows.first(where: { $0.identifier?.rawValue == windowID }) else { return }
+                        capture(window, to: path)
+                    }
                 }
             }
         }
     }
 
-    private static func capture(to path: String) {
-        guard let window = NSApp.windows.first(where: { $0.identifier?.rawValue == MacAppCoordinator.mainWindowID }),
-              let view = window.contentView?.superview ?? window.contentView,
-              let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
-        view.cacheDisplay(in: view.bounds, to: rep)
+    /// The window server's picture of the window, which includes glass and the sidebar; an app may
+    /// read its own windows without Screen Recording permission. The SDK no longer declares the
+    /// function, so it is looked up. Falls back to drawing the views.
+    private static func capture(_ window: NSWindow, to path: String) {
+        typealias CreateImage = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?
+        let rep: NSBitmapImageRep
+        if let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage"),
+           let image = unsafeBitCast(symbol, to: CreateImage.self)(.null, 1 << 3, UInt32(window.windowNumber), 1 << 0)?.takeRetainedValue() {
+            rep = NSBitmapImageRep(cgImage: image)
+        } else {
+            guard let view = window.contentView?.superview ?? window.contentView,
+                  let drawn = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+            view.cacheDisplay(in: view.bounds, to: drawn)
+            rep = drawn
+        }
         try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
     }
+}
+
+/// Shows a made-up request in the pairing window, for screenshots.
+@MainActor
+final class DebugPairingSample: ObservableObject {
+    static let shared = DebugPairingSample()
+    @Published var isShown = false
 }
 #endif
