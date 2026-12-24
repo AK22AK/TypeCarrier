@@ -164,7 +164,7 @@ private enum MenuBarStatusIconState {
 
 private extension NSImage {
     static func typeCarrierMenuBarStatusIcon(state: MenuBarStatusIconState) -> NSImage {
-        let size = NSSize(width: 34, height: 18)
+        let size = NSSize(width: 31, height: 16)
         let image = NSImage(size: size, flipped: false) { rect in
             // Opaque: a template uses only alpha, and labelColor is translucent, so it would look
             // dimmer than the badge and show where the shapes overlap.
@@ -173,7 +173,7 @@ private extension NSImage {
             drawTypeCarrierMenuBarMark()
 
             if let badgeLevel = state.badgeLevel {
-                drawBadge(badgeLevel, in: NSRect(x: rect.maxX - 11, y: 0, width: 11, height: 11))
+                drawBadge(badgeLevel, in: NSRect(x: rect.maxX - 10, y: 0, width: 10, height: 10))
             }
 
             return true
@@ -185,12 +185,14 @@ private extension NSImage {
     /// The same shapes as `StatusLevel.symbolName`, with heavier strokes: the system symbols' marks
     /// are about 1pt thin at this size. The mark is cut out of the disc, with a 1pt gap around it.
     private static func drawBadge(_ level: StatusLevel, in rect: NSRect) {
+        // The marks are laid out on an 11pt disc.
+        let unit = rect.width / 11
         func point(_ x: CGFloat, _ y: CGFloat) -> NSPoint {
-            NSPoint(x: rect.minX + x, y: rect.minY + y)
+            NSPoint(x: rect.minX + x * unit, y: rect.minY + y * unit)
         }
 
         let mark = NSBezierPath()
-        mark.lineWidth = 1.75
+        mark.lineWidth = 1.75 * unit
         mark.lineCapStyle = .round
         mark.lineJoinStyle = .round
         switch level {
@@ -222,15 +224,15 @@ private extension NSImage {
         context?.compositingOperation = .sourceOver
     }
 
-    /// The logo redrawn for 18pt: fewer, thicker bars than the app icon, leaning toward the text
+    /// The logo redrawn for 16pt: fewer, thicker bars than the app icon, leaning toward the text
     /// cursor and ending in a dot. Shrinking the full mark leaves lines too thin to read.
     private static func drawTypeCarrierMenuBarMark() {
-        let midY: CGFloat = 9
-        let barWidth: CGFloat = 2
-        let barHeights: [CGFloat] = [9, 16, 12, 7.5, 2]
+        let midY: CGFloat = 8
+        let barWidth: CGFloat = 1.8
+        let barHeights: [CGFloat] = [8.1, 14.4, 10.8, 6.8, 1.8]
 
         for (index, height) in barHeights.enumerated() {
-            let x = 2 + CGFloat(index) * 3.5
+            let x = 1.8 + CGFloat(index) * 3.15
             let reach = (height - barWidth) / 2
             guard reach > 0 else {
                 NSBezierPath(ovalIn: NSRect(x: x - barWidth / 2, y: midY - barWidth / 2, width: barWidth, height: barWidth)).fill()
@@ -244,10 +246,11 @@ private extension NSImage {
             bar.stroke()
         }
 
+        // The cursor sits on half points, so its edges stay sharp on Retina displays.
         for part in [
-            NSRect(x: 19.5, y: 2, width: 2, height: 14),
-            NSRect(x: 17.5, y: 14, width: 6, height: 2),
-            NSRect(x: 17.5, y: 2, width: 6, height: 2)
+            NSRect(x: 17.5, y: 1.5, width: 2, height: 13),
+            NSRect(x: 16, y: 12.5, width: 5, height: 2),
+            NSRect(x: 16, y: 1.5, width: 5, height: 2)
         ] {
             NSBezierPath(roundedRect: part, xRadius: 1, yRadius: 1).fill()
         }
