@@ -168,7 +168,9 @@ private enum MenuBarStatusIconState {
 
 private extension NSImage {
     static func typeCarrierMenuBarStatusIcon(state: MenuBarStatusIconState) -> NSImage {
-        let size = NSSize(width: 31, height: 16)
+        // Only as wide as what is drawn: room kept for a missing badge would push the mark left of
+        // center in the menu bar's highlight.
+        let size = NSSize(width: state.badgeLevel == nil ? 21 : 31, height: 16)
         let image = NSImage(size: size, flipped: false) { rect in
             // Opaque: a template uses only alpha, and labelColor is translucent, so it would look
             // dimmer than the badge and show where the shapes overlap.
