@@ -135,19 +135,17 @@ private struct MenuBarStatusIcon: View {
             .accessibilityLabel(accessibilityLabel)
     }
 
-    /// The label re-renders on every store change; draw each of the three icons once.
+    /// The label re-renders on every store change; draw each icon once.
     @MainActor private static let icons: [MenuBarStatusIconState: NSImage] = Dictionary(
-        uniqueKeysWithValues: [MenuBarStatusIconState.idle, .connected, .warning, .error].map { ($0, NSImage.typeCarrierMenuBarStatusIcon(state: $0)) }
+        uniqueKeysWithValues: [MenuBarStatusIconState.normal, .warning, .error].map { ($0, NSImage.typeCarrierMenuBarStatusIcon(state: $0)) }
     )
 
     private var state: MenuBarStatusIconState {
         switch ReceiverManagementPresentation(summary: store.receiverStatusSummary, accessibilityTrusted: store.accessibilityTrusted).level {
-        case .error: return .error
-        case .warning: return .warning
-        default: break
+        case .error: .error
+        case .warning: .warning
+        case .ok, .inProgress, .info: .normal
         }
-
-        return store.receiverDisplayConnectionState.isConnected ? .connected : .idle
     }
 
     private var accessibilityLabel: String {
@@ -160,8 +158,8 @@ private struct MenuBarStatusIcon: View {
 }
 
 private enum MenuBarStatusIconState {
-    case idle
-    case connected
+    /// Connected or not: phones come and go, and the menu lists them.
+    case normal
     case warning
     case error
 }
@@ -202,10 +200,6 @@ private extension NSImage {
         mark.lineCapStyle = .round
         mark.lineJoinStyle = .round
         switch level {
-        case .ok:
-            mark.move(to: point(2.9, 5.4))
-            mark.line(to: point(4.8, 3.4))
-            mark.line(to: point(8.1, 7.6))
         case .warning:
             mark.move(to: point(5.5, 8.4))
             mark.line(to: point(5.5, 5.4))
@@ -216,7 +210,7 @@ private extension NSImage {
             mark.line(to: point(7.4, 7.4))
             mark.move(to: point(3.6, 7.4))
             mark.line(to: point(7.4, 3.6))
-        case .inProgress, .info:
+        case .ok, .inProgress, .info:
             return
         }
 
@@ -264,18 +258,13 @@ private extension NSImage {
 }
 
 private extension MenuBarStatusIconState {
+    /// A badge only when something needs the user. The icon stays a single-color template, as the
+    /// system expects; the badge's shape carries the level.
     var badgeLevel: StatusLevel? {
         switch self {
-        case .idle:
-            return nil
-        // The menu bar icon stays a single-color template, as the system expects; the badge
-        // shape carries the level.
-        case .connected:
-            return .ok
-        case .warning:
-            return .warning
-        case .error:
-            return .error
+        case .normal: nil
+        case .warning: .warning
+        case .error: .error
         }
     }
 }

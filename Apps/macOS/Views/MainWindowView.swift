@@ -118,9 +118,11 @@ struct SidebarBottomBar: View {
             Button { onShow(.connections) } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "iphone").frame(width: 18)
-                    Text(count == 0 ? "未连接设备" : "\(count) 台设备已连接").monospacedDigit().lineLimit(1)
-                    Spacer(minLength: 4)
-                    if count > 0 { StatusMark(.ok, size: 12) }
+                    HStack(spacing: 5) {
+                        Text(count == 0 ? "未连接设备" : "\(count) 台设备已连接").monospacedDigit().lineLimit(1)
+                        if count > 0 { StatusMark(.ok, size: 12) }
+                    }
+                    Spacer(minLength: 0)
                 }
             }
             .buttonStyle(SidebarBarButtonStyle(isSelected: page == .connections))
