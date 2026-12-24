@@ -2,8 +2,19 @@
 
 package org.typecarrier.android.ui
 
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.LargeTopAppBar
+import androidx.compose.material3.rememberTopAppBarState
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.key
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.draw.drawBehind
+import org.typecarrier.android.domain.RecordSearch
+import org.typecarrier.android.domain.RecordTimeGroup
+import org.typecarrier.android.domain.RecordTimeText
 import org.typecarrier.android.domain.SendWithReturnGesture
 import org.typecarrier.android.domain.AppAppearance
 import org.typecarrier.android.domain.TargetWhileTyping
@@ -54,6 +65,9 @@ import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Arrangement
+import androidx.activity.compose.BackHandler
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.semantics.heading
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.RowScope
@@ -76,6 +90,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -88,6 +103,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardReturn
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.UnfoldMore
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.PhoneAndroid
@@ -124,8 +140,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.FilledTonalIconToggleButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.Switch
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -185,6 +199,9 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import java.io.File
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
@@ -200,6 +217,7 @@ import org.typecarrier.android.R
 import org.typecarrier.android.domain.AndroidCarrierRecord
 import org.typecarrier.android.domain.AndroidRecordKind
 import org.typecarrier.android.domain.AndroidRecordStatus
+import org.typecarrier.android.domain.listDate
 import org.typecarrier.android.transport.MacService
 import org.typecarrier.android.transport.disconnectKey
 import org.typecarrier.android.transport.matchesReceiver
@@ -227,11 +245,6 @@ private object AppRoutes {
     const val Detail = "detail/{recordId}"
 
     fun detail(recordId: String): String = "detail/$recordId"
-}
-
-private enum class HistoryTab {
-    Drafts,
-    History,
 }
 
 private const val NavigationEnterDurationMillis = 320
@@ -2005,11 +2018,41 @@ private fun HistoryScreen(
     onClearDrafts: () -> Unit,
     onClearHistory: () -> Unit,
 ) {
-    var selectedTab by remember { mutableStateOf(if (state.drafts.isEmpty()) HistoryTab.History else HistoryTab.Drafts) }
-    var confirmClear by remember { mutableStateOf(false) }
+    val history = state.outgoingHistory
+    val drafts = state.drafts
+    // Saved so the page is the same after opening a record; gone once this page is left.
+    var showsAllDrafts by rememberSaveable { mutableStateOf(false) }
+    var searchOpen by rememberSaveable { mutableStateOf(false) }
+    var searchText by rememberSaveable { mutableStateOf("") }
+    var partToClear by remember { mutableStateOf<HistoryPart?>(null) }
     var actionMenuOpen by remember { mutableStateOf(false) }
-    val records =if (selectedTab == HistoryTab.Drafts) state.drafts else state.outgoingHistory
-    val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior()
+    val search = remember(searchText) { RecordSearch(searchText) }
+    val closeSearch = {
+        searchOpen = false
+        searchText = ""
+    }
+    BackHandler(enabled = searchOpen, onBack = closeSearch)
+
+    val sections = remember(drafts, history, showsAllDrafts) { historySections(drafts, history, showsAllDrafts) }
+    // Kept while the results are shown, so closing the search returns to the same place.
+    val listState = rememberLazyListState()
+    val results = remember(search, drafts, history) { if (search.isActive) searchSections(search, drafts, history) else emptyList() }
+    // Results start at the top each time.
+    val resultsState = key(search.isActive) { rememberLazyListState() }
+    // Null at the top of the list, where the first header is still in sight.
+    val topSection by remember(sections, results, search.isActive, resultsState) {
+        derivedStateOf {
+            val shown = if (search.isActive) results else sections
+            val state = if (search.isActive) resultsState else listState
+            state.firstVisibleItemIndex.takeIf { it > 0 }?.let(shown::sectionAt)
+        }
+    }
+    // Results start with the title as large as it was; closing the search brings back the list's own.
+    val listBarState = rememberTopAppBarState()
+    val resultsBarState = key(search.isActive) {
+        rememberTopAppBarState(listBarState.heightOffsetLimit, listBarState.heightOffset)
+    }
+    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior(if (search.isActive) resultsBarState else listBarState)
 
     Scaffold(
         modifier = Modifier
@@ -2017,30 +2060,41 @@ private fun HistoryScreen(
             .nestedScroll(scrollBehavior.nestedScrollConnection),
         topBar = {
             TypeCarrierTopAppBar(
-                title = if (selectedTab == HistoryTab.Drafts) "草稿" else "历史",
+                title = if (search.isActive) CarrierCopy.Shared.historySearchResultsTitle else "历史",
                 onBack = onBack,
                 scrollBehavior = scrollBehavior,
-                // Same as iOS: the count under the title, clearing in the more menu at the end.
-                subtitle = if (selectedTab == HistoryTab.Drafts) "${state.draftCount} 条草稿" else "${state.outgoingHistory.size} 条发送记录",
+                isLarge = true,
+                // The counts, or the section being read once the first header is out of sight.
+                subtitle = when {
+                    topSection != null -> topSection?.subtitle(history.size)
+                    search.isActive -> results.joinToString(" · ") { "${it.count} 条${it.title}" }.ifEmpty { null }
+                    else -> listOfNotNull(
+                        "${drafts.size} 条草稿".takeIf { drafts.isNotEmpty() },
+                        "${history.size} 条历史".takeIf { history.isNotEmpty() },
+                    ).joinToString(" · ").ifEmpty { null }
+                },
                 actions = {
                     Box {
                         IconButton(onClick = { actionMenuOpen = true }) {
                             Icon(AppIcons.More, contentDescription = "历史操作")
                         }
                         TypeCarrierMenu(expanded = actionMenuOpen, onDismissRequest = { actionMenuOpen = false }, align = MenuAlign.End) {
-                            DropdownMenuItem(
-                                text = { Text(if (selectedTab == HistoryTab.Drafts) "清空草稿" else "清空历史") },
-                                leadingIcon = { Icon(AppIcons.Delete, contentDescription = null) },
-                                enabled = records.isNotEmpty(),
-                                colors = MenuDefaults.itemColors(
-                                    textColor = MaterialTheme.colorScheme.error,
-                                    leadingIconColor = MaterialTheme.colorScheme.error,
-                                ),
-                                onClick = {
-                                    actionMenuOpen = false
-                                    confirmClear = true
-                                },
-                            )
+                            HistoryPart.entries.forEach { part ->
+                                DropdownMenuItem(
+                                    text = { Text("清空${part.title}") },
+                                    leadingIcon = { Icon(AppIcons.Delete, contentDescription = null) },
+                                    // Clearing takes everything, not the matches.
+                                    enabled = part.records(state).isNotEmpty() && !search.isActive,
+                                    colors = MenuDefaults.itemColors(
+                                        textColor = MaterialTheme.colorScheme.error,
+                                        leadingIconColor = MaterialTheme.colorScheme.error,
+                                    ),
+                                    onClick = {
+                                        actionMenuOpen = false
+                                        partToClear = part
+                                    },
+                                )
+                            }
                         }
                     }
                 },
@@ -2048,72 +2102,351 @@ private fun HistoryScreen(
         },
         containerColor = MaterialTheme.colorScheme.background,
     ) { innerPadding ->
-        LazyColumn(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
-                .navigationBarsPadding(),
-            contentPadding = PaddingValues(start = 20.dp, top = 10.dp, end = 20.dp, bottom = 18.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+                // The list runs to the bottom edge, behind the navigation bar.
+                .padding(top = innerPadding.calculateTopPadding())
+                .imePadding(),
         ) {
-            item {
-                TabRow(selectedTabIndex = if (selectedTab == HistoryTab.Drafts) 0 else 1) {
-                    Tab(selected = selectedTab == HistoryTab.Drafts, onClick = { selectedTab = HistoryTab.Drafts }, text = { Text("草稿") })
-                    Tab(selected = selectedTab == HistoryTab.History, onClick = { selectedTab = HistoryTab.History }, text = { Text("历史") })
+            if (search.isActive) {
+                HistorySearchResults(
+                    search = search,
+                    sections = results,
+                    listState = resultsState,
+                    onOpenRecord = onOpenRecord,
+                    onDelete = onDelete,
+                )
+            } else if (sections.isEmpty()) {
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                    EmptyState(icon = AppIcons.History, title = "暂无记录")
+                }
+            } else {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = historyListPadding(),
+                ) {
+                    sections.forEach { section ->
+                        item(key = section.title) { HistorySectionHeader(section.title, isFirst = section == sections.first()) }
+                        itemsIndexed(section.records, key = { _, record -> record.id }) { index, record ->
+                            RecordRow(
+                                record = record,
+                                place = RowPlace(isFirst = index == 0, isLast = index == section.itemCount - 2),
+                                search = search,
+                                onOpen = { onOpenRecord(record) },
+                                onDelete = { onDelete(record) },
+                            )
+                        }
+                        if (section.isFolded) {
+                            item(key = "showAllDrafts") {
+                                ShowAllDraftsRow(count = section.count, onClick = { showsAllDrafts = true })
+                            }
+                        }
+                    }
                 }
             }
 
-            if (records.isEmpty()) {
-                item {
-                    EmptyState(
-                        icon = if (selectedTab == HistoryTab.Drafts) AppIcons.Drafts else AppIcons.SentHistory,
-                        title = if (selectedTab == HistoryTab.Drafts) "暂无草稿" else "暂无发送记录",
-                    )
-                }
-            } else {
-                items(records, key = { it.id }) { record ->
-                    RecordRow(
-                        record = record,
-                        onOpen = { onOpenRecord(record) },
-                        onDelete = { onDelete(record) },
-                    )
-                }
-            }
+            HistorySearchBar(
+                isOpen = searchOpen,
+                text = searchText,
+                onTextChange = { searchText = it },
+                onOpen = { searchOpen = true },
+                onClose = closeSearch,
+                modifier = Modifier.align(Alignment.BottomEnd).navigationBarsPadding(),
+            )
         }
     }
 
-    if (confirmClear) {
+    partToClear?.let { part ->
+        val isDrafts = part == HistoryPart.Drafts
         AlertDialog(
-            onDismissRequest = { confirmClear = false },
+            onDismissRequest = { partToClear = null },
             confirmButton = {
                 TextButton(onClick = {
-                    if (selectedTab == HistoryTab.Drafts) onClearDrafts() else onClearHistory()
-                    confirmClear = false
+                    if (isDrafts) onClearDrafts() else onClearHistory()
+                    partToClear = null
                 }) { Text("清空") }
             },
             dismissButton = {
-                TextButton(onClick = { confirmClear = false }) { Text("取消") }
+                TextButton(onClick = { partToClear = null }) { Text("取消") }
             },
-            title = { Text(if (selectedTab == HistoryTab.Drafts) "清空草稿箱？" else "清空历史记录？") },
-            text = { Text("删除后无法撤销。") },
+            title = { Text(if (isDrafts) "清空草稿箱？" else "清空历史记录？") },
+            text = { Text("这会删除 ${part.records(state).size} 条${if (isDrafts) "草稿" else "历史记录"}，无法撤销。") },
         )
     }
 }
 
+private enum class HistoryPart(val title: String) {
+    Drafts("草稿"),
+    History("历史"),
+    ;
+
+    fun records(state: AndroidComposerUiState): List<AndroidCarrierRecord> =
+        if (this == Drafts) state.drafts else state.outgoingHistory
+}
+
+/** Drafts shown until the rest is asked for, so that many of them do not push the history down. */
+private const val FoldedDraftCount = 3
+
+/** One header and its rows; [count] includes the drafts that are folded away. */
+private data class HistorySection(
+    val title: String,
+    val records: List<AndroidCarrierRecord>,
+    val count: Int = records.size,
+    val showsTotal: Boolean = true,
+) {
+    val isFolded: Boolean get() = records.size < count
+
+    /** The header, the rows, and the one that shows all drafts. */
+    val itemCount: Int get() = 1 + records.size + if (isFolded) 1 else 0
+
+    /** Only the days split the history; drafts and search results are whole, so a total would say nothing more. */
+    fun subtitle(historyCount: Int): String = "$title $count 条" + if (showsTotal) "/共 $historyCount 条" else ""
+}
+
+/** Drafts on top, then what was sent, by day. */
+private fun historySections(
+    drafts: List<AndroidCarrierRecord>,
+    history: List<AndroidCarrierRecord>,
+    showsAllDrafts: Boolean,
+): List<HistorySection> = buildList {
+    if (drafts.isNotEmpty()) {
+        val shown = if (showsAllDrafts) drafts else drafts.take(FoldedDraftCount)
+        add(HistorySection(HistoryPart.Drafts.title, shown, count = drafts.size, showsTotal = false))
+    }
+    RecordTimeGroup.group(history).forEach { add(HistorySection(it.title, it.records)) }
+}
+
+/** Drafts and history together: people often do not remember whether a text was sent. */
+private fun searchSections(
+    search: RecordSearch,
+    drafts: List<AndroidCarrierRecord>,
+    history: List<AndroidCarrierRecord>,
+): List<HistorySection> = listOf(HistoryPart.Drafts to drafts, HistoryPart.History to history)
+    .map { (part, records) -> HistorySection(part.title, search.filter(records), showsTotal = false) }
+    .filter { it.records.isNotEmpty() }
+
+private fun List<HistorySection>.sectionAt(itemIndex: Int): HistorySection? {
+    var end = 0
+    return firstOrNull { section ->
+        end += section.itemCount
+        itemIndex < end
+    }
+}
+
+@Composable
+private fun HistorySectionHeader(title: String, isFirst: Boolean) {
+    Text(
+        title,
+        // As large as the row text and heavier, as on iOS.
+        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier
+            // The top bar already leaves room above the first one.
+            .padding(start = 16.dp, top = if (isFirst) 4.dp else 22.dp, bottom = 8.dp)
+            .semantics { heading() },
+    )
+}
+
+@Composable
+private fun ShowAllDraftsRow(count: Int, onClick: () -> Unit) {
+    Surface(
+        onClick = onClick,
+        shape = RowPlace(isFirst = false, isLast = true).shape,
+        color = MaterialTheme.colorScheme.surface,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Text(
+            "显示全部 $count 条草稿",
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+        )
+    }
+}
+
+/** The bottom leaves room for the search button, so it never covers the last record. */
+@Composable
+private fun historyListPadding(): PaddingValues {
+    val navigationBar = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    return PaddingValues(start = 20.dp, end = 20.dp, bottom = 84.dp + navigationBar)
+}
+
+@Composable
+private fun HistorySearchResults(
+    search: RecordSearch,
+    sections: List<HistorySection>,
+    listState: LazyListState,
+    onOpenRecord: (AndroidCarrierRecord) -> Unit,
+    onDelete: (AndroidCarrierRecord) -> Unit,
+) {
+    val focusManager = LocalFocusManager.current
+    // Scrolling the results hides the keyboard, as on iOS.
+    LaunchedEffect(listState.isScrollInProgress) {
+        if (listState.isScrollInProgress) focusManager.clearFocus()
+    }
+    LazyColumn(
+        state = listState,
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = historyListPadding(),
+    ) {
+        if (sections.isEmpty()) {
+            item { EmptyState(icon = AppIcons.Search, title = CarrierCopy.Shared.historySearchNoResults) }
+        }
+        sections.forEach { section ->
+            val (title, records) = section
+            item(key = title) {
+                HistorySectionHeader(title, isFirst = section == sections.first())
+            }
+            itemsIndexed(records, key = { _, record -> "$title-${record.id}" }) { index, record ->
+                RecordRow(
+                    record = record,
+                    place = RowPlace(isFirst = index == 0, isLast = index == records.lastIndex),
+                    search = search,
+                    onOpen = { onOpenRecord(record) },
+                    onDelete = { onDelete(record) },
+                )
+            }
+        }
+    }
+}
+
+/** Same as iOS: a round button at the bottom end that opens into a field above the keyboard. */
+@Composable
+private fun HistorySearchBar(
+    isOpen: Boolean,
+    text: String,
+    onTextChange: (String) -> Unit,
+    onOpen: () -> Unit,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val focusRequester = remember { FocusRequester() }
+    // Not saved: coming back from a record keeps the search but not the keyboard.
+    var focusOnOpen by remember { mutableStateOf(false) }
+    if (!isOpen) {
+        HistorySearchButton(
+            icon = AppIcons.Search,
+            description = CarrierCopy.Shared.historySearchPrompt,
+            onClick = {
+                focusOnOpen = true
+                onOpen()
+            },
+            modifier = modifier.padding(16.dp),
+        )
+        return
+    }
+    LaunchedEffect(Unit) {
+        if (focusOnOpen) focusRequester.requestFocus()
+        focusOnOpen = false
+    }
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+    ) {
+        HistorySearchField(text, onTextChange, Modifier.weight(1f).focusRequester(focusRequester))
+        HistorySearchButton(icon = Icons.Filled.Close, description = "关闭搜索", onClick = onClose)
+    }
+}
+
+@Composable
+private fun HistorySearchButton(icon: ImageVector, description: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.surface,
+        shadowElevation = 3.dp,
+        modifier = modifier.size(48.dp),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(icon, contentDescription = description, modifier = Modifier.size(22.dp))
+        }
+    }
+}
+
+@Composable
+private fun HistorySearchField(text: String, onTextChange: (String) -> Unit, modifier: Modifier = Modifier) {
+    val focusManager = LocalFocusManager.current
+    val textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface)
+    BasicTextField(
+        value = text,
+        onValueChange = onTextChange,
+        singleLine = true,
+        textStyle = textStyle,
+        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
+        modifier = modifier,
+        decorationBox = { innerTextField ->
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .shadow(3.dp, CircleShape)
+                    .background(MaterialTheme.colorScheme.surface, CircleShape)
+                    .padding(start = 14.dp),
+            ) {
+                Icon(
+                    AppIcons.Search,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp),
+                )
+                Box(modifier = Modifier.weight(1f).padding(horizontal = 10.dp)) {
+                    if (text.isEmpty()) {
+                        Text(
+                            CarrierCopy.Shared.historySearchPrompt,
+                            style = textStyle,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    innerTextField()
+                }
+                if (text.isNotEmpty()) {
+                    IconButton(onClick = { onTextChange("") }, modifier = Modifier.size(44.dp)) {
+                        Icon(
+                            Icons.Filled.Cancel,
+                            contentDescription = "清空",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
+        },
+    )
+}
+
+/** Same as iOS: the rows under one header share one card, with a line between them. */
+private data class RowPlace(val isFirst: Boolean, val isLast: Boolean) {
+    val shape: RoundedCornerShape
+        get() {
+            val top = if (isFirst) 18.dp else 0.dp
+            val bottom = if (isLast) 18.dp else 0.dp
+            return RoundedCornerShape(topStart = top, topEnd = top, bottomStart = bottom, bottomEnd = bottom)
+        }
+}
+
 /** Same as iOS: swipe toward the start to delete; the row itself only opens the detail. */
 @Composable
-private fun RecordRow(record: AndroidCarrierRecord, onOpen: () -> Unit, onDelete: () -> Unit) {
+private fun RecordRow(record: AndroidCarrierRecord, place: RowPlace, search: RecordSearch, onOpen: () -> Unit, onDelete: () -> Unit) {
     val dismissState = rememberSwipeToDismissBoxState()
+    val isSwiping by remember {
+        derivedStateOf { dismissState.dismissDirection != SwipeToDismissBoxValue.Settled }
+    }
     SwipeToDismissBox(
         state = dismissState,
         enableDismissFromStartToEnd = false,
         onDismiss = { value -> if (value == SwipeToDismissBoxValue.EndToStart) onDelete() },
-        modifier = Modifier.clip(RoundedCornerShape(18.dp)),
+        modifier = Modifier.clip(place.shape),
         backgroundContent = {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(StatusLevel.Error.color)
+                    // Only while swiping: at rest it would show through at the rounded corners.
+                    .background(if (isSwiping) StatusLevel.Error.color else Color.Transparent)
                     .padding(horizontal = 22.dp),
                 contentAlignment = Alignment.CenterEnd,
             ) {
@@ -2121,12 +2454,21 @@ private fun RecordRow(record: AndroidCarrierRecord, onOpen: () -> Unit, onDelete
             }
         },
     ) {
-        RecordRowContent(record = record, onOpen = onOpen, onDelete = onDelete)
+        RecordRowContent(record = record, place = place, search = search, onOpen = onOpen, onDelete = onDelete)
     }
 }
 
 @Composable
-private fun RecordRowContent(record: AndroidCarrierRecord, onOpen: () -> Unit, onDelete: () -> Unit) {
+private fun RecordRowContent(record: AndroidCarrierRecord, place: RowPlace, search: RecordSearch, onOpen: () -> Unit, onDelete: () -> Unit) {
+    // While searching, the matches are highlighted and the row starts near the first one.
+    val highlight = MaterialTheme.colorScheme.primaryContainer
+    val text = remember(record.text, search, highlight) {
+        buildAnnotatedString {
+            search.excerpt(record.text).forEach { segment ->
+                if (segment.isMatch) withStyle(SpanStyle(background = highlight)) { append(segment.text) } else append(segment.text)
+            }
+        }
+    }
     Surface(
         modifier = Modifier
             .fillMaxWidth()
@@ -2134,37 +2476,45 @@ private fun RecordRowContent(record: AndroidCarrierRecord, onOpen: () -> Unit, o
             .semantics {
                 customActions = listOf(CustomAccessibilityAction("删除") { onDelete(); true })
             },
-        shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 1.dp,
     ) {
-        ListItem(
-            headlineContent = {
-                Text(record.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            },
-            supportingContent = {
-                // Same as iOS: a mark before the time only when the record is not delivered.
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    record.status.listLevel?.let { level ->
-                        StatusMark(
-                            level,
-                            size = 14.dp,
-                            modifier = Modifier.semantics { contentDescription = record.status.localizedText() },
+        Column {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.weight(1f)) {
+                    Text(text, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    // Same as iOS: a mark before the time only when the record is not delivered.
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        record.status.listLevel?.let { level ->
+                            StatusMark(
+                                level,
+                                size = 14.dp,
+                                modifier = Modifier.semantics { contentDescription = record.status.localizedText() },
+                            )
+                        }
+                        // Drafts and search results are not under day headers, so there the time names the day itself.
+                        val isUnderDay = record.kind != AndroidRecordKind.Draft && !search.isActive
+                        Text(
+                            if (isUnderDay) RecordTimeText.grouped(record.listDate) else RecordTimeText.full(record.listDate),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    Text(record.updatedAt.toDisplayTime())
                 }
-            },
-            trailingContent = {
                 Icon(
                     Icons.Default.ChevronRight,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
                     modifier = Modifier.size(20.dp),
                 )
-            },
-            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-        )
+            }
+            if (!place.isLast) {
+                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant)
+            }
+        }
     }
 }
 
@@ -2748,36 +3098,56 @@ private fun TypeCarrierTopAppBar(
     modifier: Modifier = Modifier,
     scrollBehavior: TopAppBarScrollBehavior? = null,
     subtitle: String? = null,
+    isLarge: Boolean = false,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
-    TopAppBar(
-        title = {
-            Column {
-                Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                subtitle?.let {
-                    Text(
-                        it,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+    val titleContent = @Composable {
+        Column {
+            Text(
+                title,
+                fontWeight = if (isLarge) FontWeight.Bold else null,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            subtitle?.let {
+                Text(
+                    it,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
-        },
-        actions = actions,
-        navigationIcon = {
-            IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
-            }
-        },
-        colors = TopAppBarDefaults.topAppBarColors(
-            containerColor = MaterialTheme.colorScheme.background,
-            scrolledContainerColor = MaterialTheme.colorScheme.background,
-        ),
-        modifier = modifier,
-        scrollBehavior = scrollBehavior,
+        }
+    }
+    val navigationIcon = @Composable {
+        IconButton(onClick = onBack) {
+            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+        }
+    }
+    val colors = TopAppBarDefaults.topAppBarColors(
+        containerColor = MaterialTheme.colorScheme.background,
+        scrolledContainerColor = MaterialTheme.colorScheme.background,
     )
+    if (isLarge) {
+        LargeTopAppBar(
+            title = titleContent,
+            actions = actions,
+            navigationIcon = navigationIcon,
+            colors = colors,
+            modifier = modifier,
+            scrollBehavior = scrollBehavior,
+        )
+    } else {
+        TopAppBar(
+            title = titleContent,
+            actions = actions,
+            navigationIcon = navigationIcon,
+            colors = colors,
+            modifier = modifier,
+            scrollBehavior = scrollBehavior,
+        )
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -2857,7 +3227,11 @@ private fun AndroidRecordStatus.localizedText(): String =
         AndroidRecordStatus.Failed -> CarrierCopy.Sender.recordFailed
     }
 
-private fun String.toDisplayTime(): String = replace("T", " ").removeSuffix("Z").take(16)
+private val displayTimeFormat = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
+
+/** Stored times are UTC; shown in the phone's time zone. */
+private fun String.toDisplayTime(): String =
+    runCatching { Instant.parse(this).atZone(ZoneId.systemDefault()).format(displayTimeFormat) }.getOrDefault(this)
 
 private fun shareDiagnosticsFile(context: Context, file: File) {
     val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)

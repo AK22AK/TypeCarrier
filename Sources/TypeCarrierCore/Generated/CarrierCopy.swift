@@ -206,5 +206,17 @@ public enum CarrierCopy {
         /// 正在使用系统名称、而系统名称超过 63 字节被截短时，代替 deviceName.footer 显示。
         /// Key: shared.deviceName.systemNameTruncated
         public static let deviceNameSystemNameTruncated = "系统名称太长，已截短使用，可以改成短一点的名字。"
+
+        /// 历史页搜索框的占位文字。
+        /// Key: shared.history.searchPrompt
+        public static let historySearchPrompt = "搜索"
+
+        /// 有记录，但没有一条匹配搜索词时，列表位置的空状态。草稿和历史共用。
+        /// Key: shared.history.searchNoResults
+        public static let historySearchNoResults = "没有匹配的记录"
+
+        /// 搜索时手机历史页的标题，代替平时的标题：结果同时来自草稿和历史。
+        /// Key: shared.history.searchResultsTitle
+        public static let historySearchResultsTitle = "搜索结果"
     }
 }

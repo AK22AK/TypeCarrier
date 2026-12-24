@@ -26,6 +26,10 @@ struct TypeCarrierMacApp: App {
                 Button("设置…") { coordinator.show(.general) }
                     .keyboardShortcut(",")
             }
+            CommandGroup(after: .textEditing) {
+                Button("搜索") { coordinator.history.focusSearch() }
+                    .keyboardShortcut("f")
+            }
         }
 
         Window("配对请求", id: MacAppCoordinator.pairingWindowID) {

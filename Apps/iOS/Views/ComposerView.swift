@@ -2228,82 +2228,256 @@ private extension SelfCheckFinding {
     var tint: Color { severity.statusLevel.color }
 }
 
+/// Drafts on top, then what was sent, by day.
 private struct CarrierHistoryView: View {
-    private enum HistoryTab {
-        case drafts
-        case history
+    private enum Part: CaseIterable {
+        case drafts, history
 
-        var title: String {
-            switch self {
-            case .drafts:
-                "草稿"
-            case .history:
-                "历史"
-            }
-        }
+        var title: String { self == .drafts ? "草稿" : "历史" }
     }
+
+    /// Drafts shown until the rest is asked for, so that many of them do not push the history down.
+    private static let foldedDraftCount = 3
+    /// The system's top bar without a large title, and the buttons at its top.
+    private static let barHeight: CGFloat = 54
+    private static let barButtonHeight: CGFloat = 44
 
     @ObservedObject var store: ComposerStore
-    @State private var selectedTab: HistoryTab
+    @State private var showsAllDrafts = false
+    /// Searches drafts and history together; gone once this page is left.
+    @State private var searchText = ""
+    @State private var isSearchOpen = false
+    @State private var openedSearchWithSmallTitle = false
+    /// What the clear confirmation is about; kept while its alert fades out.
+    @State private var partToClear = Part.history
     @State private var showsClearConfirmation = false
-
-    init(store: ComposerStore) {
-        self.store = store
-        _selectedTab = State(initialValue: store.drafts.isEmpty ? .history : .drafts)
-    }
+    /// The bottom of the top bar on screen, where records slide under it.
+    @State private var topBarBottom: CGFloat = 0
+    /// Whether the first section header has slid under the top bar.
+    @State private var isScrolled = false
+    /// The section at the bottom of the top bar.
+    @State private var topSection: String?
+    /// Results start at the top; closing search goes back to where the list was.
+    @State private var position = ListPosition()
 
     var body: some View {
+        let search = RecordSearch(searchText)
+        let results = search.isActive ? results(of: search) : []
+        let title = search.isActive ? CarrierCopy.Shared.historySearchResultsTitle : "历史"
+        let subtitle = search.isActive ? resultsSubtitle(results) : listSubtitle
+        // One list for both, because the large title can only follow one.
         List {
-            switch selectedTab {
-            case .drafts:
-                draftsContent
-            case .history:
-                historyContent
-            }
+            if search.isActive { searchResults(results, search) } else { allRecords }
         }
-        .contentMargins(.top, 0, for: .scrollContent)
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
-        .background(Color(uiColor: .systemGroupedBackground))
         .softTopScrollEdge()
-        .navigationTitle(selectedTab.title)
-        .navigationSubtitle(currentSubtitle)
-        .navigationBarTitleDisplayMode(.large)
+        .scrollDismissesKeyboard(.immediately)
+        .listPosition(position)
+        .onScrollGeometryChange(for: Bool.self) { geometry in
+            geometry.contentOffset.y + geometry.contentInsets.top > 30
+        } action: { _, isScrolled in
+            self.isScrolled = isScrolled
+        }
+        .onScrollPhaseChange { _, phase in
+            if phase == .idle, search.isActive, !openedSearchWithSmallTitle { position.settleLargeTitle() }
+        }
+        .onChange(of: isSearchOpen) { _, isOpen in
+            if isOpen { openedSearchWithSmallTitle = position.isTitleCollapsed }
+        }
+        .onChange(of: search.isActive) { _, isActive in
+            if isActive { position.scrollToTop() } else { position.restore() }
+        }
+        .overlay {
+            if !search.isActive, Part.allCases.allSatisfy({ records(for: $0).isEmpty }) {
+                ContentUnavailableView("暂无记录", systemImage: "clock.arrow.circlepath")
+            }
+        }
+        .overlay(alignment: .top) {
+            // Search opened with the large title: the system lets it scroll away and hides anything else
+            // in the middle of the bar, so the small title is drawn here, where the bar would have it.
+            let isShown = search.isActive && !openedSearchWithSmallTitle && isScrolled
+            smallTitle(title, subtitle: subtitle)
+                .frame(height: Self.barButtonHeight)
+                .offset(y: -Self.barHeight)
+                .opacity(isShown ? 1 : 0)
+                .animation(.easeOut(duration: 0.2), value: isShown)
+                .accessibilityHidden(!isShown)
+                .allowsHitTesting(false)
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { topBarBottom = $0 }
+        .background(Color(uiColor: .systemGroupedBackground))
+        .navigationTitle(title)
+        .navigationSubtitle(subtitle)
+        // While the search field is open, the system keeps the title large or small, as it was.
+        .navigationBarTitleDisplayMode(search.isActive && openedSearchWithSmallTitle ? .inline : .large)
         .expandsLargeTitleOnPush()
+        .searchable(text: searchTextSavingPosition, isPresented: $isSearchOpen, prompt: CarrierCopy.Shared.historySearchPrompt)
+        .searchToolbarBehavior(.minimize)
+        // Keep the top bar in place, so the list does not move when search opens or closes.
+        .searchPresentationToolbarBehavior(.avoidHidingContent)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                historyActionMenu
+                clearMenu(isSearching: search.isActive)
             }
+            ToolbarSpacer(.flexible, placement: .bottomBar)
+            DefaultToolbarItem(kind: .search, placement: .bottomBar)
         }
-        .alert(clearConfirmationTitle, isPresented: $showsClearConfirmation) {
+        .alert(partToClear == .drafts ? "清空草稿箱？" : "清空历史记录？", isPresented: $showsClearConfirmation) {
             Button("取消", role: .cancel) {}
             Button("清空", role: .destructive) {
-                clearCurrentTab()
+                switch partToClear {
+                case .drafts: store.deleteAllDrafts()
+                case .history: store.deleteAllOutgoingHistory()
+                }
             }
         } message: {
-            Text(clearConfirmationMessage)
+            Text("这会删除 \(records(for: partToClear).count) 条\(partToClear == .drafts ? "草稿" : "历史记录")，无法撤销。")
         }
     }
 
-    private var historyScrollableHeader: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            historyTabControl
+    private var searchTextSavingPosition: Binding<String> {
+        Binding { searchText } set: { text in
+            if !RecordSearch(searchText).isActive, RecordSearch(text).isActive { position.save() }
+            searchText = text
         }
-        .padding(.bottom, 8)
-        .listRowInsets(EdgeInsets())
-        .listRowSeparator(.hidden)
-        .listRowBackground(Color.clear)
-        .animation(.snappy(duration: 0.18), value: selectedTab)
     }
 
-    private var historyActionMenu: some View {
-        Menu {
-            Button(role: .destructive) {
-                showsClearConfirmation = true
-            } label: {
-                Label(clearActionTitle, systemImage: "trash")
+    /// The counts, or the section being read once its header is out of sight.
+    private var listSubtitle: String {
+        if isScrolled, let topSectionSubtitle { return topSectionSubtitle }
+        return countsText(Part.allCases.map { ($0, records(for: $0)) })
+    }
+
+    /// The same for the matches.
+    private func resultsSubtitle(_ results: [(part: Part, records: [CarrierRecord])]) -> String {
+        if isScrolled, let top = results.first(where: { $0.part.title == topSection }) {
+            return "\(top.part.title) \(top.records.count) 条"
+        }
+        return countsText(results)
+    }
+
+    private func countsText(_ parts: [(part: Part, records: [CarrierRecord])]) -> String {
+        parts.filter { !$0.records.isEmpty }.map { "\($0.records.count) 条\($0.part.title)" }.joined(separator: " · ")
+    }
+
+    /// Looks like the system's small title and subtitle.
+    private func smallTitle(_ title: String, subtitle: String) -> some View {
+        VStack(spacing: 0) {
+            Text(title).font(.headline)
+            if !subtitle.isEmpty {
+                Text(subtitle).font(.caption).foregroundStyle(.secondary)
             }
-            .disabled(!canClearCurrentTab)
+        }
+        .lineLimit(1)
+        // Clear of the buttons on both sides.
+        .padding(.horizontal, 72)
+        .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+    }
+
+    /// How much of the history the section holds; all drafts are in one, so there the total says nothing more.
+    private var topSectionSubtitle: String? {
+        guard let topSection else { return nil }
+        if topSection == Part.drafts.title {
+            return store.drafts.isEmpty ? nil : "\(topSection) \(store.drafts.count) 条"
+        }
+        let history = store.outgoingHistory
+        guard let group = RecordTimeGroup.group(history).first(where: { $0.title == topSection }) else { return nil }
+        return "\(topSection) \(group.records.count) 条/共 \(history.count) 条"
+    }
+
+    private func records(for part: Part) -> [CarrierRecord] {
+        part == .drafts ? store.drafts : store.outgoingHistory
+    }
+
+    @ViewBuilder
+    private var allRecords: some View {
+        let drafts = store.drafts
+        if !drafts.isEmpty {
+            let isFolded = !showsAllDrafts && drafts.count > Self.foldedDraftCount
+            Section {
+                rows(isFolded ? Array(drafts.prefix(Self.foldedDraftCount)) : drafts, in: Part.drafts.title)
+                if isFolded {
+                    Button("显示全部 \(drafts.count) 条草稿") {
+                        withAnimation { showsAllDrafts = true }
+                    }
+                    .onGeometryChange(for: Bool.self, of: isAtTopBar) { if $0 { topSection = Part.drafts.title } }
+                }
+            } header: {
+                header(Part.drafts.title)
+            }
+        }
+        ForEach(RecordTimeGroup.group(store.outgoingHistory)) { group in
+            Section {
+                rows(group.records, in: group.title)
+            } header: {
+                header(group.title)
+            }
+        }
+    }
+
+    private func header(_ title: String) -> some View {
+        Text(title)
+            .onGeometryChange(for: Bool.self, of: isAtTopBar) { if $0 { topSection = title } }
+    }
+
+    /// Asked of every row rather than only the headers, which a fast scroll can skip.
+    private var isAtTopBar: @Sendable (GeometryProxy) -> Bool {
+        { [topBarBottom] geometry in
+            let frame = geometry.frame(in: .global)
+            return frame.minY <= topBarBottom && frame.maxY > topBarBottom
+        }
+    }
+
+    /// Both parts at once: people often do not remember whether a text was sent.
+    private func results(of search: RecordSearch) -> [(part: Part, records: [CarrierRecord])] {
+        Part.allCases.map { ($0, search.filter(records(for: $0))) }.filter { !$0.1.isEmpty }
+    }
+
+    @ViewBuilder
+    private func searchResults(_ results: [(part: Part, records: [CarrierRecord])], _ search: RecordSearch) -> some View {
+        if results.isEmpty {
+            ContentUnavailableView(CarrierCopy.Shared.historySearchNoResults, systemImage: "magnifyingglass")
+                .listRowBackground(Color.clear)
+        } else {
+            ForEach(results, id: \.part) { part, records in
+                Section {
+                    rows(records, in: part.title, search: search)
+                } header: {
+                    header(part.title)
+                }
+            }
+        }
+    }
+
+    private func rows(_ records: [CarrierRecord], in section: String, search: RecordSearch = RecordSearch("")) -> some View {
+        ForEach(records) { record in
+            NavigationLink {
+                CarrierRecordDetailView(record: record, store: store)
+            } label: {
+                CarrierRecordRow(record: record, search: search)
+                    .onGeometryChange(for: Bool.self, of: isAtTopBar) { if $0 { topSection = section } }
+            }
+        }
+        .onDelete { offsets in
+            for index in offsets { store.delete(records[index]) }
+        }
+    }
+
+    private func clearMenu(isSearching: Bool) -> some View {
+        Menu {
+            ForEach(Part.allCases, id: \.self) { part in
+                Button(role: .destructive) {
+                    partToClear = part
+                    showsClearConfirmation = true
+                } label: {
+                    Label("清空\(part.title)", systemImage: "trash")
+                }
+                // Clearing takes everything, not the matches.
+                .disabled(records(for: part).isEmpty || isSearching)
+            }
         } label: {
             Image(systemName: "ellipsis")
                 .font(.system(size: navigationBarIconSize, weight: .bold))
@@ -2312,185 +2486,11 @@ private struct CarrierHistoryView: View {
         .buttonStyle(.plain)
         .accessibilityLabel("历史操作")
     }
-
-    private var historyTabControl: some View {
-        Picker("历史视图", selection: $selectedTab) {
-            Text("")
-                .tag(HistoryTab.drafts)
-            Text("")
-                .tag(HistoryTab.history)
-        }
-        .pickerStyle(.segmented)
-        .frame(maxWidth: .infinity)
-        .overlay(alignment: .center) {
-            HistoryTabLabelOverlay(
-                isDraftsSelected: selectedTab == .drafts,
-                isHistorySelected: selectedTab == .history
-            )
-            .allowsHitTesting(false)
-        }
-        .padding(.horizontal, historyHorizontalPadding)
-    }
-
-    @ViewBuilder
-    private var draftsContent: some View {
-        if store.drafts.isEmpty {
-            Section {
-                ContentUnavailableView("暂无草稿", systemImage: "tray")
-            } header: {
-                historyScrollableHeader
-            }
-            .textCase(nil)
-        } else {
-            Section {
-                ForEach(store.drafts) { record in
-                    NavigationLink {
-                        CarrierRecordDetailView(record: record, store: store)
-                    } label: {
-                        CarrierRecordRow(record: record)
-                    }
-                }
-                .onDelete { offsets in
-                    delete(offsets, from: store.drafts)
-                }
-            } header: {
-                historyScrollableHeader
-            }
-            .textCase(nil)
-        }
-    }
-
-    @ViewBuilder
-    private var historyContent: some View {
-        if store.outgoingHistory.isEmpty {
-            Section {
-                ContentUnavailableView("暂无发送记录", systemImage: "paperplane")
-            } header: {
-                historyScrollableHeader
-            }
-            .textCase(nil)
-        } else {
-            Section {
-                ForEach(store.outgoingHistory) { record in
-                    NavigationLink {
-                        CarrierRecordDetailView(record: record, store: store)
-                    } label: {
-                        CarrierRecordRow(record: record)
-                    }
-                }
-                .onDelete { offsets in
-                    delete(offsets, from: store.outgoingHistory)
-                }
-            } header: {
-                historyScrollableHeader
-            }
-            .textCase(nil)
-        }
-    }
-
-    private var canClearCurrentTab: Bool {
-        switch selectedTab {
-        case .drafts:
-            !store.drafts.isEmpty
-        case .history:
-            !store.outgoingHistory.isEmpty
-        }
-    }
-
-    private var currentSubtitle: String {
-        switch selectedTab {
-        case .drafts:
-            return "\(store.draftCount) 条草稿"
-        case .history:
-            return "\(store.outgoingHistory.count) 条发送记录"
-        }
-    }
-
-    private var clearActionAccessibilityLabel: String {
-        switch selectedTab {
-        case .drafts:
-            "清空所有草稿"
-        case .history:
-            "清空发送历史"
-        }
-    }
-
-    private var clearActionTitle: String {
-        switch selectedTab {
-        case .drafts:
-            "清空草稿"
-        case .history:
-            "清空历史"
-        }
-    }
-
-    private var clearConfirmationTitle: String {
-        switch selectedTab {
-        case .drafts:
-            "清空草稿箱？"
-        case .history:
-            "清空历史记录？"
-        }
-    }
-
-    private var clearConfirmationMessage: String {
-        switch selectedTab {
-        case .drafts:
-            "这会删除 \(store.draftCount) 条草稿，无法撤销。"
-        case .history:
-            "这会删除 \(store.outgoingHistory.count) 条历史记录，无法撤销。"
-        }
-    }
-
-    private func clearCurrentTab() {
-        switch selectedTab {
-        case .drafts:
-            store.deleteAllDrafts()
-        case .history:
-            store.deleteAllOutgoingHistory()
-        }
-    }
-
-    private func delete(_ offsets: IndexSet, from records: [CarrierRecord]) {
-        for index in offsets {
-            store.delete(records[index])
-        }
-    }
-
-    private var historyHorizontalPadding: CGFloat {
-        20
-    }
-}
-
-private struct HistoryTabLabelOverlay: View {
-    let isDraftsSelected: Bool
-    let isHistorySelected: Bool
-
-    var body: some View {
-        HStack(spacing: 0) {
-            SegmentTabLabel(title: "草稿", isSelected: isDraftsSelected)
-                .frame(maxWidth: .infinity)
-
-            SegmentTabLabel(title: "历史", isSelected: isHistorySelected)
-                .frame(maxWidth: .infinity)
-        }
-        .padding(.horizontal, 6)
-    }
-}
-
-private struct SegmentTabLabel: View {
-    let title: String
-    let isSelected: Bool
-
-    var body: some View {
-        Text(title)
-            .font(.footnote)
-        .foregroundStyle(Color.primary)
-    }
 }
 
 private struct CarrierRecordRow: View {
     let record: CarrierRecord
+    let search: RecordSearch
 
     var body: some View {
         rowContent
@@ -2509,12 +2509,12 @@ private struct CarrierRecordRow: View {
 
     private var draftContent: some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text(record.text)
+            Text(rowText)
                 .font(.body)
                 .lineLimit(2)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-            Text(updatedTimestampText)
+            Text(timeText)
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .monospacedDigit()
@@ -2523,7 +2523,7 @@ private struct CarrierRecordRow: View {
 
     private var historyContent: some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text(record.text)
+            Text(rowText)
                 .font(.body)
                 .lineLimit(2)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -2542,7 +2542,7 @@ private struct CarrierRecordRow: View {
                     .accessibilityLabel(record.status.senderLabel)
             }
 
-            Text(updatedTimestampText)
+            Text(timeText)
                 .font(.caption)
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
@@ -2551,8 +2551,19 @@ private struct CarrierRecordRow: View {
         }
     }
 
-    private var updatedTimestampText: String {
-        CarrierRecordTimestampFormatter.historyListText(for: record.updatedAt)
+    /// While searching, the matches are highlighted and the row starts near the first one.
+    private var rowText: AttributedString {
+        guard search.isActive else { return AttributedString(record.text) }
+        return search.excerpt(of: record.text).reduce(into: AttributedString()) { result, segment in
+            var piece = AttributedString(segment.text)
+            if segment.isMatch { piece.backgroundColor = Color.accentColor.opacity(0.18) }
+            result += piece
+        }
+    }
+
+    /// Drafts and search results are not under day headers, so there the time names the day itself.
+    private var timeText: String {
+        record.kind == .draft || search.isActive ? RecordTimeText.full(record.listDate) : RecordTimeText.grouped(record.listDate)
     }
 }
 

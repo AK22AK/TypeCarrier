@@ -6,6 +6,7 @@ struct ReceivedRecordsList: View {
     @ObservedObject var history: ReceivedHistoryModel
     let coordinator: MacAppCoordinator
     @State private var confirmsLosingEdits = false
+    @FocusState private var isSearchFocused: Bool
 
     var body: some View {
         List(selection: Binding<RecordSelection?>(
@@ -15,7 +16,7 @@ struct ReceivedRecordsList: View {
             ForEach(history.groups) { group in
                 Section(group.title) {
                     ForEach(group.records) { record in
-                        ReceivedRecordRow(record: record, showsSourceIdentity: record.sourceDeviceName.map(history.ambiguousSourceNames.contains) ?? false)
+                        ReceivedRecordRow(record: record, search: history.search, showsSourceIdentity: record.sourceDeviceName.map(history.ambiguousSourceNames.contains) ?? false)
                             .equatable()
                             .tag(RecordSelection(id: record.id, revision: history.selectionRevision))
                             .contextMenu { rowMenu(record) }
@@ -25,6 +26,19 @@ struct ReceivedRecordsList: View {
             }
         }
         .listStyle(.sidebar)
+        .overlay {
+            if history.hasNoSearchResults {
+                ContentUnavailableView(CarrierCopy.Shared.historySearchNoResults, systemImage: "magnifyingglass")
+                    .allowsHitTesting(false)
+            }
+        }
+        .searchable(
+            text: Binding(get: { history.searchText }, set: history.setSearchText),
+            placement: .sidebar,
+            prompt: CarrierCopy.Shared.historySearchPrompt
+        )
+        .searchFocused($isSearchFocused)
+        .onChange(of: history.searchFocusRequest) { isSearchFocused = true }
         .onDeleteCommand { if let record = history.selectedRecord { delete(record) } }
         .onCopyCommand { history.selectedRecord.map { [NSItemProvider(object: $0.text as NSString)] } ?? [] }
         .safeAreaBar(edge: .top, spacing: 0) {
@@ -87,7 +101,13 @@ private struct RecordSelection: Hashable {
 
 private struct ReceivedRecordRow: View, Equatable {
     let record: CarrierRecord
+    let search: RecordSearch
     let showsSourceIdentity: Bool
+    @Environment(\.backgroundProminence) private var backgroundProminence
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.record == rhs.record && lhs.search == rhs.search && lhs.showsSourceIdentity == rhs.showsSourceIdentity
+    }
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
@@ -118,14 +138,36 @@ private struct ReceivedRecordRow: View, Equatable {
     }
 
     /// Two lines at most, so blank lines and the rest of a long text are not laid out.
-    private var preview: String {
-        String(record.text.prefix(160)).split(whereSeparator: \.isNewline).joined(separator: " ")
+    /// While searching, the matches are highlighted and the row starts near the first one.
+    private var preview: AttributedString {
+        guard search.isActive else { return AttributedString(Self.joinedLines(record.text.prefix(160))) }
+        // The selected row is solid accent colour while the list has the focus.
+        let isOnAccent = backgroundProminence == .increased
+        return .highlighting(search.excerpt(of: Self.joinedLines(record.text[...])), color: isOnAccent ? .white.opacity(0.3) : .searchMatch)
+    }
+
+    private static func joinedLines(_ text: Substring) -> String {
+        text.split(whereSeparator: \.isNewline).joined(separator: " ")
     }
 
     private var metadata: String {
         let time = ReceivedTimeText.row(record.createdAt)
         guard let source = record.sourceText(showsIdentity: showsSourceIdentity) else { return time }
         return "\(time) · \(source)"
+    }
+}
+
+private extension Color {
+    static let searchMatch = Color.accentColor.opacity(0.18)
+}
+
+private extension AttributedString {
+    static func highlighting(_ segments: [RecordSearch.Segment], color: Color) -> Self {
+        segments.reduce(into: AttributedString()) { result, segment in
+            var piece = AttributedString(segment.text)
+            if segment.isMatch { piece.backgroundColor = color }
+            result += piece
+        }
     }
 }
 
@@ -159,8 +201,11 @@ struct ReceivedRecordDetail: View {
                 if isEditing {
                     RecordEditorBody(editor: editor)
                 } else {
-                    RecordReadingBody(record: record).id(record.id)
+                    RecordReadingBody(record: record, search: history.search).id(record.id)
                 }
+            } else if history.hasNoSearchResults {
+                // The list says that nothing matches.
+                Color.clear
             } else {
                 EmptyHistoryView(receiver: coordinator.store.v2Receiver)
             }
@@ -246,11 +291,12 @@ private enum RecordTextLayout {
 
 private struct RecordReadingBody: View {
     let record: CarrierRecord
+    let search: RecordSearch
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                Text(verbatim: record.text)
+                Text(AttributedString.highlighting(search.segments(of: record.text), color: .searchMatch))
                     .font(RecordTextLayout.font)
                     .lineSpacing(RecordTextLayout.lineSpacing)
                     .textSelection(.enabled)
@@ -373,10 +419,13 @@ private struct ReceivedAppFilterMenu: View {
     let filter: ReceivedAppFilter
     let onSelect: (ReceivedAppFilter) -> Void
 
+    /// A number badge hides 0, which an app without a match shows.
+    private func count(_ value: Int) -> Text { Text(verbatim: "\(value)") }
+
     var body: some View {
         Menu {
             Picker("按应用筛选", selection: Binding(get: { filter }, set: { onSelect($0) })) {
-                Text("全部应用").badge(options.reduce(0) { $0 + $1.count }).tag(ReceivedAppFilter.all)
+                Text("全部应用").badge(count(options.reduce(0) { $0 + $1.count })).tag(ReceivedAppFilter.all)
                 Divider()
                 ForEach(options.filter { $0.filter != .unrecorded }) { option in
                     Label {
@@ -386,12 +435,12 @@ private struct ReceivedAppFilterMenu: View {
                             Image(nsImage: icon)
                         }
                     }
-                    .badge(option.count)
+                    .badge(count(option.count))
                     .tag(option.filter)
                 }
                 if let unrecorded = options.first(where: { $0.filter == .unrecorded }) {
                     Divider()
-                    Text("未记录应用").badge(unrecorded.count).tag(ReceivedAppFilter.unrecorded)
+                    Text("未记录应用").badge(count(unrecorded.count)).tag(ReceivedAppFilter.unrecorded)
                 }
             }
             .pickerStyle(.inline)

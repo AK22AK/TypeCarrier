@@ -85,6 +85,23 @@ final class ComposerRecordStoreTests: XCTestCase {
         }
     }
 
+    func testEditingHistoryKeepsItsPlaceAndEditingADraftMovesItUp() throws {
+        let directory = try temporaryDirectory()
+        let store = try ComposerRecordStore(directory: directory, now: now, calendar: calendar)
+        for kind in [CarrierRecord.Kind.draft, .outgoing] {
+            let newer = record(kind, date: now.addingTimeInterval(-60))
+            var older = record(kind, date: now.addingTimeInterval(-120))
+            try store.upsert(older, now: now)
+            try store.upsert(newer, now: now)
+            older.updatedAt = now
+            try store.upsert(older, now: now)
+            let expected = kind == .draft ? [older.id, newer.id] : [newer.id, older.id]
+            XCTAssertEqual((kind == .draft ? store.drafts : store.history).map(\.id), expected)
+            let reloaded = try ComposerRecordStore(directory: directory, now: now, calendar: calendar)
+            XCTAssertEqual((kind == .draft ? reloaded.drafts : reloaded.history).map(\.id), expected)
+        }
+    }
+
     func testTimeOptionsUseCreationBoundaryAndHaveNoCountCap() throws {
         for age in SendHistoryRetention.Age.allCases {
             let directory = try temporaryDirectory()

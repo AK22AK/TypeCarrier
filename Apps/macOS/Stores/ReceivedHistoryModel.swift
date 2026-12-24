@@ -34,6 +34,11 @@ final class ReceivedHistoryModel: ObservableObject {
     @Published private(set) var ambiguousSourceNames: Set<String> = []
     /// Not remembered across launches.
     @Published private(set) var appFilter: ReceivedAppFilter = .all
+    /// Combined with the app filter. Not remembered across launches.
+    @Published private(set) var searchText = ""
+    private(set) var search = RecordSearch("")
+    /// Changes when the search field should take the focus (⌘F).
+    @Published private(set) var searchFocusRequest = 0
     @Published private(set) var selectedID: UUID?
     /// Changes when a selection was refused (unsaved edits kept), so the list shows the old one again.
     @Published private(set) var selectionRevision = 0
@@ -73,6 +78,9 @@ final class ReceivedHistoryModel: ObservableObject {
         records.first { $0.id == selectedID } ?? (editor.recordID != nil && editor.recordID == selectedID ? editor.targetRecord : nil)
     }
 
+    /// There are records, but none match the search.
+    var hasNoSearchResults: Bool { search.isActive && records.isEmpty && !allRecords.isEmpty }
+
     func select(_ id: UUID?) {
         // A pruned row must not dismiss its still-visible draft.
         if id == nil, editor.recordID == selectedID { return }
@@ -97,7 +105,7 @@ final class ReceivedHistoryModel: ObservableObject {
     /// it shows, after any unsaved edit is resolved (cancelling keeps the old filter).
     func selectFilter(_ filter: ReceivedAppFilter) {
         guard filter != appFilter else { return }
-        let shown = allRecords.filter(filter.matches)
+        let shown = search.filter(allRecords.filter(filter.matches))
         if let selectedID, shown.contains(where: { $0.id == selectedID }) {
             appFilter = filter
             refreshVisible()
@@ -111,9 +119,25 @@ final class ReceivedHistoryModel: ObservableObject {
         }
     }
 
+    /// Same selection rule as the filter, but typing never asks about unsaved edits: the record
+    /// being edited stays on the right until another one is chosen.
+    func setSearchText(_ text: String) {
+        guard text != searchText else { return }
+        searchText = text
+        // The list is narrower than a phone; this fits its minimum width.
+        let search = RecordSearch(text, columnsPerLine: 22)
+        guard search != self.search else { return }
+        self.search = search
+        updateFilterOptions()
+        refreshVisible()
+        ensureSelection()
+    }
+
+    func focusSearch() { searchFocusRequest &+= 1 }
+
     private func update(_ records: [CarrierRecord]) {
         allRecords = records.filter { $0.kind == .incoming }.sorted { $0.createdAt > $1.createdAt }
-        filterOptions = ReceivedAppFilterOption.options(for: allRecords)
+        updateFilterOptions()
         ambiguousSourceNames = Self.sourceNamesUsedByMoreThanOneDevice(allRecords)
         // Back to every app once the chosen app has no records left, or only one app remains
         // (the menu is hidden then, so the filter could not be cleared).
@@ -125,8 +149,18 @@ final class ReceivedHistoryModel: ObservableObject {
         ensureSelection(near: previousIndex)
     }
 
+    /// Always the same apps in the same order; while searching, each count is what choosing it shows.
+    private func updateFilterOptions() {
+        var options = ReceivedAppFilterOption.options(for: allRecords)
+        if search.isActive {
+            let counts = Dictionary(grouping: search.filter(allRecords), by: ReceivedAppFilter.key).mapValues(\.count)
+            for index in options.indices { options[index].count = counts[options[index].filter] ?? 0 }
+        }
+        filterOptions = options
+    }
+
     private func refreshVisible() {
-        records = appFilter == .all ? allRecords : allRecords.filter(appFilter.matches)
+        records = search.filter(appFilter == .all ? allRecords : allRecords.filter(appFilter.matches))
         groups = ReceivedRecordTimeGroup.group(records)
     }
 

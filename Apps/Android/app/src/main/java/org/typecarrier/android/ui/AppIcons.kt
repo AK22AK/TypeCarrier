@@ -17,6 +17,7 @@ import androidx.compose.material.icons.outlined.IosShare
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.KeyboardHide
 import androidx.compose.material.icons.outlined.MoreHoriz
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -74,6 +75,9 @@ object AppIcons {
 
     /** `doc.on.doc` */
     val Copy: ImageVector = Icons.Outlined.ContentCopy
+
+    /** `magnifyingglass` — history search. */
+    val Search: ImageVector = Icons.Outlined.Search
 
     /** `trash` — clearing text, deleting a record, clearing a list. */
     val Delete: ImageVector = Icons.Outlined.Delete

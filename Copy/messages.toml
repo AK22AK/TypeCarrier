@@ -237,3 +237,17 @@ text = "系统名称太长，已截短使用，可以改成短一点的名字。
 [receiver.record.pasteFailed]
 note = "接收列表里的状态标签：文本已收到，但自动粘贴失败。粘贴结果只在接收端可见，不回传给手机。"
 text = "粘贴失败"
+
+# ---------------------------------------------------------------- 两端：历史搜索
+
+[shared.history.searchPrompt]
+note = "历史页搜索框的占位文字。"
+text = "搜索"
+
+[shared.history.searchNoResults]
+note = "有记录，但没有一条匹配搜索词时，列表位置的空状态。草稿和历史共用。"
+text = "没有匹配的记录"
+
+[shared.history.searchResultsTitle]
+note = "搜索时手机历史页的标题，代替平时的标题：结果同时来自草稿和历史。"
+text = "搜索结果"
