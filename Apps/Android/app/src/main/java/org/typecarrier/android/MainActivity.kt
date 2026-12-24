@@ -15,6 +15,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.core.content.ContextCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
@@ -39,6 +40,7 @@ class MainActivity : ComponentActivity() {
         installSplashScreen()
         super.onCreate(savedInstanceState)
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        requestHighestRefreshRate()
         val viewModel = holder.composer
         val appearances = viewModel.uiState.map { it.appearance }.distinctUntilChanged()
         setContent {
@@ -56,6 +58,12 @@ class MainActivity : ComponentActivity() {
                 TypeCarrierApp(viewModel = viewModel)
             }
         }
+    }
+
+    /** Some phones scroll apps that do not ask at 90 Hz on a 120 Hz screen. The system still decides, as when saving power. */
+    private fun requestHighestRefreshRate() {
+        val highest = ContextCompat.getDisplayOrDefault(this).supportedModes.maxOfOrNull { it.refreshRate } ?: return
+        window.attributes = window.attributes.apply { preferredRefreshRate = highest }
     }
 
     private fun showSystemBars(dark: Boolean) {
