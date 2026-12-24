@@ -188,6 +188,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.PopupProperties
 import androidx.core.content.FileProvider
 import androidx.lifecycle.Lifecycle
@@ -2239,8 +2240,8 @@ private fun List<HistorySection>.sectionAt(itemIndex: Int): HistorySection? {
 private fun HistorySectionHeader(title: String, isFirst: Boolean) {
     Text(
         title,
-        // As large as the row text and heavier, as on iOS.
-        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+        // Larger than the row text (16sp): some phones' fonts hardly show the heavier weight.
+        style = MaterialTheme.typography.titleMedium.copy(fontSize = 18.sp, fontWeight = FontWeight.Bold),
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier
             // The top bar already leaves room above the first one.
