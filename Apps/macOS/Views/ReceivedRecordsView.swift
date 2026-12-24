@@ -166,7 +166,13 @@ struct ReceivedRecordDetail: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .onGeometryChange(for: CGFloat.self, of: \.size.width) { width = $0 }
+        // Not onGeometryChange: when the window first opens, the width goes 490, 220, 490 within one
+        // layout and that never reports the last change, which left the title cut short.
+        .background {
+            GeometryReader { proxy in
+                Color.clear.onChange(of: proxy.size.width, initial: true) { width = $1 }
+            }
+        }
         .toolbar {
             ToolbarItem(placement: .navigation) {
                 if let record = history.selectedRecord {
