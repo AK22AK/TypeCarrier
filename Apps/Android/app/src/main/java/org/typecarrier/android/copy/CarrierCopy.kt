@@ -286,7 +286,7 @@ object CarrierCopy {
 
     object Shared {
         /**
-         * 设置里“本机名称”一栏下方的说明。发送端和接收端都有这一栏。
+         * 连接页“本机”一组里名称的说明：手机写在组下方，Mac 收在名称旁的说明图标里。
          * Key: shared.deviceName.footer
          */
         const val deviceNameFooter: String = "已配对的设备会看到这个名称。"

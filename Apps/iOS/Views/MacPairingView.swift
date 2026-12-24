@@ -1,9 +1,11 @@
 import SwiftUI
 import TypeCarrierCore
 
-/// The devices list, the same on Android: paired computers with their connection status; computers
-/// nearby that can be paired, only while there are any; and adding a computer by address.
+/// The connections page, the same on Android: paired computers with their connection status;
+/// computers nearby that can be paired, only while there are any; adding a computer by address;
+/// and this phone's name, in a "本机" section like the Mac's connections page.
 struct MacPairingView: View {
+    @ObservedObject var store: ComposerStore
     @ObservedObject var client: CarrierV2Client
     @State private var managedDevice: CarrierV2PairedDevice?
     /// Removing deletes the pairing, unlike disconnecting, so it waits for a confirmation.
@@ -72,9 +74,32 @@ struct MacPairingView: View {
                 }
                     .disabled(client.pairing.map(Self.isInProgress) ?? false)
             }
+
+            Section {
+                NavigationLink {
+                    DeviceNameEditorView(
+                        effectiveName: store.senderDisplayName,
+                        customName: store.customSenderDisplayName,
+                        systemName: store.systemSenderDisplayName,
+                        onSave: store.setCustomSenderDisplayName
+                    )
+                } label: {
+                    LabeledContent("名称") {
+                        Text(store.senderDisplayName)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .accessibilityIdentifier("senderEffectiveName")
+                    }
+                }
+                .disabled(store.sendState == .sending)
+            } header: {
+                Text("本机")
+            } footer: {
+                Text(deviceNameFooter)
+            }
         }
         .softTopScrollEdge()
-        .navigationTitle("设备")
+        .navigationTitle("连接")
         .navigationBarTitleDisplayMode(.inline)
         .confirmationDialog(
             managedDevice?.deviceName ?? "",
@@ -120,6 +145,13 @@ struct MacPairingView: View {
             client.endSearchHold()
             if case .failed = client.pairing { client.dismissPairingResult() }
         }
+    }
+
+    private var deviceNameFooter: String {
+        guard store.customSenderDisplayName.isEmpty else { return CarrierCopy.Shared.deviceNameFooter }
+        if store.systemDeviceNameIsTruncated { return CarrierCopy.Shared.deviceNameSystemNameTruncated }
+        if store.systemDeviceNameIsGeneric { return CarrierCopy.Shared.deviceNameGenericSystemName }
+        return CarrierCopy.Shared.deviceNameFooter
     }
 
     /// A paired computer. Its status mark is the header's; tap or swipe to manage it.

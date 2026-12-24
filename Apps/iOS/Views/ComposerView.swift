@@ -98,7 +98,7 @@ struct ComposerView: View {
                 case .debugFeatures:
                     DebugFeaturesView(store: store)
                 case .macs:
-                    MacPairingView(client: store.carrierService)
+                    MacPairingView(store: store, client: store.carrierService)
                 }
             }
             // 首页一直保留系统导航栏（标题为空、inline），不随路由隐藏/显示，
@@ -553,7 +553,7 @@ struct ComposerView: View {
             Button {
                 open(.macs)
             } label: {
-                Label("设备", systemImage: "desktopcomputer")
+                Label("连接", systemImage: "desktopcomputer")
             }
 
             Button {
@@ -1891,35 +1891,8 @@ private struct ComposerSettingsView: View {
     @AppStorage(ComposerPreferenceKeys.showsHideKeyboardButton) private var showsHideKeyboardButton = false
     @AppStorage(ComposerPreferenceKeys.targetWhileTyping) private var targetWhileTyping = TargetWhileTyping.button
 
-    private var deviceNameFooter: String {
-        guard store.customSenderDisplayName.isEmpty else { return CarrierCopy.Shared.deviceNameFooter }
-        if store.systemDeviceNameIsTruncated { return CarrierCopy.Shared.deviceNameSystemNameTruncated }
-        if store.systemDeviceNameIsGeneric { return CarrierCopy.Shared.deviceNameGenericSystemName }
-        return CarrierCopy.Shared.deviceNameFooter
-    }
-
     var body: some View {
         List {
-            Section {
-                NavigationLink {
-                    DeviceNameEditorView(
-                        effectiveName: store.senderDisplayName,
-                        customName: store.customSenderDisplayName,
-                        systemName: store.systemSenderDisplayName,
-                        onSave: store.setCustomSenderDisplayName
-                    )
-                } label: {
-                    Text(store.senderDisplayName)
-                        .lineLimit(2)
-                        .accessibilityIdentifier("senderEffectiveName")
-                }
-                .disabled(store.sendState == .sending)
-            } header: {
-                Text("本机名称")
-            } footer: {
-                Text(deviceNameFooter)
-            }
-
             Section {
                 Toggle("启动时进入输入状态", isOn: $launchesIntoInputMode)
             } footer: {
@@ -2797,7 +2770,7 @@ private extension CarrierRecord.Kind {
 /// Edits this device's name: the same fields and actions as the Mac and Android editors. The field
 /// starts with the name in use. "使用系统名称" (only while a custom name is set) only fills the field;
 /// like any edit, it takes effect on 保存, and leaving the page keeps the old name.
-private struct DeviceNameEditorView: View {
+struct DeviceNameEditorView: View {
     let effectiveName: String
     let customName: String
     let systemName: String

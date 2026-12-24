@@ -350,7 +350,6 @@ fun TypeCarrierApp(viewModel: AndroidComposerViewModel) {
                 SettingsScreen(
                 state = state,
                     onBack = { navController.popBackStack() },
-                onSenderDisplayNameChange = viewModel::updateSenderDisplayName,
                 onLaunchesIntoInputModeChange = viewModel::updateLaunchesIntoInputMode,
                 onLongPressSendsReturnChange = viewModel::updateLongPressSendsReturn,
                 onSendWithReturnGestureChange = viewModel::updateSendWithReturnGesture,
@@ -374,6 +373,7 @@ fun TypeCarrierApp(viewModel: AndroidComposerViewModel) {
                     onManualHostChange = viewModel::updateManualHost,
                     onManualPortChange = viewModel::updateManualPort,
                     onConnectManual = viewModel::connectManualAddress,
+                    onSenderDisplayNameChange = viewModel::updateSenderDisplayName,
                 )
             }
 
@@ -846,7 +846,7 @@ private fun HeaderActions(
         ) {
             CompactMenuItem(
                 icon = AppIcons.Device,
-                text = "设备",
+                text = "连接",
                 onClick = {
                     onDismissMenu()
                     onOpenConnection()
@@ -1015,8 +1015,9 @@ private fun ConnectionFailureNotice(message: String?) {
 }
 
 /**
- * The devices list, the same on iOS: paired computers with their connection status; computers
- * nearby that can be paired, only while there are any; and adding a computer by address.
+ * The connections page, the same on iOS: paired computers with their connection status;
+ * computers nearby that can be paired, only while there are any; adding a computer by address;
+ * and this phone's name, in a "本机" section like the Mac's connections page.
  */
 @Composable
 private fun DevicesScreen(
@@ -1031,6 +1032,7 @@ private fun DevicesScreen(
     onManualHostChange: (String) -> Unit,
     onManualPortChange: (String) -> Unit,
     onConnectManual: () -> Unit,
+    onSenderDisplayNameChange: (String) -> Unit,
 ) {
     // Keep searching while the list is open, and search again if the last search timed out.
     DisposableEffect(Unit) {
@@ -1038,11 +1040,13 @@ private fun DevicesScreen(
         onDispose { onHidden() }
     }
     var showsManualAdd by remember { mutableStateOf(false) }
+    var editingName by remember { mutableStateOf(false) }
+    val effectiveName = state.senderDisplayName.ifBlank { state.deviceName }
     val nearby = state.services.filter { service -> state.trustedMacs.none { it.matchesReceiver(service) } }
     val pairingInProgress = state.pairingPrompt != null ||
         (state.isBusy && state.selectedMac?.let { selected -> state.trustedMacs.none { it.matchesReceiver(selected) } } == true)
 
-    ScreenScaffold(title = "设备", onBack = onBack) {
+    ScreenScaffold(title = "连接", onBack = onBack) {
         PairingStatus(state)
 
         if (state.trustedMacs.isNotEmpty()) {
@@ -1100,6 +1104,50 @@ private fun DevicesScreen(
                 Text("手动添加设备", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodyLarge)
             }
         }
+
+        DeviceSection(
+            header = "本机",
+            footer = when {
+                state.senderDisplayName.isNotBlank() -> CarrierCopy.Shared.deviceNameFooter
+                state.deviceNameIsTruncated -> CarrierCopy.Shared.deviceNameSystemNameTruncated
+                state.deviceNameIsGeneric -> CarrierCopy.Shared.deviceNameGenericSystemName
+                else -> CarrierCopy.Shared.deviceNameFooter
+            },
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(enabled = !state.isBusy, onClickLabel = "编辑本机名称") { editingName = true }
+                    .padding(horizontal = 16.dp, vertical = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text("名称", style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    effectiveName,
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.End,
+                    maxLines = 1,
+                    overflow = TextOverflow.MiddleEllipsis,
+                )
+                Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+
+    if (editingName) {
+        DeviceNameDialog(
+            effectiveName = effectiveName,
+            customName = state.senderDisplayName,
+            systemName = state.deviceName,
+            onSave = { name ->
+                editingName = false
+                name?.let(onSenderDisplayNameChange)
+            },
+            onDismiss = { editingName = false },
+        )
     }
 
     if (showsManualAdd) {
@@ -2325,7 +2373,6 @@ private fun DeviceNameDialog(
 private fun SettingsScreen(
     state: AndroidComposerUiState,
     onBack: () -> Unit,
-    onSenderDisplayNameChange: (String) -> Unit,
     onLaunchesIntoInputModeChange: (Boolean) -> Unit,
     onLongPressSendsReturnChange: (Boolean) -> Unit,
     onSendWithReturnGestureChange: (SendWithReturnGesture) -> Unit,
@@ -2334,42 +2381,7 @@ private fun SettingsScreen(
     onShowsHideKeyboardButtonChange: (Boolean) -> Unit,
     onInputSensingChange: (Boolean) -> Unit,
 ) {
-    var editingName by remember { mutableStateOf(false) }
-    val effectiveName = state.senderDisplayName.ifBlank { state.deviceName }
-
-    if (editingName) {
-        DeviceNameDialog(
-            effectiveName = effectiveName,
-            customName = state.senderDisplayName,
-            systemName = state.deviceName,
-            onSave = { name ->
-                editingName = false
-                name?.let(onSenderDisplayNameChange)
-            },
-            onDismiss = { editingName = false },
-        )
-    }
-
     ScreenScaffold(title = "设置", onBack = onBack) {
-        SettingsGroup(
-            title = "本机名称",
-            footer = when {
-                state.senderDisplayName.isNotBlank() -> CarrierCopy.Shared.deviceNameFooter
-                state.deviceNameIsTruncated -> CarrierCopy.Shared.deviceNameSystemNameTruncated
-                state.deviceNameIsGeneric -> CarrierCopy.Shared.deviceNameGenericSystemName
-                else -> CarrierCopy.Shared.deviceNameFooter
-            },
-        ) {
-            ListItem(
-                headlineContent = { Text(effectiveName, maxLines = 2, overflow = TextOverflow.Ellipsis) },
-                trailingContent = {
-                    Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                },
-                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                modifier = Modifier.clickable(enabled = !state.isBusy, onClickLabel = "编辑本机名称") { editingName = true },
-            )
-        }
-
         SettingsGroup {
             SettingsListItem(
                 headline = "启动时进入输入状态",
