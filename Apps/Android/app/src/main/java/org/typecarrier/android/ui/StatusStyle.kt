@@ -57,6 +57,10 @@ enum class StatusLevel(val color: Color) {
         }
 }
 
+/** [StatusLevel.color], except that the neutral level follows light and dark like other secondary text. */
+val StatusLevel.themedColor: Color
+    @Composable get() = if (this == StatusLevel.Info) MaterialTheme.colorScheme.onSurfaceVariant else color
+
 val AndroidSelfCheckSeverity.statusLevel: StatusLevel
     get() = when (this) {
         AndroidSelfCheckSeverity.Ok -> StatusLevel.Ok
@@ -94,12 +98,12 @@ fun StatusNote(text: String, level: StatusLevel = StatusLevel.Warning, modifier:
     Text(
         text,
         style = MaterialTheme.typography.bodyMedium,
-        color = level.color,
+        color = level.themedColor,
         maxLines = 2,
         overflow = TextOverflow.Ellipsis,
         modifier = modifier
             .fillMaxWidth()
-            .background(level.color.copy(alpha = 0.12f), RoundedCornerShape(16.dp))
+            .background(level.themedColor.copy(alpha = 0.12f), RoundedCornerShape(16.dp))
             .padding(horizontal = 14.dp, vertical = 10.dp),
     )
 }

@@ -1,9 +1,11 @@
 import SwiftUI
 import TypeCarrierCore
 
-/// The devices list, the same on Android: paired computers with their connection status; computers
-/// nearby that can be paired, only while there are any; and adding a computer by address.
+/// The connections page, the same on Android: paired computers with their connection status;
+/// computers nearby that can be paired, only while there are any; adding a computer by address;
+/// and this phone's name, in a "本机" section like the Mac's connections page.
 struct MacPairingView: View {
+    @ObservedObject var store: ComposerStore
     @ObservedObject var client: CarrierV2Client
     @State private var managedDevice: CarrierV2PairedDevice?
     /// Removing deletes the pairing, unlike disconnecting, so it waits for a confirmation.
@@ -72,9 +74,32 @@ struct MacPairingView: View {
                 }
                     .disabled(client.pairing.map(Self.isInProgress) ?? false)
             }
+
+            Section {
+                NavigationLink {
+                    DeviceNameEditorView(
+                        effectiveName: store.senderDisplayName,
+                        customName: store.customSenderDisplayName,
+                        systemName: store.systemSenderDisplayName,
+                        onSave: store.setCustomSenderDisplayName
+                    )
+                } label: {
+                    LabeledContent("名称") {
+                        Text(store.senderDisplayName)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .accessibilityIdentifier("senderEffectiveName")
+                    }
+                }
+                .disabled(store.sendState == .sending)
+            } header: {
+                Text("本机")
+            } footer: {
+                Text(deviceNameFooter)
+            }
         }
         .softTopScrollEdge()
-        .navigationTitle("设备")
+        .navigationTitle("连接")
         .navigationBarTitleDisplayMode(.inline)
         .confirmationDialog(
             managedDevice?.deviceName ?? "",
@@ -85,7 +110,7 @@ struct MacPairingView: View {
             if isDisconnected(device) {
                 Button("连接") { client.reconnect(deviceID: device.deviceID) }
             } else {
-                Button("断开") { client.disconnect(deviceID: device.deviceID) }
+                Button(disconnectTitle(device)) { client.disconnect(deviceID: device.deviceID) }
             }
             Button("移除", role: .destructive) { removalCandidate = device }
         }
@@ -112,7 +137,7 @@ struct MacPairingView: View {
             }
             .disabled(manualHost.trimmingCharacters(in: .whitespaces).isEmpty)
         } message: {
-            Text("附近找不到设备时，输入电脑端 TypeCarrier“高级信息”里的地址和端口。")
+            Text("附近找不到设备时，输入电脑端 TypeCarrier“本机”里的地址和端口。")
         }
         // Keep searching while the list is open, and search again if the last search timed out.
         .onAppear { client.beginSearchHold() }
@@ -120,6 +145,13 @@ struct MacPairingView: View {
             client.endSearchHold()
             if case .failed = client.pairing { client.dismissPairingResult() }
         }
+    }
+
+    private var deviceNameFooter: String {
+        guard store.customSenderDisplayName.isEmpty else { return CarrierCopy.Shared.deviceNameFooter }
+        if store.systemDeviceNameIsTruncated { return CarrierCopy.Shared.deviceNameSystemNameTruncated }
+        if store.systemDeviceNameIsGeneric { return CarrierCopy.Shared.deviceNameGenericSystemName }
+        return CarrierCopy.Shared.deviceNameFooter
     }
 
     /// A paired computer. Its status mark is the header's; tap or swipe to manage it.
@@ -156,7 +188,7 @@ struct MacPairingView: View {
                 Button("连接") { client.reconnect(deviceID: device.deviceID) }
                     .tint(.accentColor)
             } else {
-                Button("断开") { client.disconnect(deviceID: device.deviceID) }
+                Button(disconnectTitle(device)) { client.disconnect(deviceID: device.deviceID) }
                     .tint(.gray)
             }
         }
@@ -164,6 +196,11 @@ struct MacPairingView: View {
 
     private func isDisconnected(_ device: CarrierV2PairedDevice) -> Bool {
         client.disconnectedReceiverIDs.contains(device.deviceID)
+    }
+
+    /// Disconnecting also stops connecting automatically; say only that when it isn't connected now.
+    private func disconnectTitle(_ device: CarrierV2PairedDevice) -> String {
+        rowStatus(device) == .connected ? "断开" : "不再自动连接"
     }
 
     private func rowStatus(_ device: CarrierV2PairedDevice) -> ComposerStore.ConnectionStatus {

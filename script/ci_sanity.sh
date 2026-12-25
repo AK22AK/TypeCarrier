@@ -21,6 +21,19 @@ run_check() {
   fi
 }
 
+check_xcodegen_version() {
+  local expected
+  local actual
+  expected="$(sed -n -E 's/^XCODEGEN_VERSION=(.+)$/\1/p' Configs/xcodegen.env)"
+  actual="$(xcodegen --version 2>/dev/null | sed -n -E 's/^Version: (.+)$/\1/p')"
+  if [[ "$actual" != "$expected" ]]; then
+    echo "XcodeGen is ${actual:-not installed}, Configs/xcodegen.env pins $expected; generated schemes differ between versions."
+    echo "Install the pinned one: export PATH=\"\$(script/install_xcodegen.sh):\$PATH\""
+    echo "Or, to move to $actual, update Configs/xcodegen.env and commit it with the regenerated project."
+    return 1
+  fi
+}
+
 check_project_generation() {
   local before
   local after
@@ -97,7 +110,7 @@ check_mac_record_action_toolbar() {
   block="$(
     awk '
       /^struct ReceivedRecordDetail: View/ { in_block = 1 }
-      /^private struct ReceiverStatusPage: View/ { in_block = 0 }
+      /^private enum RecordTextLayout/ { in_block = 0 }
       in_block { print }
     ' Apps/macOS/Views/ReceivedRecordsView.swift
   )"
@@ -136,13 +149,13 @@ check_mac_main_window_uses_single_scene_path() {
 }
 
 check_mac_connection_management_has_restart_action() {
-  if ! grep -q 'store.restartFromUserAction()' Apps/macOS/Views/ReceiverStatusPage.swift; then
-    echo "Connection management must retain the receiver restart action."
+  if ! grep -q 'store.restartFromUserAction()' Apps/macOS/Views/SettingsDiagnosticsPage.swift; then
+    echo "The diagnostics settings must retain the receiver restart action."
     return 1
   fi
 
   if grep -q 'restartFromUserAction\|pasteTestText\|exportConnectionDiagnosticsToFinder' Apps/macOS/Views/MenuBarContentView.swift; then
-    echo "Restart, test paste, and export belong in management pages, not the menu."
+    echo "Restart, test paste, and export belong in the settings window, not the menu."
     return 1
   fi
 }
@@ -175,6 +188,7 @@ check_clipboard_restore_is_opt_in() {
 }
 
 run_check "Whitespace check" git diff --check
+run_check "XcodeGen matches Configs/xcodegen.env" check_xcodegen_version
 run_check "Generated Xcode project is in sync" check_project_generation
 run_check "Generated copy matches Copy/messages.toml" python3 script/generate_copy.py --check
 run_check "Generated timing matches Configs/timing.toml" python3 script/generate_timing.py --check

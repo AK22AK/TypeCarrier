@@ -6,12 +6,32 @@ enum ComposerPreferenceKeys {
     static let launchesIntoInputMode = "launchesIntoInputMode"
     static let senderDisplayName = "senderDisplayName"
     static let longPressSendsReturn = "longPressSendsReturn"
+    static let sendWithReturnGesture = "sendWithReturnGesture"
+    static let showsKeepScreenOnToggle = "showsKeepScreenOnToggle"
+    static let keepsScreenOn = "keepsScreenOn"
+    static let showsHideKeyboardButton = "showsHideKeyboardButton"
+    static let targetWhileTyping = "targetWhileTyping"
+    static let inputSensing = "inputSensingEnabled"
+    static let appearance = "appearance"
+}
+
+/// Where the send target goes while the keyboard is up.
+enum TargetWhileTyping: String, CaseIterable {
+    /// A Mac button beside history and more; the editor keeps its full height.
+    case button
+    /// The full-width capsule stays under the title; the editor is a capsule shorter.
+    case bar
 }
 
 struct ComposerView: View {
     @Environment(\.colorScheme) private var colorScheme
-    @AppStorage(ComposerPreferenceKeys.launchesIntoInputMode) private var launchesIntoInputMode = true
+    @AppStorage(ComposerPreferenceKeys.launchesIntoInputMode) private var launchesIntoInputMode = false
     @AppStorage(ComposerPreferenceKeys.longPressSendsReturn) private var longPressSendsReturn = false
+    @AppStorage(ComposerPreferenceKeys.sendWithReturnGesture) private var sendWithReturnGesture = SendWithReturnGesture.longPress
+    @AppStorage(ComposerPreferenceKeys.showsKeepScreenOnToggle) private var showsKeepScreenOnToggle = false
+    @AppStorage(ComposerPreferenceKeys.keepsScreenOn) private var keepsScreenOn = false
+    @AppStorage(ComposerPreferenceKeys.showsHideKeyboardButton) private var showsHideKeyboardButton = false
+    @AppStorage(ComposerPreferenceKeys.targetWhileTyping) private var targetWhileTyping = TargetWhileTyping.button
     @StateObject private var store = ComposerStore()
     @State private var isEditorFocused = false
     private enum Route: Hashable {
@@ -21,13 +41,16 @@ struct ComposerView: View {
     @State private var navigationPath: [Route] = []
     @State private var contentWidth: CGFloat = 0
     @State private var isHeaderCollapsed = false
+    @State private var showsTargetPopover = false
     @State private var pendingEditorRefocus = false
     @State private var hasRequestedInitialEditorFocus = false
+    @State private var shortNotice: ComposerStore.OperationNotice?
+    @State private var shortNoticeTask: Task<Void, Never>?
 
     init() {
         let launchesIntoInputMode = UserDefaults.standard.object(
             forKey: ComposerPreferenceKeys.launchesIntoInputMode
-        ) as? Bool ?? true
+        ) as? Bool ?? false
         _isHeaderCollapsed = State(initialValue: launchesIntoInputMode)
     }
 
@@ -39,6 +62,13 @@ struct ComposerView: View {
 
                 VStack(spacing: 18) {
                     header
+                    // The send target: a full-width capsule under the title. While typing it folds
+                    // into a toolbar button so the editor keeps its height, unless the person
+                    // chose to keep it (a shorter editor for an always visible target).
+                    if !isHeaderCollapsed || targetWhileTyping == .bar {
+                        targetCapsule
+                            .padding(.top, isHeaderCollapsed ? 0 : -8)
+                    }
                     pairingPrompt
                     connectionFailureNotice
                     editor
@@ -49,6 +79,14 @@ struct ComposerView: View {
                 .padding(.bottom, 18)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { contentWidth = $0 }
+                .onChange(of: store.connectionStatus, initial: true) { _, status in
+                    // First launches open on the full header, so the brand is seen. Once a Mac has
+                    // connected, the app opens ready to type, unless the person chose otherwise.
+                    let defaults = UserDefaults.standard
+                    if status == .connected, defaults.object(forKey: ComposerPreferenceKeys.launchesIntoInputMode) == nil {
+                        launchesIntoInputMode = true
+                    }
+                }
             }
             .navigationDestination(for: Route.self) { route in
                 switch route {
@@ -61,7 +99,7 @@ struct ComposerView: View {
                 case .debugFeatures:
                     DebugFeaturesView(store: store)
                 case .macs:
-                    MacPairingView(client: store.carrierService)
+                    MacPairingView(store: store, client: store.carrierService)
                 }
             }
             // 首页一直保留系统导航栏（标题为空、inline），不随路由隐藏/显示，
@@ -76,6 +114,20 @@ struct ComposerView: View {
             store.start()
             await requestInitialEditorFocusIfNeeded()
         }
+        .overlay {
+            if let request = store.targetConfirmationRequest {
+                SendTargetConfirmationCard(
+                    request: request,
+                    current: store.selectedTarget,
+                    others: store.connectedReceivers.filter { $0.id != store.selectedTarget?.id },
+                    label: receiverLabel,
+                    onPick: { store.confirmSend(to: $0, request: request) },
+                    onCancel: { store.targetConfirmationRequest = nil }
+                )
+                .transition(.opacity.combined(with: .scale(scale: 0.96)))
+            }
+        }
+        .animation(.easeOut(duration: 0.18), value: store.targetConfirmationRequest)
         .alert(
             "草稿箱已满",
             isPresented: Binding(
@@ -96,8 +148,11 @@ struct ComposerView: View {
         .onChange(of: isEditorFocused) { _, isFocused in
             if isFocused {
                 collapseHeaderForEditing()
-            } else if !pendingEditorRefocus {
-                restoreHeaderAfterEditing()
+            } else {
+                store.saveEditorTextNow()
+                if !pendingEditorRefocus {
+                    restoreHeaderAfterEditing()
+                }
             }
         }
         .onChange(of: store.editorResetGeneration) { oldValue, newValue in
@@ -106,6 +161,33 @@ struct ComposerView: View {
             }
 
             restoreEditorFocusAfterRebuild()
+        }
+        // The screen stays on only while the toggle is both shown on the home screen and on.
+        // iOS honours this only while the app is in the foreground, so no other handling is needed.
+        .onAppear { applyScreenStaysOn() }
+        .onChange(of: showsKeepScreenOnToggle) { _, _ in applyScreenStaysOn() }
+        .onChange(of: keepsScreenOn) { _, _ in applyScreenStaysOn() }
+        .onChange(of: store.operationNotice) { _, notice in
+            if let notice { showShortNotice(notice) }
+        }
+    }
+
+    private func applyScreenStaysOn() {
+        UIApplication.shared.isIdleTimerDisabled = showsKeepScreenOnToggle && keepsScreenOn
+    }
+
+    /// Shows a one-line notice above the footer for a moment (the Android Toast's counterpart).
+    private func showShortNotice(_ text: String) {
+        showShortNotice(ComposerStore.OperationNotice(text: text))
+    }
+
+    private func showShortNotice(_ notice: ComposerStore.OperationNotice) {
+        shortNoticeTask?.cancel()
+        withAnimation(.snappy(duration: 0.2)) { shortNotice = notice }
+        shortNoticeTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled else { return }
+            withAnimation(.snappy(duration: 0.2)) { shortNotice = nil }
         }
     }
 
@@ -118,95 +200,294 @@ struct ComposerView: View {
                     .glassEffect(.regular.interactive(), in: .circle)
                     .accessibilityHidden(true)
 
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("TypeCarrier")
-                        .font(.system(size: 34, weight: .bold))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.82)
-
-                    targetRow(fontSize: 17)
-                }
+                Text("TypeCarrier")
+                    .font(.system(size: 34, weight: .bold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.82)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
-    /// 编辑时 header 收起，品牌和设备行移到系统导航栏的标题位。
+    /// 编辑时 header 收起，品牌移到系统导航栏的标题位，发送目标收成右侧的一个按钮。
     @ToolbarContentBuilder
     private var homeToolbar: some ToolbarContent {
         if navigationPath.isEmpty {
             ToolbarItem(placement: .title) {
                 Text("TypeCarrier")
-                    .font(.system(size: 22, weight: .bold))
+                    .font(.system(size: 26, weight: .bold))
                     .lineLimit(1)
-                    .opacity(isHeaderCollapsed ? 1 : 0)
-                    .allowsHitTesting(isHeaderCollapsed)
-                    .accessibilityHidden(!isHeaderCollapsed)
-            }
-
-            ToolbarItem(placement: .subtitle) {
-                targetRow(fontSize: 13)
-                    .frame(width: compactTargetRowWidth, alignment: .leading)
+                    // The bar's title margin is narrower than the page's 20pt inset, so the title
+                    // stood about 3pt left of the cards below. Nudged onto their edge, plus a point
+                    // because a rounded card's edge reads further in than a straight letter stem.
+                    .padding(.leading, 4)
+                    // The toolbar sizes the title while connecting, when the retry button is still
+                    // there, and does not grow it back afterwards; its own width keeps it whole.
+                    .fixedSize()
                     .opacity(isHeaderCollapsed ? 1 : 0)
                     .allowsHitTesting(isHeaderCollapsed)
                     .accessibilityHidden(!isHeaderCollapsed)
             }
         }
 
-        ToolbarItemGroup(placement: .topBarTrailing) {
-            headerActions
+        // While typing the target capsule folds into a button beside history and more, so the
+        // editor keeps its height; tapping it shows the device and the app.
+        // Retry and the target button are one slot: with no receiver to target it offers retry.
+        if navigationPath.isEmpty && isHeaderCollapsed && targetWhileTyping == .button && !store.canRestartConnection {
+            ToolbarItem(placement: .topBarTrailing) {
+                targetButton
+            }
         }
-        .sharedBackgroundVisibility(.visible)
+
+        if store.canRestartConnection {
+            ToolbarItem(placement: .topBarTrailing) {
+                restartConnectionButton
+            }
+        }
+
+        ToolbarItem(placement: .topBarTrailing) {
+            // 角标挂在图标上，和 Android 的 Material 角标一样压住右上角一块。
+            historyButton
+        }
+
+        ToolbarItem(placement: .topBarTrailing) {
+            moreMenu
+        }
     }
 
-    private var compactTargetRowWidth: CGFloat {
-        max(0, contentWidth - (store.canRestartConnection ? 212 : 168))
+    /// The send target as one full-width capsule: the device on the leading edge, the app a paste
+    /// would land in on the trailing edge, so names of any length meet in the middle. With two or
+    /// more receivers connected the capsule opens the target menu; the chevron sits right after
+    /// the device name because only the device can be switched. The app is information.
+    @ViewBuilder
+    /// Tappable whenever a receiver is connected, like the folded button: the bubble shows the full
+    /// device and app names the capsule may shorten, and switches devices when there are several.
+    private var targetCapsule: some View {
+        if store.connectionStatus == .connected {
+            Button {
+                showsTargetPopover = true
+            } label: {
+                targetCapsuleContent(showsChevron: store.showsTargetPicker, isInteractive: true)
+            }
+            .buttonStyle(.plain)
+            .targetPopover(isPresented: $showsTargetPopover) { targetPopoverContent }
+            .accessibilityLabel(targetAccessibilityLabel)
+            .accessibilityHint(store.showsTargetPicker ? "切换已连接的设备" : "查看完整的设备名和应用名")
+            .accessibilityIdentifier("receiverTargetPicker")
+        } else {
+            targetCapsuleContent(showsChevron: false, isInteractive: false)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(targetAccessibilityLabel)
+                .accessibilityIdentifier("connectionStatusText")
+        }
     }
 
-    private func targetRow(fontSize: CGFloat) -> some View {
-        HStack(spacing: fontSize > 15 ? 7 : 5) {
-            ConnectionStatusIndicator(status: store.connectionStatus)
-                .id(store.connectionStatus)
-                .fixedSize()
+    /// The app part of the target, or "已锁屏"; nil before the receiver reports one.
+    private var targetAppName: String? {
+        guard store.connectionStatus == .connected, let target = store.deliveryTarget else { return nil }
+        return target.state == .locked ? CarrierCopy.Sender.targetLocked : target.appName
+    }
 
-            Group {
-                if store.showsTargetPicker {
-                    Menu {
-                        ForEach(store.connectedReceivers) { peer in
-                            Button {
-                                store.selectReceiver(peer)
-                            } label: {
-                                Label(receiverLabel(peer), systemImage: store.targetSelection.selectedID == peer.id ? "checkmark" : "desktopcomputer")
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 6) {
-                            Text(store.headerStatusText)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 11, weight: .semibold))
-                                .fixedSize()
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("发送目标，\(store.headerAccessibilityText)")
-                    .accessibilityHint("切换已连接的设备")
-                    .accessibilityIdentifier("receiverTargetPicker")
-                } else {
-                    Text(store.headerStatusText)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .accessibilityLabel(store.headerAccessibilityText)
-                        .accessibilityIdentifier("connectionStatusText")
+    private var targetIsLocked: Bool {
+        store.deliveryTarget?.state == .locked
+    }
+
+    private var targetAccessibilityLabel: String {
+        "发送目标，\(store.headerAccessibilityText)\(targetAppName.map { "，粘贴到 \($0)" } ?? "")"
+    }
+
+    private func targetCapsuleContent(showsChevron: Bool, isInteractive: Bool) -> some View {
+        targetCapsuleRow(showsChevron: showsChevron)
+            .padding(.leading, 12)
+            .padding(.trailing, 14)
+            .frame(height: 36)
+            .frame(maxWidth: .infinity)
+            .contentShape(Capsule())
+            .glassEffect(isInteractive ? .regular.interactive() : .regular, in: .capsule)
+    }
+
+    private func targetCapsuleRow(showsChevron: Bool) -> some View {
+        TargetSplitLayout(spacing: 12) {
+            HStack(spacing: 6) {
+                ConnectionStatusIndicator(status: store.connectionStatus)
+                    .id(store.connectionStatus)
+                    .fixedSize()
+
+                Text(store.headerStatusText)
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    // Long device names keep both ends, as everywhere else device names are shown.
+                    .truncationMode(.middle)
+
+                if showsChevron {
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(.secondary)
+                        .fixedSize()
                 }
             }
-            .font(.system(size: fontSize, weight: .medium))
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
-            .truncationMode(.tail)
-            .layoutPriority(1)
+
+            if let app = targetAppName {
+                HStack(spacing: 6) {
+                    if targetIsLocked {
+                        Image(systemName: "lock.fill")
+                            .font(.system(size: 12, weight: .semibold))
+                    } else {
+                        TargetAppBadge(name: app, size: 18)
+                    }
+                    Text(app)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                .foregroundStyle(.secondary)
+            }
+        }
+        .font(.system(size: 15, weight: .medium))
+    }
+
+    /// The target bubble, shared by the capsule and the folded button, with its arrow on the
+    /// control that opened it. Devices are the rows; the chosen one says below its name where the
+    /// text lands, so it reads top-down: device, then app.
+    private var targetPopoverContent: some View {
+        let peers = store.showsTargetPicker ? store.connectedReceivers : []
+        return VStack(spacing: 0) {
+            if peers.isEmpty {
+                targetPopoverRow(name: store.headerStatusText, isSelected: true, action: nil)
+            } else {
+                ForEach(Array(peers.enumerated()), id: \.element.id) { index, peer in
+                    if index > 0 {
+                        Divider().padding(.leading, 48)
+                    }
+                    targetPopoverRow(
+                        name: receiverLabel(peer),
+                        isSelected: store.targetSelection.selectedID == peer.id
+                    ) {
+                        store.selectReceiver(peer)
+                    }
+                }
+            }
+        }
+        .padding(.vertical, 6)
+        .frame(width: targetPopoverWidth(peers: peers))
+    }
+
+    /// Just wide enough for the longest device name on one line, so names wrap only when even the
+    /// widest bubble (the content width) cannot hold them; never narrower than a comfortable minimum.
+    private func targetPopoverWidth(peers: [CarrierPeer]) -> CGFloat {
+        func width(_ text: String, size: CGFloat, weight: UIFont.Weight) -> CGFloat {
+            ceil((text as NSString).size(withAttributes: [.font: UIFont.systemFont(ofSize: size, weight: weight)]).width)
+        }
+        let selectedID = store.targetSelection.selectedID
+        let names: [(String, Bool)] = peers.isEmpty
+            ? [(store.headerStatusText, true)]
+            : peers.map { (receiverLabel($0), $0.id == selectedID) }
+        var textWidth = names.map { width($0.0, size: 17, weight: $0.1 ? .semibold : .regular) }.max() ?? 0
+        if let app = targetAppName {
+            // "粘贴到 [mark] app" or "🔒 已锁屏", spaced as in `targetPasteLine`.
+            let line = targetIsLocked
+                ? 13 + 6 + width(app, size: 15, weight: .regular)
+                : width(CarrierCopy.Sender.targetPasteInto, size: 15, weight: .regular) + 6 + 20 + 6 + width(app, size: 15, weight: .regular)
+            textWidth = max(textWidth, line)
+        }
+        // Row insets 16 + 16, the checkmark column 20 and its gap 12, plus slack: SwiftUI lays the
+        // same string out a few points wider than UIKit measures it, which would wrap the last word.
+        let ideal = textWidth + 64 + 12
+        let widest = contentWidth > 0 ? contentWidth : 360
+        return min(max(ideal, 220), widest)
+    }
+
+    private func targetPopoverRow(name: String, isSelected: Bool, action: (() -> Void)?) -> some View {
+        Button {
+            action?()
+            showsTargetPopover = false
+        } label: {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Image(systemName: "checkmark")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(.tint)
+                    .opacity(isSelected ? 1 : 0)
+                    .frame(width: 20)
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(name)
+                        .font(.system(size: 17, weight: isSelected ? .semibold : .regular))
+                        .foregroundStyle(.primary)
+                        .lineLimit(2)
+                        .truncationMode(.middle)
+                        .multilineTextAlignment(.leading)
+
+                    if isSelected, let app = targetAppName {
+                        targetPasteLine(app: app)
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
+    /// "粘贴到 [mark] 微信", as in the Mac's history detail; "🔒 已锁屏" when locked.
+    private func targetPasteLine(app: String) -> some View {
+        HStack(spacing: 6) {
+            if targetIsLocked {
+                Image(systemName: "lock.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                Text(app)
+            } else {
+                Text(CarrierCopy.Sender.targetPasteInto)
+                TargetAppBadge(name: app, size: 20)
+                Text(app)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+        }
+        .font(.system(size: 15))
+        .foregroundStyle(.secondary)
+    }
+
+    /// The folded send target: a Mac whose corner shows the app's mark once the receiver reports
+    /// one, and the connection mark until then. Opens the same menu as the capsule.
+    private var targetButton: some View {
+        Button {
+            showsTargetPopover = true
+        } label: {
+            // The Mac glyph is wider than the clock and the ellipsis, so it sits two points
+            // smaller to look the same size beside them.
+            Image(systemName: "desktopcomputer")
+                .font(.system(size: navigationBarIconSize - 2, weight: .medium))
+                .badgeCutout(alignment: .bottomTrailing, size: CGSize(width: 13, height: 13), offset: CGSize(width: 4, height: 3))
+                .overlay(alignment: .bottomTrailing) {
+                    targetButtonCorner
+                        .frame(width: 13, height: 13)
+                        .offset(x: 4, y: 3)
+                }
+                .frame(width: headerActionWidth, height: headerActionHeight)
+                // On the icon rather than the bar button: a bar button's popover grows out of the
+                // toolbar glass over the button, while a view's popover sits below with an arrow.
+                .targetPopover(isPresented: $showsTargetPopover) { targetPopoverContent }
+        }
+        .accessibilityLabel(targetAccessibilityLabel)
+        .accessibilityIdentifier("targetButton")
+    }
+
+    @ViewBuilder
+    private var targetButtonCorner: some View {
+        if let app = targetAppName {
+            if targetIsLocked {
+                Image(systemName: "lock.fill")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(.secondary)
+            } else {
+                TargetAppBadge(name: app, size: 13)
+            }
+        } else {
+            ConnectionStatusIndicator(status: store.connectionStatus)
+                .id(store.connectionStatus)
+                .scaleEffect(0.65)
         }
     }
 
@@ -218,33 +499,62 @@ struct ComposerView: View {
         return peer.displayName + variant + " · " + String(deviceID.suffix(6))
     }
 
-    @ViewBuilder
-    private var headerActions: some View {
-        if store.canRestartConnection {
-            Button {
-                store.restartConnection()
-            } label: {
-                Image(systemName: "arrow.clockwise")
-            }
-            .accessibilityLabel("重试连接")
+    private var restartConnectionButton: some View {
+        Button {
+            store.restartConnection()
+        } label: {
+            // The open arrow reads taller than the closed glyphs, so it sits a point smaller.
+            Image(systemName: "arrow.clockwise")
+                .font(.system(size: navigationBarIconSize - 1, weight: .medium))
+                .frame(width: headerActionWidth, height: headerActionHeight)
         }
+        .accessibilityLabel("重试连接")
+    }
 
+    private var historyButton: some View {
         Button {
             open(.history)
         } label: {
-            HeaderHistoryButtonLabel(
-                badgeText: store.draftBadgeText,
-                width: headerActionWidth,
-                height: headerActionHeight
-            )
+            Image(systemName: "clock.arrow.circlepath")
+                .font(.system(size: navigationBarIconSize, weight: .medium))
+                // Toolbar glass blends each layer on its own, so a badge laid over the clock let
+                // its stroke show through. The badge now lives on the icon and cuts its shape out.
+                .mask {
+                    Rectangle()
+                        .padding(-12)
+                        .overlay(alignment: .topTrailing) {
+                            if store.draftCount > 0 {
+                                DraftCountBadge(count: store.draftCount)
+                                    .padding(1)
+                                    .background(Capsule())
+                                    .alignmentGuide(.top) { $0[VerticalAlignment.center] }
+                                    .alignmentGuide(.trailing) { $0[HorizontalAlignment.center] }
+                                    .offset(x: 5, y: -3)
+                                    .blendMode(.destinationOut)
+                            }
+                        }
+                        .compositingGroup()
+                }
+                .overlay(alignment: .topTrailing) {
+                    if store.draftCount > 0 {
+                        DraftCountBadge(count: store.draftCount)
+                            .alignmentGuide(.top) { $0[VerticalAlignment.center] }
+                            .alignmentGuide(.trailing) { $0[HorizontalAlignment.center] }
+                            .offset(x: 5, y: -3)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .frame(width: headerActionWidth, height: headerActionHeight)
         }
         .accessibilityLabel(historyAccessibilityLabel)
+    }
 
+    private var moreMenu: some View {
         Menu {
             Button {
                 open(.macs)
             } label: {
-                Label("设备", systemImage: "desktopcomputer")
+                Label("连接", systemImage: "desktopcomputer")
             }
 
             Button {
@@ -266,7 +576,8 @@ struct ComposerView: View {
             }
         } label: {
             Image(systemName: "ellipsis.circle")
-                .font(.system(size: 21))
+                .font(.system(size: navigationBarIconSize))
+                .frame(width: headerActionWidth, height: headerActionHeight)
         }
         .accessibilityLabel("更多")
     }
@@ -355,16 +666,7 @@ struct ComposerView: View {
                 ComposerTextView(
                     text: $store.text,
                     isFocused: $isEditorFocused,
-                    onDiagnostic: recordEditorDiagnostic,
-                    onSubmit: {
-                        guard store.canSend else {
-                            return
-                        }
-
-                        performEditorActionPreservingFocus {
-                            store.send(preservesActiveInputSession: true)
-                        }
-                    }
+                    onDiagnostic: recordEditorDiagnostic
                 )
 
                 if store.text.isEmpty {
@@ -550,12 +852,39 @@ struct ComposerView: View {
                 .disabled(!store.canSaveDraft)
                 .accessibilityLabel("保存草稿")
 
+                // Hides the keyboard, which also brings back the full header with the target capsule.
+                if showsHideKeyboardButton && (isEditorFocused || isHeaderCollapsed) {
+                    Button {
+                        pendingEditorRefocus = false
+                        isEditorFocused = false
+                        restoreHeaderAfterEditing()
+                    } label: {
+                        Image(systemName: "keyboard.chevron.compact.down")
+                            .font(.system(size: 15, weight: .semibold))
+                            .frame(width: footerControlHeight, height: footerControlHeight)
+                            .glassEffect(.regular.interactive(), in: .circle)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("收起键盘")
+                }
+
                 Spacer(minLength: 0)
+
+                if showsKeepScreenOnToggle {
+                    KeepScreenOnToggle(isOn: keepsScreenOn, size: footerControlHeight) {
+                        keepsScreenOn.toggle()
+                        showShortNotice(keepsScreenOn
+                                        ? CarrierCopy.Sender.screenKeepOnEnabled
+                                        : CarrierCopy.Sender.screenKeepOnDisabled)
+                    }
+                }
 
                 SendButton(
                     title: store.sendButtonText,
                     isEnabled: store.canSend,
+                    readiness: store.sendReadiness,
                     longPressSendsReturn: longPressSendsReturn,
+                    returnGesture: sendWithReturnGesture,
                     height: footerControlHeight,
                     onSend: { pressesReturn in
                         performEditorActionPreservingFocus {
@@ -568,6 +897,19 @@ struct ComposerView: View {
                 )
             }
             .frame(maxWidth: .infinity)
+        }
+        .overlay(alignment: .top) {
+            if let shortNotice {
+                // A container of its own, or it would merge into the footer's glass.
+                GlassEffectContainer {
+                    ShortNotice(text: shortNotice.text, highlight: shortNotice.highlight)
+                }
+                // Hugs the text, but a long device name truncates within the footer's width.
+                .fixedSize(horizontal: false, vertical: true)
+                .offset(y: -(ShortNotice.height + 14))
+                .transition(.opacity.combined(with: .scale(scale: 0.9, anchor: .bottom)))
+                .allowsHitTesting(false)
+            }
         }
     }
 
@@ -678,8 +1020,10 @@ struct ComposerView: View {
         48
     }
 
+    /// Every bar button has the same width, so the gaps between glyphs are even; narrow enough
+    /// that the group stays compact, while the system still pads each button's tap area.
     private var headerActionWidth: CGFloat {
-        36
+        24
     }
 
     private var headerActionHeight: CGFloat {
@@ -700,25 +1044,260 @@ struct ComposerView: View {
 
 }
 
-/// Sends on a tap. With "长按发送并回车" on, a long press sends and then presses Return on the
-/// Mac: past `SendButtonPressTiming.holdArmed` the hold fill runs and releasing cancels; at
-/// `returnReady` a bubble says that releasing sends with Return. Return is the weightier action
-/// (it can submit a chat or run a command), so it takes the deliberate gesture, and a long press
-/// that falls short sends nothing at all. With the setting off this is a plain button.
+/// Sends on a tap. With "手势发送并回车" on, a deliberate gesture sends and then presses Return on
+/// the Mac. Return is the weightier action (it can submit a chat or run a command), so it never
+/// rides on a tap, and a gesture that falls short sends nothing at all.
+/// Both gestures share one shape: a light accent fill grows inside the capsule, and once ready a
+/// bubble above the button says that releasing sends with Return. The fill follows the action:
+/// - Long press (`SendButtonPressTiming`): time held, past a short safety threshold. The fill
+///   spreads out from where the finger pressed, like ink soaking in under it.
+/// - Swipe down (`SendButtonSwipeDistance`): distance slid down, frame by frame with no easing.
+///   The fill comes down from the top edge with the finger. Downward, so the finger never covers
+///   the bubble.
+/// The button never moves or changes size during a gesture, so nothing around it moves.
+/// With the setting off this is a plain button.
+/// Which receiver a send goes to, asked when several are connected (see SendTargetConfirmation).
+/// A small card in the middle of the screen (not of the space above the keyboard), moved up only
+/// when the keyboard would cover it; sized like a system popover. Only the device name is emphasized: on a line of its own, in bold. The buttons
+/// are alike; their text decides.
+private struct SendTargetConfirmationCard: View {
+    let request: TargetConfirmationRequest
+    let current: CarrierPeer?
+    let others: [CarrierPeer]
+    let label: (CarrierPeer) -> String
+    let onPick: (CarrierPeer) -> Void
+    let onCancel: () -> Void
+
+    @State private var cardHeight: CGFloat = 0
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.25)
+                .ignoresSafeArea()
+                .onTapGesture(perform: onCancel)
+                .accessibilityLabel("取消")
+                .accessibilityAddTraits(.isButton)
+
+            // In the middle of the screen; moved up only as far as needed to clear the keyboard.
+            GeometryReader { proxy in
+                let screenMiddle = (proxy.size.height + proxy.safeAreaInsets.top + proxy.safeAreaInsets.bottom) / 2
+                    - proxy.safeAreaInsets.top
+                let lowestMiddle = proxy.size.height - cardHeight / 2 - 12
+                // Wider than a system popover so long device names have room, with 24pt to each edge.
+                card(width: min(proxy.size.width - 48, 340))
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { cardHeight = $0 }
+                    .position(x: proxy.size.width / 2, y: min(screenMiddle, lowestMiddle))
+            }
+        }
+    }
+
+    private func card(width: CGFloat) -> some View {
+        // Text widths inside the card: its 20pt padding, and in a button also the button's 16pt.
+        let titleWidth = width - 40
+        let choiceWidth = titleWidth - 32
+        return VStack(spacing: 16) {
+            VStack(spacing: 10) {
+                title(width: titleWidth)
+                if let message = request.wontLandMessage {
+                    Label(message, systemImage: SendReadiness.wontLandSymbol)
+                        .font(.subheadline)
+                        .foregroundStyle(SendReadiness.wontLand.color)
+                }
+            }
+            VStack(spacing: 8) {
+                if let current {
+                    choice(request.sendTitle, width: choiceWidth) { onPick(current) }
+                }
+                ForEach(others) { peer in
+                    choice(CarrierCopy.Sender.sendConfirmTargetSwitch(device: label(peer)), width: choiceWidth) { onPick(peer) }
+                }
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 22)
+        .padding(.bottom, 20)
+        .frame(width: width)
+        .glassEffect(.regular, in: .rect(cornerRadius: 28))
+        .accessibilityAddTraits(.isModal)
+    }
+
+    private func choice(_ text: String, width: CGFloat, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HeadAndTailText(text: text, font: .preferredFont(forTextStyle: .body), width: width)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .contentShape(.capsule)
+        }
+        .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: .capsule)
+    }
+
+    /// The copy is one sentence with the device in it; the device goes on a line of its own, and
+    /// so does what follows it (“并回车”).
+    private func title(width: CGFloat) -> some View {
+        let device = current.map(label) ?? ""
+        let marker = "\u{0}"
+        let parts = request.title(device: marker).components(separatedBy: marker)
+        let lead = parts.first?.trimmingCharacters(in: .whitespaces) ?? ""
+        let tail = parts.dropFirst().joined().trimmingCharacters(in: .whitespaces)
+        return VStack(spacing: 6) {
+            Text(lead)
+            HeadAndTailText(text: device, font: Self.deviceFont, width: width)
+                .lineSpacing(3)
+            if !tail.isEmpty {
+                Text(tail)
+            }
+        }
+        .font(.body)
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .combine)
+    }
+
+    /// Title 3 in bold, as UIKit draws it, so it can be measured.
+    private static var deviceFont: UIFont {
+        .systemFont(ofSize: UIFont.preferredFont(forTextStyle: .title3).pointSize, weight: .bold)
+    }
+}
+
+/// Centered text of at most two lines. When it does not fit, line one keeps the start and line two
+/// starts with "…" and keeps the end (CarrierDeviceIdentity.twoLineHeadAndTail), so both ends of a
+/// device name stay readable. Measured with the font it is drawn in.
+private struct HeadAndTailText: View {
+    let text: String
+    let font: UIFont
+    let width: CGFloat
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        Text(Self.layout(text, font: font, width: width))
+            .font(Font(font))
+            .lineLimit(2)
+            .truncationMode(.middle)
+            .multilineTextAlignment(.center)
+            .accessibilityLabel(text)
+    }
+
+    static func layout(_ text: String, font: UIFont, width: CGFloat) -> String {
+        // A little slack, as SwiftUI and TextKit can round widths differently.
+        let usable = max(width - 2, 1)
+        return CarrierDeviceIdentity.twoLineHeadAndTail(
+            text,
+            fitsTwoLines: { lineCount($0, font: font, width: usable) <= 2 },
+            fitsOneLine: { ($0 as NSString).size(withAttributes: [.font: font]).width <= usable }
+        )
+    }
+
+    private static func lineCount(_ text: String, font: UIFont, width: CGFloat) -> Int {
+        let storage = NSTextStorage(string: text, attributes: [.font: font])
+        let container = NSTextContainer(size: CGSize(width: width, height: .greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        let manager = NSLayoutManager()
+        manager.addTextContainer(container)
+        storage.addLayoutManager(manager)
+        manager.ensureLayout(for: container)
+        var lines = 0
+        var glyph = 0
+        while glyph < manager.numberOfGlyphs {
+            var range = NSRange()
+            manager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: &range)
+            glyph = NSMaxRange(range)
+            lines += 1
+        }
+        return lines
+    }
+}
+
+/// Whether the text would land, shown by the send button's icon when input sensing is on. Nil when
+/// it is off.
+enum SendReadiness: Equatable {
+    case willLand
+    case unsure
+    case wontLand
+
+    /// Also marks the reason line in the send confirmation.
+    static let wontLandSymbol = "exclamationmark.circle.fill"
+
+    var color: Color {
+        switch self {
+        case .willLand: StatusLevel.ok.color
+        case .unsure: StatusLevel.warning.color
+        case .wontLand: StatusLevel.error.color
+        }
+    }
+}
+
+/// The send button's icon, also shown in the settings legend. Each state has its own shape, not only
+/// its own color: a green paper plane, a plain one with an orange dot, or a red "!" in its place.
+/// Unsure is common and the send goes ahead, so it stays the lightest mark.
+private struct SendReadinessIcon: View {
+    let readiness: SendReadiness?
+
+    private let dotSize: CGFloat = 7
+    private let dotOffset = CGSize(width: -0.5, height: -1.5)
+
+    var body: some View {
+        Group {
+            switch readiness {
+            case .wontLand:
+                Image(systemName: SendReadiness.wontLandSymbol)
+                    .font(.system(size: 19))
+                    .symbolRenderingMode(.palette)
+                    .foregroundStyle(.white, SendReadiness.wontLand.color)
+                    .transition(.scale.combined(with: .opacity))
+            case .unsure:
+                plane
+                    .mask {
+                        Rectangle()
+                            .overlay(alignment: .bottomTrailing) {
+                                // A gap around the dot, so it doesn't touch the plane.
+                                Circle()
+                                    .frame(width: dotSize + 3, height: dotSize + 3)
+                                    .offset(x: dotOffset.width + 1.5, y: dotOffset.height + 1.5)
+                                    .blendMode(.destinationOut)
+                            }
+                            .compositingGroup()
+                    }
+                    .overlay(alignment: .bottomTrailing) {
+                        Circle()
+                            .fill(SendReadiness.unsure.color)
+                            .frame(width: dotSize, height: dotSize)
+                            .offset(dotOffset)
+                    }
+            case .willLand:
+                plane.foregroundStyle(SendReadiness.willLand.color)
+            case nil:
+                plane
+            }
+        }
+        .frame(width: 24, height: 24)
+        .animation(.snappy(duration: 0.2), value: readiness)
+    }
+
+    private var plane: some View {
+        Image(systemName: "paperplane.fill")
+            .font(.system(size: 15, weight: .semibold))
+            .frame(width: 24, height: 24)
+    }
+}
+
 private struct SendButton: View {
     let title: String
     let isEnabled: Bool
+    let readiness: SendReadiness?
     let longPressSendsReturn: Bool
+    let returnGesture: SendWithReturnGesture
     let height: CGFloat
     let onSend: (_ pressesReturn: Bool) -> Void
 
     private enum PressPhase {
         case idle
-        /// Finger down, still short enough that releasing sends without Return.
+        /// Finger down, still short or close enough that releasing sends without Return.
         case pressing
-        /// Past the safety threshold: the hold fill runs and releasing cancels.
+        /// Past the safety threshold: the fill runs and releasing cancels.
         case armed
-        /// The ring completed and the bubble shows: releasing sends with Return.
+        /// The fill completed and the bubble shows: releasing sends with Return.
         case returnReady
         /// The finger left the button; releasing does nothing.
         case abandoned
@@ -726,21 +1305,24 @@ private struct SendButton: View {
 
     @State private var phase: PressPhase = .idle
     @State private var holdProgress: CGFloat = 0
+    /// Where the finger went down, in the button's space: the centre of the long-press fill.
+    @State private var pressPoint: CGPoint = .zero
     @State private var pressTask: Task<Void, Never>?
     @State private var armedFeedback = 0
     @State private var readyFeedback = 0
+    @State private var leftReadyFeedback = 0
     @GestureState private var isTouching = false
 
     private let width: CGFloat = 116
-    /// How far the finger may drift outside the button before the press is abandoned.
+    /// How far the finger may drift outside the button before a long press is abandoned.
     private let touchSlop: CGFloat = 24
+
+    private var swipes: Bool { longPressSendsReturn && returnGesture == .swipeDown }
 
     var body: some View {
         let returnReady = phase == .returnReady
         HStack(spacing: 8) {
-            Image(systemName: "paperplane.fill")
-                .font(.system(size: 15, weight: .semibold))
-                .frame(width: 24, height: 24)
+            SendReadinessIcon(readiness: readiness)
             Text(title)
                 .font(.subheadline.weight(.semibold))
                 .lineLimit(1)
@@ -748,13 +1330,9 @@ private struct SendButton: View {
         }
         .foregroundStyle(isEnabled ? Color.primary : Color.secondary.opacity(0.45))
         .frame(width: width, height: height)
-        // Hold progress fills the capsule from the leading edge. It is part of the button's own
-        // content, so it moves with the interactive glass instead of drifting off its edge.
-        .background(alignment: .leading) {
-            Rectangle()
-                .fill(Color.accentColor.opacity(0.18))
-                .frame(width: width * holdProgress)
-        }
+        // The fill is part of the button's own content, so it moves with the interactive glass
+        // instead of drifting off its edge.
+        .background(alignment: .topLeading) { fill }
         .clipShape(Capsule())
         .contentShape(Capsule())
         .glassEffect(.regular.interactive(), in: .capsule)
@@ -763,11 +1341,11 @@ private struct SendButton: View {
                 GlassEffectContainer {
                     ReleaseToSendWithReturnBubble()
                 }
-                    .fixedSize()
-                    // Right-aligned with the button, its bottom clear of the button's top.
-                    .offset(y: -(ReleaseToSendWithReturnBubble.height + 14))
-                    .transition(.scale(scale: 0.8, anchor: .bottomTrailing).combined(with: .opacity))
-                    .allowsHitTesting(false)
+                .fixedSize()
+                // Right-aligned with the button, its bottom clear of the button's top.
+                .offset(y: -(ReleaseToSendWithReturnBubble.height + 14))
+                .transition(.scale(scale: 0.8, anchor: .bottomTrailing).combined(with: .opacity))
+                .allowsHitTesting(false)
             }
         }
         .animation(.snappy(duration: 0.2), value: phase)
@@ -777,11 +1355,12 @@ private struct SendButton: View {
             // The gesture ended or was cancelled; onEnded (if any) has already decided.
             Task { @MainActor in
                 await Task.yield()
-                if !isTouching { reset() }
+                if !isTouching && phase != .idle { reset() }
             }
         }
         .sensoryFeedback(.impact(weight: .light), trigger: armedFeedback)
         .sensoryFeedback(.impact(weight: .medium), trigger: readyFeedback)
+        .sensoryFeedback(.impact(weight: .light, intensity: 0.6), trigger: leftReadyFeedback)
         .accessibilityElement()
         .accessibilityLabel(title)
         .accessibilityAddTraits(.isButton)
@@ -797,26 +1376,50 @@ private struct SendButton: View {
         }
     }
 
+    @ViewBuilder
+    private var fill: some View {
+        let color = Color.accentColor.opacity(0.18)
+        if swipes {
+            Rectangle()
+                .fill(color)
+                .frame(width: width, height: height * holdProgress)
+        } else {
+            // Large enough at full progress to reach the corner farthest from the press.
+            let reach = [CGPoint(x: 0, y: 0), CGPoint(x: width, y: 0), CGPoint(x: 0, y: height), CGPoint(x: width, y: height)]
+                .map { hypot($0.x - pressPoint.x, $0.y - pressPoint.y) }
+                .max() ?? width
+            let diameter = 2 * reach * holdProgress
+            Circle()
+                .fill(color)
+                .frame(width: diameter, height: diameter)
+                .position(pressPoint)
+                .frame(width: width, height: height, alignment: .topLeading)
+        }
+    }
+
     private var pressGesture: some Gesture {
         DragGesture(minimumDistance: 0, coordinateSpace: .local)
             .updating($isTouching) { _, touching, _ in touching = true }
             .onChanged { value in
-                switch phase {
-                case .idle:
+                if phase == .idle {
+                    pressPoint = value.startLocation
                     beginPress()
-                case .pressing, .armed, .returnReady:
-                    let bounds = CGRect(x: 0, y: 0, width: width, height: height)
-                        .insetBy(dx: -touchSlop, dy: -touchSlop)
-                    if !bounds.contains(value.location) { abandonPress() }
-                case .abandoned:
-                    break
+                }
+                if swipes {
+                    trackSwipe(value)
+                } else {
+                    switch phase {
+                    case .pressing, .armed, .returnReady:
+                        if !isInsideLongPressBounds(value.location) { abandonPress() }
+                    case .idle, .abandoned:
+                        break
+                    }
                 }
             }
             .onEnded { value in
                 // Lifting outside the button cancels, even without a move reported first.
-                let bounds = CGRect(x: 0, y: 0, width: width, height: height)
-                    .insetBy(dx: -touchSlop, dy: -touchSlop)
-                let endedPhase = bounds.contains(value.location) ? phase : .abandoned
+                let inside = swipes ? isInsideSwipeColumn(value.location) : isInsideLongPressBounds(value.location)
+                let endedPhase = inside ? phase : .abandoned
                 reset()
                 guard isEnabled else { return }
                 switch endedPhase {
@@ -827,11 +1430,61 @@ private struct SendButton: View {
             }
     }
 
+    private func isInsideLongPressBounds(_ location: CGPoint) -> Bool {
+        CGRect(x: 0, y: 0, width: width, height: height)
+            .insetBy(dx: -touchSlop, dy: -touchSlop)
+            .contains(location)
+    }
+
+    /// Anywhere below the button, a little above it, and within a generous margin to either side.
+    private func isInsideSwipeColumn(_ location: CGPoint) -> Bool {
+        let side = CGFloat(SendButtonSwipeDistance.sideSlop)
+        return location.x >= -side && location.x <= width + side
+            && location.y >= -CGFloat(SendButtonSwipeDistance.upSlop)
+    }
+
+    private func trackSwipe(_ value: DragGesture.Value) {
+        guard phase != .abandoned else { return }
+        guard isInsideSwipeColumn(value.location) else {
+            abandonPress()
+            return
+        }
+        guard isEnabled else { return }
+        let down = max(0, Double(value.translation.height))
+        let moved = hypot(Double(value.translation.width), Double(value.translation.height))
+
+        switch phase {
+        case .pressing:
+            // Any real move ends the tap; only a downward one can go on to Return.
+            guard moved > SendButtonSwipeDistance.tapSlop else { return }
+            phase = .armed
+            armedFeedback += 1
+        case .armed:
+            if down >= SendButtonSwipeDistance.returnReady {
+                phase = .returnReady
+                readyFeedback += 1
+            }
+        case .returnReady:
+            if down < SendButtonSwipeDistance.leaveReady {
+                phase = .armed
+                leftReadyFeedback += 1
+            }
+        case .idle, .abandoned:
+            break
+        }
+        // The fill is the finger's distance on this frame, with no easing to lag behind it.
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            holdProgress = phase == .returnReady ? 1 : CGFloat(SendButtonSwipeDistance.progress(forDown: down))
+        }
+    }
+
     private func beginPress() {
         phase = .pressing
         pressTask?.cancel()
-        // With the setting off, or nothing to send, this is a plain button.
-        guard longPressSendsReturn, isEnabled else { return }
+        // With the setting off, the swipe gesture, or nothing to send, there is no timer.
+        guard longPressSendsReturn, !swipes, isEnabled else { return }
         pressTask = Task { @MainActor in
             try? await Task.sleep(for: SendButtonPressTiming.holdArmed)
             guard !Task.isCancelled, phase == .pressing else { return }
@@ -859,6 +1512,90 @@ private struct SendButton: View {
         pressTask = nil
         phase = .idle
         holdProgress = 0
+    }
+}
+
+/// The target app's mark. Phones cannot read a Mac app's icon, so until the receiver sends one
+/// this is the name's first character on a soft tile whose hue comes from the name, so the same
+/// app always looks the same.
+private struct TargetAppBadge: View {
+    let name: String
+    var size: CGFloat = 18
+
+    private static let hues: [Double] = [0.58, 0.47, 0.36, 0.08, 0.95, 0.75, 0.66]
+
+    private var hue: Double {
+        let sum = name.unicodeScalars.reduce(0) { $0 + Int($1.value) }
+        return Self.hues[sum % Self.hues.count]
+    }
+
+    var body: some View {
+        Text(String(name.prefix(1)).uppercased())
+            .font(.system(size: size * 0.6, weight: .bold))
+            .foregroundStyle(.white)
+            .minimumScaleFactor(0.6)
+            .frame(width: size, height: size)
+            .background(
+                RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
+                    .fill(Color(hue: hue, saturation: 0.42, brightness: 0.78))
+            )
+            .accessibilityHidden(true)
+    }
+}
+
+/// Keep-screen-on toggle beside Send. Off looks like the other footer buttons; on takes the
+/// accent colour with a light accent fill, per docs/ui-guidelines.md.
+private struct KeepScreenOnToggle: View {
+    let isOn: Bool
+    let size: CGFloat
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: isOn ? "sun.max.fill" : "sun.max")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(isOn ? Color(uiColor: .systemBlue) : Color.primary)
+                .frame(width: size, height: size)
+                .glassEffect(
+                    isOn
+                        ? .regular.tint(Color(uiColor: .systemBlue).opacity(0.18)).interactive()
+                        : .regular.interactive(),
+                    in: .circle
+                )
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("屏幕常亮")
+        .accessibilityValue(isOn ? "已开启" : "已关闭")
+        .accessibilityAddTraits(isOn ? .isSelected : [])
+    }
+}
+
+/// A one-line notice that floats above the footer for a moment.
+private struct ShortNotice: View {
+    static let height: CGFloat = 36
+    let text: String
+    /// The part of `text` to stress (the receiving device): bold, in the ok level's soft green.
+    var highlight: String?
+
+    private var styledText: AttributedString {
+        var styled = AttributedString(text)
+        if let highlight, !highlight.isEmpty, let range = styled.range(of: highlight, options: .backwards) {
+            styled[range].font = .subheadline.weight(.bold)
+            styled[range].foregroundColor = StatusLevel.ok.color
+        }
+        return styled
+    }
+
+    var body: some View {
+        Text(styledText)
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(.primary)
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .padding(.horizontal, 16)
+            .frame(height: Self.height)
+            .glassEffect(.regular, in: .capsule)
+            .shadow(color: .black.opacity(0.12), radius: 10, y: 4)
     }
 }
 
@@ -906,30 +1643,96 @@ private struct TypeCarrierHeaderLogoMark: View {
     }
 }
 
-private struct HeaderHistoryButtonLabel: View {
-    let badgeText: String?
-    let width: CGFloat
-    let height: CGFloat
+/// Lays out the target capsule: the device on the leading edge, the app on the trailing edge.
+/// Whichever name is short keeps its full width and the other takes the rest; when both are long
+/// the device gets 55% and the app 45%, so neither collapses to a stub.
+private struct TargetSplitLayout: Layout {
+    var spacing: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let height = subviews.map { $0.sizeThatFits(.unspecified).height }.max() ?? 0
+        if let width = proposal.width { return CGSize(width: width, height: height) }
+        let ideal = subviews.map { $0.sizeThatFits(.unspecified).width }.reduce(0, +)
+        return CGSize(width: ideal + spacing * CGFloat(max(subviews.count - 1, 0)), height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let device = subviews.first else { return }
+        guard subviews.count > 1 else {
+            device.place(at: CGPoint(x: bounds.minX, y: bounds.midY), anchor: .leading,
+                         proposal: ProposedViewSize(width: bounds.width, height: bounds.height))
+            return
+        }
+        let app = subviews[1]
+        let available = max(bounds.width - spacing, 0)
+        let deviceIdeal = device.sizeThatFits(.unspecified).width
+        let appIdeal = app.sizeThatFits(.unspecified).width
+        let deviceShare = available * 0.55
+
+        let deviceWidth: CGFloat
+        let appWidth: CGFloat
+        if deviceIdeal + appIdeal <= available {
+            (deviceWidth, appWidth) = (deviceIdeal, appIdeal)
+        } else if deviceIdeal <= deviceShare {
+            (deviceWidth, appWidth) = (deviceIdeal, available - deviceIdeal)
+        } else if appIdeal <= available - deviceShare {
+            (deviceWidth, appWidth) = (available - appIdeal, appIdeal)
+        } else {
+            (deviceWidth, appWidth) = (deviceShare, available - deviceShare)
+        }
+
+        device.place(at: CGPoint(x: bounds.minX, y: bounds.midY), anchor: .leading,
+                     proposal: ProposedViewSize(width: deviceWidth, height: bounds.height))
+        app.place(at: CGPoint(x: bounds.maxX, y: bounds.midY), anchor: .trailing,
+                  proposal: ProposedViewSize(width: appWidth, height: bounds.height))
+    }
+}
+
+private extension View {
+    /// A bubble below the control with its arrow pointing at it, kept a bubble on iPhone too.
+    func targetPopover<Content: View>(isPresented: Binding<Bool>, @ViewBuilder content: @escaping () -> Content) -> some View {
+        popover(isPresented: isPresented, attachmentAnchor: .rect(.bounds), arrowEdge: .top) {
+            content()
+                .presentationCompactAdaptation(.popover)
+        }
+    }
+
+    /// Cuts a rounded hole where a corner badge sits, plus a thin gap, so the icon under the
+    /// badge neither shows through nor touches it.
+    func badgeCutout(alignment: Alignment, size: CGSize, offset: CGSize) -> some View {
+        mask {
+            Rectangle()
+                .overlay(alignment: alignment) {
+                    // A 1pt gap all round, like the history badge; the corner follows the badge's.
+                    RoundedRectangle(cornerRadius: size.height * 0.28 + 1, style: .continuous)
+                        .frame(width: size.width + 2, height: size.height + 2)
+                        .offset(offset)
+                        .blendMode(.destinationOut)
+                }
+                .compositingGroup()
+        }
+    }
+}
+
+/// Glyph size of icon buttons at the trailing end of every navigation bar, so the bars match
+/// from page to page. Tap areas keep their own size.
+private let navigationBarIconSize: CGFloat = 19
+
+private struct DraftCountBadge: View {
+    let count: Int
 
     var body: some View {
-        Image(systemName: "clock.arrow.circlepath")
-            .font(.system(size: 22, weight: .medium))
-            .frame(width: width, height: height)
-            .overlay(alignment: .topTrailing) {
-                if let badgeText {
-                    Text(badgeText)
-                        .font(.system(size: 9, weight: .bold, design: .rounded))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.78)
-                        .padding(.horizontal, 5)
-                        .frame(minWidth: 17, minHeight: 17)
-                        .background(Color.red, in: .capsule)
-                        .accessibilityHidden(true)
-                        .padding(.top, 1)
-                        .padding(.trailing, 1)
-                }
-            }
+        Text(count > 99 ? "99+" : "\(count)")
+            .font(.system(size: 11, weight: .semibold))
+            .monospacedDigit()
+            .foregroundStyle(.white)
+            .lineLimit(1)
+            .padding(.horizontal, 4)
+            .frame(minWidth: 16, minHeight: 16)
+            // 工具栏玻璃会把角标往白色提亮约三成：底色先取接近纯红，提亮后落在系统红附近，白字才清楚。
+            .background(Color(red: 1, green: 0.02, blue: 0), in: .capsule)
+            .compositingGroup()
+            .accessibilityHidden(true)
     }
 }
 
@@ -1082,37 +1885,42 @@ private struct PlatformDownloadRow: View {
 
 private struct ComposerSettingsView: View {
     @ObservedObject var store: ComposerStore
-    @AppStorage(ComposerPreferenceKeys.launchesIntoInputMode) private var launchesIntoInputMode = true
+    @AppStorage(ComposerPreferenceKeys.launchesIntoInputMode) private var launchesIntoInputMode = false
     @AppStorage(ComposerPreferenceKeys.longPressSendsReturn) private var longPressSendsReturn = false
+    @AppStorage(ComposerPreferenceKeys.sendWithReturnGesture) private var sendWithReturnGesture = SendWithReturnGesture.longPress
+    @AppStorage(ComposerPreferenceKeys.showsKeepScreenOnToggle) private var showsKeepScreenOnToggle = false
+    @AppStorage(ComposerPreferenceKeys.showsHideKeyboardButton) private var showsHideKeyboardButton = false
+    @AppStorage(ComposerPreferenceKeys.targetWhileTyping) private var targetWhileTyping = TargetWhileTyping.button
+    @AppStorage(ComposerPreferenceKeys.appearance) private var appearance = AppAppearance.system
 
     var body: some View {
         List {
             Section {
-                NavigationLink {
-                    DeviceNameEditorView(
-                        effectiveName: store.senderDisplayName,
-                        customName: store.customSenderDisplayName,
-                        systemName: store.systemSenderDisplayName,
-                        onSave: store.setCustomSenderDisplayName
-                    )
-                } label: {
-                    Text(store.senderDisplayName)
-                        .lineLimit(2)
-                        .accessibilityIdentifier("senderEffectiveName")
+                Picker("外观", selection: $appearance) {
+                    ForEach(AppAppearance.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
-                .disabled(store.sendState == .sending)
-            } header: {
-                Text("本机名称")
-            } footer: {
-                Text(store.customSenderDisplayName.isEmpty && store.systemDeviceNameIsGeneric
-                     ? CarrierCopy.Shared.deviceNameGenericSystemName
-                     : CarrierCopy.Shared.deviceNameFooter)
+                .accessibilityIdentifier("appearance")
             }
 
             Section {
                 Toggle("启动时进入输入状态", isOn: $launchesIntoInputMode)
             } footer: {
                 Text("打开应用后自动聚焦输入框，并按键盘将要出现的状态显示主界面。")
+            }
+
+            Section {
+                Picker("输入时的发送目标", selection: $targetWhileTyping) {
+                    Text("收成按钮").tag(TargetWhileTyping.button)
+                    Text("整条").tag(TargetWhileTyping.bar)
+                }
+            } footer: {
+                Text("键盘弹出时发送目标放在哪里：收成右上角的按钮；或在输入框上方保留整条，输入框会矮一些。")
+            }
+
+            Section {
+                Toggle("显示收起键盘按钮", isOn: $showsHideKeyboardButton)
+            } footer: {
+                Text("键盘弹出时在保存草稿旁显示按钮，点一下收起键盘。")
             }
 
             Section {
@@ -1155,14 +1963,74 @@ private struct ComposerSettingsView: View {
             }
 
             Section {
-                Toggle("长按发送并回车", isOn: $longPressSendsReturn)
+                Toggle("手势发送并回车", isOn: $longPressSendsReturn)
+                if longPressSendsReturn {
+                    HStack {
+                        Text("手势")
+                        Spacer()
+                        Picker("手势", selection: $sendWithReturnGesture) {
+                            Text("长按").tag(SendWithReturnGesture.longPress)
+                            Text("下滑").tag(SendWithReturnGesture.swipeDown)
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .fixedSize()
+                    }
+                }
             } footer: {
-                Text("打开后，长按发送按钮到出现提示再松开，文本粘贴到 Mac 后会再按一次回车。")
+                Text(sendWithReturnFooter)
+            }
+
+            Section {
+                Toggle("显示屏幕常亮开关", isOn: $showsKeepScreenOnToggle)
+            } footer: {
+                Text("在发送按钮旁显示开关，开启后停留在应用内时屏幕不会熄灭。")
+            }
+
+            Section {
+                Toggle("输入状态感知", isOn: Binding(
+                    get: { store.inputSensingEnabled },
+                    set: { store.setInputSensingEnabled($0) }
+                ))
+                InputSensingLegendRow(readiness: .willLand, text: "光标在输入框")
+                InputSensingLegendRow(readiness: .unsure, text: "无法判断，照常发送")
+                InputSensingLegendRow(readiness: .wontLand, text: "粘贴不进去，发送前先确认")
+            } header: {
+                Text("实验功能")
+            } footer: {
+                Text("在发送按钮上标出 Mac 的光标能否接收文字。要判断 Chrome、ChatGPT 等应用，可在 Mac 的设置里打开「增强检测」。")
             }
         }
         .softTopScrollEdge()
         .navigationTitle("设置")
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// One line of the input sensing legend: the mark as the send button shows it, and what it means.
+private struct InputSensingLegendRow: View {
+    let readiness: SendReadiness
+    let text: String
+
+    var body: some View {
+        Label {
+            Text(text).foregroundStyle(.secondary)
+        } icon: {
+            SendReadinessIcon(readiness: readiness).foregroundStyle(.primary)
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+private extension ComposerSettingsView {
+    var sendWithReturnFooter: String {
+        guard longPressSendsReturn else {
+            return "打开后，长按或下滑发送按钮到出现提示再松开，文本粘贴到 Mac 后会再按一次回车。"
+        }
+        switch sendWithReturnGesture {
+        case .longPress: return "长按发送按钮到出现提示再松开，文本粘贴到 Mac 后会再按一次回车。"
+        case .swipeDown: return "按住发送按钮向下滑到出现提示再松开，文本粘贴到 Mac 后会再按一次回车。"
+        }
     }
 }
 
@@ -1241,6 +2109,7 @@ private struct DebugDiagnosticsView: View {
                         exportLog()
                     } label: {
                         Label("导出日志", systemImage: "square.and.arrow.up")
+                            .font(.system(size: navigationBarIconSize, weight: .medium))
                     }
                 }
             }
@@ -1359,269 +2228,269 @@ private extension SelfCheckFinding {
     var tint: Color { severity.statusLevel.color }
 }
 
+/// Drafts on top, then what was sent, by day.
 private struct CarrierHistoryView: View {
-    private enum HistoryTab {
-        case drafts
-        case history
+    private enum Part: CaseIterable {
+        case drafts, history
 
-        var title: String {
-            switch self {
-            case .drafts:
-                "草稿"
-            case .history:
-                "历史"
-            }
-        }
+        var title: String { self == .drafts ? "草稿" : "历史" }
     }
+
+    /// Drafts shown until the rest is asked for, so that many of them do not push the history down.
+    private static let foldedDraftCount = 3
+    /// The system's top bar without a large title, and the buttons at its top.
+    private static let barHeight: CGFloat = 54
+    private static let barButtonHeight: CGFloat = 44
 
     @ObservedObject var store: ComposerStore
-    @State private var selectedTab: HistoryTab
+    @State private var showsAllDrafts = false
+    /// Searches drafts and history together; gone once this page is left.
+    @State private var searchText = ""
+    @State private var isSearchOpen = false
+    @State private var openedSearchWithSmallTitle = false
+    /// What the clear confirmation is about; kept while its alert fades out.
+    @State private var partToClear = Part.history
     @State private var showsClearConfirmation = false
-
-    init(store: ComposerStore) {
-        self.store = store
-        _selectedTab = State(initialValue: store.drafts.isEmpty ? .history : .drafts)
-    }
+    /// The bottom of the top bar on screen, where records slide under it.
+    @State private var topBarBottom: CGFloat = 0
+    /// Whether the first section header has slid under the top bar.
+    @State private var isScrolled = false
+    /// The section at the bottom of the top bar.
+    @State private var topSection: String?
+    /// Results start at the top; closing search goes back to where the list was.
+    @State private var position = ListPosition()
 
     var body: some View {
+        let search = RecordSearch(searchText)
+        let results = search.isActive ? results(of: search) : []
+        let title = search.isActive ? CarrierCopy.Shared.historySearchResultsTitle : "历史"
+        let subtitle = search.isActive ? resultsSubtitle(results) : listSubtitle
+        // One list for both, because the large title can only follow one.
         List {
-            switch selectedTab {
-            case .drafts:
-                draftsContent
-            case .history:
-                historyContent
-            }
+            if search.isActive { searchResults(results, search) } else { allRecords }
         }
-        .contentMargins(.top, 0, for: .scrollContent)
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
-        .background(Color(uiColor: .systemGroupedBackground))
         .softTopScrollEdge()
-        .navigationTitle(selectedTab.title)
-        .navigationSubtitle(currentSubtitle)
-        .navigationBarTitleDisplayMode(.large)
+        .scrollDismissesKeyboard(.immediately)
+        .listPosition(position)
+        .onScrollGeometryChange(for: Bool.self) { geometry in
+            geometry.contentOffset.y + geometry.contentInsets.top > 30
+        } action: { _, isScrolled in
+            self.isScrolled = isScrolled
+        }
+        .onScrollPhaseChange { _, phase in
+            if phase == .idle, search.isActive, !openedSearchWithSmallTitle { position.settleLargeTitle() }
+        }
+        .onChange(of: isSearchOpen) { _, isOpen in
+            if isOpen { openedSearchWithSmallTitle = position.isTitleCollapsed }
+        }
+        .onChange(of: search.isActive) { _, isActive in
+            if isActive { position.scrollToTop() } else { position.restore() }
+        }
+        .overlay {
+            if !search.isActive, Part.allCases.allSatisfy({ records(for: $0).isEmpty }) {
+                ContentUnavailableView("暂无记录", systemImage: "clock.arrow.circlepath")
+            }
+        }
+        .overlay(alignment: .top) {
+            // Search opened with the large title: the system lets it scroll away and hides anything else
+            // in the middle of the bar, so the small title is drawn here, where the bar would have it.
+            let isShown = search.isActive && !openedSearchWithSmallTitle && isScrolled
+            smallTitle(title, subtitle: subtitle)
+                .frame(height: Self.barButtonHeight)
+                .offset(y: -Self.barHeight)
+                .opacity(isShown ? 1 : 0)
+                .animation(.easeOut(duration: 0.2), value: isShown)
+                .accessibilityHidden(!isShown)
+                .allowsHitTesting(false)
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { topBarBottom = $0 }
+        .background(Color(uiColor: .systemGroupedBackground))
+        .navigationTitle(title)
+        .navigationSubtitle(subtitle)
+        // While the search field is open, the system keeps the title large or small, as it was.
+        .navigationBarTitleDisplayMode(search.isActive && openedSearchWithSmallTitle ? .inline : .large)
         .expandsLargeTitleOnPush()
+        .searchable(text: searchTextSavingPosition, isPresented: $isSearchOpen, prompt: CarrierCopy.Shared.historySearchPrompt)
+        .searchToolbarBehavior(.minimize)
+        // Keep the top bar in place, so the list does not move when search opens or closes.
+        .searchPresentationToolbarBehavior(.avoidHidingContent)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                historyActionMenu
+                clearMenu(isSearching: search.isActive)
             }
+            ToolbarSpacer(.flexible, placement: .bottomBar)
+            DefaultToolbarItem(kind: .search, placement: .bottomBar)
         }
-        .alert(clearConfirmationTitle, isPresented: $showsClearConfirmation) {
+        .alert(partToClear == .drafts ? "清空草稿箱？" : "清空历史记录？", isPresented: $showsClearConfirmation) {
             Button("取消", role: .cancel) {}
             Button("清空", role: .destructive) {
-                clearCurrentTab()
+                switch partToClear {
+                case .drafts: store.deleteAllDrafts()
+                case .history: store.deleteAllOutgoingHistory()
+                }
             }
         } message: {
-            Text(clearConfirmationMessage)
+            Text("这会删除 \(records(for: partToClear).count) 条\(partToClear == .drafts ? "草稿" : "历史记录")，无法撤销。")
         }
     }
 
-    private var historyScrollableHeader: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            historyTabControl
+    private var searchTextSavingPosition: Binding<String> {
+        Binding { searchText } set: { text in
+            if !RecordSearch(searchText).isActive, RecordSearch(text).isActive { position.save() }
+            searchText = text
         }
-        .padding(.bottom, 8)
-        .listRowInsets(EdgeInsets())
-        .listRowSeparator(.hidden)
-        .listRowBackground(Color.clear)
-        .animation(.snappy(duration: 0.18), value: selectedTab)
     }
 
-    private var historyActionMenu: some View {
-        Menu {
-            Button(role: .destructive) {
-                showsClearConfirmation = true
-            } label: {
-                Label(clearActionTitle, systemImage: "trash")
+    /// The counts, or the section being read once its header is out of sight.
+    private var listSubtitle: String {
+        if isScrolled, let topSectionSubtitle { return topSectionSubtitle }
+        return countsText(Part.allCases.map { ($0, records(for: $0)) })
+    }
+
+    /// The same for the matches.
+    private func resultsSubtitle(_ results: [(part: Part, records: [CarrierRecord])]) -> String {
+        if isScrolled, let top = results.first(where: { $0.part.title == topSection }) {
+            return "\(top.part.title) \(top.records.count) 条"
+        }
+        return countsText(results)
+    }
+
+    private func countsText(_ parts: [(part: Part, records: [CarrierRecord])]) -> String {
+        parts.filter { !$0.records.isEmpty }.map { "\($0.records.count) 条\($0.part.title)" }.joined(separator: " · ")
+    }
+
+    /// Looks like the system's small title and subtitle.
+    private func smallTitle(_ title: String, subtitle: String) -> some View {
+        VStack(spacing: 0) {
+            Text(title).font(.headline)
+            if !subtitle.isEmpty {
+                Text(subtitle).font(.caption).foregroundStyle(.secondary)
             }
-            .disabled(!canClearCurrentTab)
+        }
+        .lineLimit(1)
+        // Clear of the buttons on both sides.
+        .padding(.horizontal, 72)
+        .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+    }
+
+    /// How much of the history the section holds; all drafts are in one, so there the total says nothing more.
+    private var topSectionSubtitle: String? {
+        guard let topSection else { return nil }
+        if topSection == Part.drafts.title {
+            return store.drafts.isEmpty ? nil : "\(topSection) \(store.drafts.count) 条"
+        }
+        let history = store.outgoingHistory
+        guard let group = RecordTimeGroup.group(history).first(where: { $0.title == topSection }) else { return nil }
+        return "\(topSection) \(group.records.count) 条/共 \(history.count) 条"
+    }
+
+    private func records(for part: Part) -> [CarrierRecord] {
+        part == .drafts ? store.drafts : store.outgoingHistory
+    }
+
+    @ViewBuilder
+    private var allRecords: some View {
+        let drafts = store.drafts
+        if !drafts.isEmpty {
+            let isFolded = !showsAllDrafts && drafts.count > Self.foldedDraftCount
+            Section {
+                rows(isFolded ? Array(drafts.prefix(Self.foldedDraftCount)) : drafts, in: Part.drafts.title)
+                if isFolded {
+                    Button("显示全部 \(drafts.count) 条草稿") {
+                        withAnimation { showsAllDrafts = true }
+                    }
+                    .onGeometryChange(for: Bool.self, of: isAtTopBar) { if $0 { topSection = Part.drafts.title } }
+                }
+            } header: {
+                header(Part.drafts.title)
+            }
+        }
+        ForEach(RecordTimeGroup.group(store.outgoingHistory)) { group in
+            Section {
+                rows(group.records, in: group.title)
+            } header: {
+                header(group.title)
+            }
+        }
+    }
+
+    private func header(_ title: String) -> some View {
+        Text(title)
+            .onGeometryChange(for: Bool.self, of: isAtTopBar) { if $0 { topSection = title } }
+    }
+
+    /// Asked of every row rather than only the headers, which a fast scroll can skip.
+    private var isAtTopBar: @Sendable (GeometryProxy) -> Bool {
+        { [topBarBottom] geometry in
+            let frame = geometry.frame(in: .global)
+            return frame.minY <= topBarBottom && frame.maxY > topBarBottom
+        }
+    }
+
+    /// Both parts at once: people often do not remember whether a text was sent.
+    private func results(of search: RecordSearch) -> [(part: Part, records: [CarrierRecord])] {
+        Part.allCases.map { ($0, search.filter(records(for: $0))) }.filter { !$0.1.isEmpty }
+    }
+
+    @ViewBuilder
+    private func searchResults(_ results: [(part: Part, records: [CarrierRecord])], _ search: RecordSearch) -> some View {
+        if results.isEmpty {
+            ContentUnavailableView(CarrierCopy.Shared.historySearchNoResults, systemImage: "magnifyingglass")
+                .listRowBackground(Color.clear)
+        } else {
+            ForEach(results, id: \.part) { part, records in
+                Section {
+                    rows(records, in: part.title, search: search)
+                } header: {
+                    header(part.title)
+                }
+            }
+        }
+    }
+
+    private func rows(_ records: [CarrierRecord], in section: String, search: RecordSearch = RecordSearch("")) -> some View {
+        ForEach(records) { record in
+            NavigationLink {
+                CarrierRecordDetailView(record: record, store: store)
+            } label: {
+                CarrierRecordRow(record: record, search: search)
+                    .onGeometryChange(for: Bool.self, of: isAtTopBar) { if $0 { topSection = section } }
+            }
+        }
+        .onDelete { offsets in
+            for index in offsets { store.delete(records[index]) }
+        }
+    }
+
+    private func clearMenu(isSearching: Bool) -> some View {
+        Menu {
+            ForEach(Part.allCases, id: \.self) { part in
+                Button(role: .destructive) {
+                    partToClear = part
+                    showsClearConfirmation = true
+                } label: {
+                    Label("清空\(part.title)", systemImage: "trash")
+                }
+                // Clearing takes everything, not the matches.
+                .disabled(records(for: part).isEmpty || isSearching)
+            }
         } label: {
             Image(systemName: "ellipsis")
-                .font(.system(size: 21, weight: .bold))
+                .font(.system(size: navigationBarIconSize, weight: .bold))
                 .foregroundStyle(.primary)
         }
         .buttonStyle(.plain)
         .accessibilityLabel("历史操作")
     }
-
-    private var historyTabControl: some View {
-        Picker("历史视图", selection: $selectedTab) {
-            Text("")
-                .tag(HistoryTab.drafts)
-            Text("")
-                .tag(HistoryTab.history)
-        }
-        .pickerStyle(.segmented)
-        .frame(maxWidth: .infinity)
-        .overlay(alignment: .center) {
-            HistoryTabLabelOverlay(
-                isDraftsSelected: selectedTab == .drafts,
-                isHistorySelected: selectedTab == .history
-            )
-            .allowsHitTesting(false)
-        }
-        .padding(.horizontal, historyHorizontalPadding)
-    }
-
-    @ViewBuilder
-    private var draftsContent: some View {
-        if store.drafts.isEmpty {
-            Section {
-                ContentUnavailableView("暂无草稿", systemImage: "tray")
-            } header: {
-                historyScrollableHeader
-            }
-            .textCase(nil)
-        } else {
-            Section {
-                ForEach(store.drafts) { record in
-                    NavigationLink {
-                        CarrierRecordDetailView(record: record, store: store)
-                    } label: {
-                        CarrierRecordRow(record: record)
-                    }
-                }
-                .onDelete { offsets in
-                    delete(offsets, from: store.drafts)
-                }
-            } header: {
-                historyScrollableHeader
-            }
-            .textCase(nil)
-        }
-    }
-
-    @ViewBuilder
-    private var historyContent: some View {
-        if store.outgoingHistory.isEmpty {
-            Section {
-                ContentUnavailableView("暂无发送记录", systemImage: "paperplane")
-            } header: {
-                historyScrollableHeader
-            }
-            .textCase(nil)
-        } else {
-            Section {
-                ForEach(store.outgoingHistory) { record in
-                    NavigationLink {
-                        CarrierRecordDetailView(record: record, store: store)
-                    } label: {
-                        CarrierRecordRow(record: record)
-                    }
-                }
-                .onDelete { offsets in
-                    delete(offsets, from: store.outgoingHistory)
-                }
-            } header: {
-                historyScrollableHeader
-            }
-            .textCase(nil)
-        }
-    }
-
-    private var canClearCurrentTab: Bool {
-        switch selectedTab {
-        case .drafts:
-            !store.drafts.isEmpty
-        case .history:
-            !store.outgoingHistory.isEmpty
-        }
-    }
-
-    private var currentSubtitle: String {
-        switch selectedTab {
-        case .drafts:
-            return "\(store.draftCount) 条草稿"
-        case .history:
-            return "\(store.outgoingHistory.count) 条发送记录"
-        }
-    }
-
-    private var clearActionAccessibilityLabel: String {
-        switch selectedTab {
-        case .drafts:
-            "清空所有草稿"
-        case .history:
-            "清空发送历史"
-        }
-    }
-
-    private var clearActionTitle: String {
-        switch selectedTab {
-        case .drafts:
-            "清空草稿"
-        case .history:
-            "清空历史"
-        }
-    }
-
-    private var clearConfirmationTitle: String {
-        switch selectedTab {
-        case .drafts:
-            "清空草稿箱？"
-        case .history:
-            "清空历史记录？"
-        }
-    }
-
-    private var clearConfirmationMessage: String {
-        switch selectedTab {
-        case .drafts:
-            "这会删除 \(store.draftCount) 条草稿，无法撤销。"
-        case .history:
-            "这会删除 \(store.outgoingHistory.count) 条历史记录，无法撤销。"
-        }
-    }
-
-    private func clearCurrentTab() {
-        switch selectedTab {
-        case .drafts:
-            store.deleteAllDrafts()
-        case .history:
-            store.deleteAllOutgoingHistory()
-        }
-    }
-
-    private func delete(_ offsets: IndexSet, from records: [CarrierRecord]) {
-        for index in offsets {
-            store.delete(records[index])
-        }
-    }
-
-    private var historyHorizontalPadding: CGFloat {
-        20
-    }
-}
-
-private struct HistoryTabLabelOverlay: View {
-    let isDraftsSelected: Bool
-    let isHistorySelected: Bool
-
-    var body: some View {
-        HStack(spacing: 0) {
-            SegmentTabLabel(title: "草稿", isSelected: isDraftsSelected)
-                .frame(maxWidth: .infinity)
-
-            SegmentTabLabel(title: "历史", isSelected: isHistorySelected)
-                .frame(maxWidth: .infinity)
-        }
-        .padding(.horizontal, 6)
-    }
-}
-
-private struct SegmentTabLabel: View {
-    let title: String
-    let isSelected: Bool
-
-    var body: some View {
-        Text(title)
-            .font(.footnote)
-        .foregroundStyle(Color.primary)
-    }
 }
 
 private struct CarrierRecordRow: View {
     let record: CarrierRecord
+    let search: RecordSearch
 
     var body: some View {
         rowContent
@@ -1640,12 +2509,12 @@ private struct CarrierRecordRow: View {
 
     private var draftContent: some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text(record.text)
+            Text(rowText)
                 .font(.body)
                 .lineLimit(2)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-            Text(updatedTimestampText)
+            Text(timeText)
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .monospacedDigit()
@@ -1654,7 +2523,7 @@ private struct CarrierRecordRow: View {
 
     private var historyContent: some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text(record.text)
+            Text(rowText)
                 .font(.body)
                 .lineLimit(2)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -1673,7 +2542,7 @@ private struct CarrierRecordRow: View {
                     .accessibilityLabel(record.status.senderLabel)
             }
 
-            Text(updatedTimestampText)
+            Text(timeText)
                 .font(.caption)
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
@@ -1682,8 +2551,19 @@ private struct CarrierRecordRow: View {
         }
     }
 
-    private var updatedTimestampText: String {
-        CarrierRecordTimestampFormatter.historyListText(for: record.updatedAt)
+    /// While searching, the matches are highlighted and the row starts near the first one.
+    private var rowText: AttributedString {
+        guard search.isActive else { return AttributedString(record.text) }
+        return search.excerpt(of: record.text).reduce(into: AttributedString()) { result, segment in
+            var piece = AttributedString(segment.text)
+            if segment.isMatch { piece.backgroundColor = Color.accentColor.opacity(0.18) }
+            result += piece
+        }
+    }
+
+    /// Drafts and search results are not under day headers, so there the time names the day itself.
+    private var timeText: String {
+        record.kind == .draft || search.isActive ? RecordTimeText.full(record.listDate) : RecordTimeText.grouped(record.listDate)
     }
 }
 
@@ -1771,7 +2651,6 @@ private struct ComposerTextView: UIViewRepresentable {
         _ isFirstResponder: Bool,
         _ source: String
     ) -> Void
-    let onSubmit: () -> Void
 
     func makeUIView(context: Context) -> UITextView {
         let textView = UITextView()
@@ -1784,7 +2663,6 @@ private struct ComposerTextView: UIViewRepresentable {
         textView.textContainerInset = .zero
         textView.textContainer.lineFragmentPadding = 0
         textView.keyboardDismissMode = .interactive
-        textView.returnKeyType = .send
         textView.isScrollEnabled = true
         textView.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         textView.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
@@ -1796,7 +2674,7 @@ private struct ComposerTextView: UIViewRepresentable {
 
         if textView.text != text {
             let visibleTextLength = textView.text.count
-            textView.text = text
+            context.coordinator.replaceTextKeepingInputSession(textView, with: text)
             context.coordinator.recordDiagnosticAfterViewUpdate(
                 name: "editor.textSync",
                 visibleTextLength: visibleTextLength,
@@ -1827,9 +2705,30 @@ private struct ComposerTextView: UIViewRepresentable {
 
     final class Coordinator: NSObject, UITextViewDelegate {
         var parent: ComposerTextView
+        private var isReplacingText = false
 
         init(parent: ComposerTextView) {
             self.parent = parent
+        }
+
+        /// Replaces the text from the store (saving a draft or sending clears it) without
+        /// rebuilding the view, so focus and the keyboard stay. The keyboard may still be composing
+        /// a word (pinyin marked text, an English word with a pending autocorrection); unless the
+        /// view ends that composition and tells the keyboard its text changed, the keyboard later
+        /// commits the stale word into the new text. Edits made while replacing are not echoed back
+        /// to the binding.
+        func replaceTextKeepingInputSession(_ textView: UITextView, with newText: String) {
+            isReplacingText = true
+            defer { isReplacingText = false }
+
+            if textView.markedTextRange != nil {
+                textView.unmarkText()
+            }
+            textView.inputDelegate?.selectionWillChange(textView)
+            textView.inputDelegate?.textWillChange(textView)
+            textView.text = newText
+            textView.inputDelegate?.textDidChange(textView)
+            textView.inputDelegate?.selectionDidChange(textView)
         }
 
         func textViewDidBeginEditing(_ textView: UITextView) {
@@ -1855,31 +2754,11 @@ private struct ComposerTextView: UIViewRepresentable {
         }
 
         func textViewDidChange(_ textView: UITextView) {
-            guard parent.text != textView.text else {
+            guard !isReplacingText, parent.text != textView.text else {
                 return
             }
 
             parent.text = textView.text
-        }
-
-        func textView(
-            _ textView: UITextView,
-            shouldChangeTextIn range: NSRange,
-            replacementText text: String
-        ) -> Bool {
-            guard text == "\n" else {
-                return true
-            }
-
-            parent.onDiagnostic(
-                "editor.submitKey",
-                textView.text.count,
-                nil,
-                textView.isFirstResponder,
-                "shouldChangeText"
-            )
-            parent.onSubmit()
-            return false
         }
 
         func recordDiagnosticAfterViewUpdate(
@@ -1932,7 +2811,7 @@ private extension CarrierRecord.Kind {
 /// Edits this device's name: the same fields and actions as the Mac and Android editors. The field
 /// starts with the name in use. "使用系统名称" (only while a custom name is set) only fills the field;
 /// like any edit, it takes effect on 保存, and leaving the page keeps the old name.
-private struct DeviceNameEditorView: View {
+struct DeviceNameEditorView: View {
     let effectiveName: String
     let customName: String
     let systemName: String

@@ -38,6 +38,8 @@ macOS 发布流程支持 Developer ID 签名及公证 DMG；本地 development �
 brew install xcodegen
 ```
 
+工程用 `Configs/xcodegen.env` 固定的 XcodeGen 版本生成，`script/ci_sanity.sh` 会检查。Homebrew 的版本与之不同时，用 `export PATH="$(script/install_xcodegen.sh):$PATH"` 安装固定版本。
+
 添加 Apple 端需要的 Rust 编译目标：
 
 ```sh
@@ -102,6 +104,7 @@ GitHub Actions 提供基础检查。Apple 端测试与构建仅在 runner 的 Xc
 - [技术说明](docs/technical-notes.md)：架构与 v2 传输协议
 - [路线图](docs/roadmap.md)
 - [设计目标](docs/design-goals.md)
+- [界面与交互规范](docs/ui-guidelines.md)
 - [构建与发布](docs/distribution.md)
 - [发行说明](https://github.com/AK22AK/TypeCarrier/releases)（源文件在 [docs/releases](docs/releases)）
 - [开源与官方版本策略](docs/open-source-policy.md) · [品牌策略](BRANDING.md)

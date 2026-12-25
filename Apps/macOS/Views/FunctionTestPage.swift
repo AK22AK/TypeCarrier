@@ -4,6 +4,7 @@ import TypeCarrierCore
 
 struct FunctionTestPage: View {
     @ObservedObject var store: MacCarrierStore
+    @Environment(\.dismiss) private var dismiss
     @State private var testText = ""
     @State private var hasPressedReturn = false
     @State private var focusRequest = 0
@@ -20,59 +21,51 @@ struct FunctionTestPage: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                Text("点击输入框后，从手机发送一段文本。")
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("功能测试").font(.headline)
+                Text("点一下输入框，再从手机发送一段文字；或者只测试本机粘贴。")
+                    .font(.callout)
                     .foregroundStyle(.secondary)
-                FunctionTestInputView(text: $testText, focusRequest: focusRequest) {
-                    hasPressedReturn = true
-                }
-                .frame(minHeight: 280)
-                .overlay { RoundedRectangle(cornerRadius: 8).stroke(.separator, lineWidth: 1) }
-                HStack {
-                    Label(hasPressedReturn ? "回车已按下" : "尚未收到回车", systemImage: "return")
-                        .font(.system(size: 12)).foregroundStyle(.secondary)
-                    Spacer()
-                    Button("重置", action: reset)
-                }
-                Divider()
-                HStack {
-                    Text("检查本机粘贴")
-                    Spacer()
-                    Button("测试粘贴", action: runPasteSelfTest)
-                        .disabled(isRunningPasteSelfTest)
-                }
-                if isRunningPasteSelfTest {
-                    HStack(spacing: 8) {
-                        ProgressView()
-                            .controlSize(.small)
-                        Text("正在把测试输入框设为焦点并发送 Command-V")
-                    }
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                } else if let pasteSelfTestResult {
-                    Label {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(didPassPasteSelfTest ? "粘贴测试通过" : pasteSelfTestResult.status)
-                            Text(pasteSelfTestResult.fullDetail)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .textSelection(.enabled)
-                                .lineLimit(3)
-                        }
-                    } icon: {
-                        StatusMark(didPassPasteSelfTest ? .ok : .warning, size: 13)
-                    }
-                }
-
-                DisclosureGroup("测试说明") {
-                    Text("普通发送应把文本粘贴到输入框；发送后回车应同时更新回车状态。本机测试会主动聚焦此输入框，使用与接收端相同的辅助功能粘贴路径。")
-                        .font(.system(size: 12)).foregroundStyle(.secondary)
-                }
             }
-            .frame(maxWidth: 544, alignment: .leading)
-            .padding(28)
-            .frame(maxWidth: .infinity, alignment: .top)
+            FunctionTestInputView(text: $testText, focusRequest: focusRequest) {
+                hasPressedReturn = true
+            }
+            .frame(height: 170)
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(.separator) }
+            result
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, minHeight: 32, alignment: .topLeading)
+            HStack {
+                Button("测试本机粘贴", action: runPasteSelfTest)
+                    .disabled(isRunningPasteSelfTest)
+                Button("清空", action: reset)
+                Spacer()
+                Button("完成") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 440)
+    }
+
+    @ViewBuilder private var result: some View {
+        if isRunningPasteSelfTest {
+            HStack(spacing: 6) {
+                ProgressView().controlSize(.small)
+                Text("正在粘贴")
+            }
+        } else if let pasteSelfTestResult {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                StatusMark(didPassPasteSelfTest ? .ok : .warning, size: 12)
+                Text(didPassPasteSelfTest ? "粘贴正常" : "\(pasteSelfTestResult.status)\n\(pasteSelfTestResult.fullDetail)")
+                    .textSelection(.enabled)
+                    .lineLimit(3)
+            }
+        } else if hasPressedReturn {
+            Label("已收到回车", systemImage: "return")
         }
     }
 

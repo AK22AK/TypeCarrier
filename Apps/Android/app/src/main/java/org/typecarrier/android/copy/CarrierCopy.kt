@@ -90,6 +90,30 @@ object CarrierCopy {
         const val pairingVersionIncompatible: String = "版本不兼容，请将两端更新到最新版。"
 
         /**
+         * 顶部状态行，目标设备名、目标应用名后面：Mac 上的光标确定不在输入框。告警色，短。
+         * Key: sender.target.notEditable
+         */
+        const val targetNotEditable: String = "不在输入框"
+
+        /**
+         * 同 target.notEditable：Mac 上的光标在密码框里，粘贴不进去。
+         * Key: sender.target.secureField
+         */
+        const val targetSecureField: String = "密码框"
+
+        /**
+         * 同 target.notEditable：Mac 已锁屏。取代应用名，不再写应用。
+         * Key: sender.target.locked
+         */
+        const val targetLocked: String = "已锁屏"
+
+        /**
+         * 发送目标气泡里选中设备下面一行的开头，后面跟应用图标和应用名，读作“粘贴到 [图标] 微信”；锁屏时整行换成 target.locked。和 Mac 接收记录详情的“粘贴到 [图标] 某应用”同一说法。
+         * Key: sender.target.pasteInto
+         */
+        const val targetPasteInto: String = "粘贴到"
+
+        /**
          * 输入框为空（只有空白也算）时点了发送或保存草稿。
          * Key: sender.send.empty
          */
@@ -112,6 +136,54 @@ object CarrierCopy {
          * Key: sender.send.targetRequired
          */
         const val sendTargetRequired: String = "请选择发送目标。"
+
+        /**
+         * 连着多台接收端时，发送前确认目标的弹窗标题；{device} 是当前目标。界面把 {device} 单独放一行并加粗，前后的文字各占一行，所以不加问号或“吗”。下面一个按钮 send.confirmTargetSend 发给它，其余每台已连接的设备一个 send.confirmTargetSwitch。
+         * Key: sender.send.confirmTarget
+         */
+        fun sendConfirmTarget(device: String): String = "是否确认发送到 ${device}"
+
+        /**
+         * 同 send.confirmTarget，用于发送并回车；“并回车”在设备名下面单独一行，回车发错设备的代价更大。
+         * Key: sender.send.confirmTargetWithReturn
+         */
+        fun sendConfirmTargetWithReturn(device: String): String = "是否确认发送到 ${device} 并回车"
+
+        /**
+         * 发送目标确认弹窗里，发给当前目标的按钮。不说“发送”，标题已经说清是发送还是发送并回车。
+         * Key: sender.send.confirmTargetSend
+         */
+        const val sendConfirmTargetSend: String = "确认"
+
+        /**
+         * 发送目标确认弹窗里，改发到另一台已连接设备的按钮；点了它也成为之后的发送目标。
+         * Key: sender.send.confirmTargetSwitch
+         */
+        fun sendConfirmTargetSwitch(device: String): String = "改为 ${device}"
+
+        /**
+         * 输入状态感知打开、发送目标确定接不住文本（红色感叹号）时，确认弹窗里代替 send.confirmTargetSend 的按钮：照样发给当前目标。远程桌面这类应用会被判为不在输入框，实际能收，所以总要留这个按钮。
+         * Key: sender.send.confirmTargetSendAnyway
+         */
+        const val sendConfirmTargetSendAnyway: String = "仍然发送"
+
+        /**
+         * 确认弹窗标题下面一行，柔和红色，前面一个感叹号：输入状态感知打开、点发送时目标 Mac 已锁屏。标题已写出设备名，这里不再写。
+         * Key: sender.send.holdLocked
+         */
+        const val sendHoldLocked: String = "已锁屏"
+
+        /**
+         * 同 send.holdLocked：Mac 上的光标在密码框里。
+         * Key: sender.send.holdSecureField
+         */
+        const val sendHoldSecureField: String = "光标在密码框里"
+
+        /**
+         * 同 send.holdLocked：Mac 上的光标确定不在输入框。
+         * Key: sender.send.holdNotEditable
+         */
+        const val sendHoldNotEditable: String = "光标不在输入框"
 
         /**
          * 文本已发出，但在等待时间内没有收到对方的确认回执。文本可能已送达，也可能没有，所以不自动重发。
@@ -154,6 +226,30 @@ object CarrierCopy {
          * Key: sender.record.failed
          */
         const val recordFailed: String = "未送达"
+
+        /**
+         * 点首页发送按钮旁的屏幕常亮开关、把它打开时的短提示。只在应用停留在屏幕上时有效。
+         * Key: sender.screen.keepOnEnabled
+         */
+        const val screenKeepOnEnabled: String = "屏幕将保持常亮"
+
+        /**
+         * 点首页发送按钮旁的屏幕常亮开关、把它关闭时的短提示。
+         * Key: sender.screen.keepOnDisabled
+         */
+        const val screenKeepOnDisabled: String = "屏幕恢复自动熄灭"
+
+        /**
+         * 发送成功、收到接收端回执时的短提示，带上这次发到的设备名；设备名加粗、用柔和的绿色突出，胶囊本身不加底色。发送按钮只显示“发送”和“发送中”，成功只靠这句提示，不在按钮里留状态。
+         * Key: sender.notice.delivered
+         */
+        fun noticeDelivered(device: String): String = "已送达 ${device}"
+
+        /**
+         * 保存草稿成功、输入框清空时的短提示，免得以为内容丢了。
+         * Key: sender.notice.draftSaved
+         */
+        const val noticeDraftSaved: String = "已存为草稿"
     }
 
     object Receiver {
@@ -190,7 +286,7 @@ object CarrierCopy {
 
     object Shared {
         /**
-         * 设置里“本机名称”一栏下方的说明。发送端和接收端都有这一栏。
+         * 连接页“本机”一组里名称的说明：手机写在组下方，Mac 收在名称旁的说明图标里。
          * Key: shared.deviceName.footer
          */
         const val deviceNameFooter: String = "已配对的设备会看到这个名称。"
@@ -202,9 +298,33 @@ object CarrierCopy {
         const val deviceNameGenericSystemName: String = "系统没有提供本机名称，建议改成好认的名字。"
 
         /**
-         * 编辑本机名称时输入框下方的说明。
+         * 编辑本机名称时输入框下方的说明。上限是局域网发现协议（Bonjour / DNS-SD）对服务名的 63 字节限制：一个汉字 3 字节，英文字母 1 字节。输入超过上限时输不进去。
          * Key: shared.deviceName.lengthHint
          */
-        const val deviceNameLengthHint: String = "建议不超过 10 个汉字或 18 个英文字符，过长会省略显示。"
+        const val deviceNameLengthHint: String = "最多 21 个汉字或 63 个英文字符，太长会省略显示。"
+
+        /**
+         * 正在使用系统名称、而系统名称超过 63 字节被截短时，代替 deviceName.footer 显示。
+         * Key: shared.deviceName.systemNameTruncated
+         */
+        const val deviceNameSystemNameTruncated: String = "系统名称太长，已截短使用，可以改成短一点的名字。"
+
+        /**
+         * 历史页搜索框的占位文字。
+         * Key: shared.history.searchPrompt
+         */
+        const val historySearchPrompt: String = "搜索"
+
+        /**
+         * 有记录，但没有一条匹配搜索词时，列表位置的空状态。草稿和历史共用。
+         * Key: shared.history.searchNoResults
+         */
+        const val historySearchNoResults: String = "没有匹配的记录"
+
+        /**
+         * 搜索时手机历史页的标题，代替平时的标题：结果同时来自草稿和历史。
+         * Key: shared.history.searchResultsTitle
+         */
+        const val historySearchResultsTitle: String = "搜索结果"
     }
 }

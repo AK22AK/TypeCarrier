@@ -66,6 +66,14 @@ public final class CarrierV2Client: ObservableObject {
     private var browsedEndpoints: [String: (endpoint: NWEndpoint, name: String)] = [:]
     /// Live or in-flight session per paired receiver device ID.
     private var links: [String: CarrierV2Link] = [:]
+    /// Whether receivers should say if their focus takes text (input sensing on and the composer
+    /// in front). Told to every receiver that can, now and on each new session.
+    public var watchesFocus = false {
+        didSet {
+            guard watchesFocus != oldValue else { return }
+            for link in links.values where link.isEstablished { sendWatch(on: link) }
+        }
+    }
     private var attemptTasks: [String: Task<Void, Never>] = [:]
     private var failureCounts: [String: Int] = [:]
     private var pairingLink: CarrierV2Link?
@@ -259,6 +267,12 @@ public final class CarrierV2Client: ObservableObject {
         }
     }
 
+    /// Tells one receiver the current wish; a receiver that cannot read its focus is not asked.
+    private func sendWatch(on link: CarrierV2Link) {
+        guard let peer = link.peer, peer.capabilities.contains(CarrierHello.capabilityTargetFocus) else { return }
+        try? link.send(.watch(focus: watchesFocus))
+    }
+
     // MARK: - Pairing
 
     public func pair(with receiver: CarrierV2DiscoveredReceiver) {
@@ -374,6 +388,7 @@ public final class CarrierV2Client: ObservableObject {
             pairingLink = nil
             // The pairing session is already authenticated; keep it as the live session.
             adopt(link, for: peer.info.deviceID)
+            sendWatch(on: link)
             refreshAvailableReceivers()
         case .received:
             break
@@ -501,6 +516,7 @@ public final class CarrierV2Client: ObservableObject {
             cacheEndpoint(of: link, for: receiverID)
             try? trustStore.recordConnection(publicKey: peer.publicKey, deviceName: peer.info.deviceName)
             pairedReceivers = (try? trustStore.pairedDevices()) ?? []
+            sendWatch(on: link)
             recordDiagnosticMarker(
                 "v2.session.ready",
                 message: "Session established in \(Self.milliseconds(since: started)) ms.",
@@ -557,7 +573,7 @@ public final class CarrierV2Client: ObservableObject {
                 staticKey: staticKey,
                 info: CarrierV2DeviceInfo(deviceID: deviceID, deviceName: displayName),
                 platform: platform,
-                capabilities: [CarrierHello.capabilitySendText]
+                capabilities: [CarrierHello.capabilitySendText, CarrierHello.capabilityTargetWatch]
             )
         )
         return CarrierV2Link(connection: NWConnection(to: endpoint, using: parameters), session: session, onEvent: onEvent)

@@ -28,6 +28,9 @@ public struct CarrierRecord: Codable, Equatable, Identifiable, Sendable {
     public var detail: String?
     public var sourceDeviceID: String?
     public var sourceDeviceName: String?
+    /// The app that was in front when the receiver pasted this record (receiver only).
+    public var targetAppName: String?
+    public var targetBundleIdentifier: String?
 
     public init(
         id: UUID = UUID(),
@@ -39,7 +42,9 @@ public struct CarrierRecord: Codable, Equatable, Identifiable, Sendable {
         updatedAt: Date = Date(),
         detail: String? = nil,
         sourceDeviceName: String? = nil,
-        sourceDeviceID: String? = nil
+        sourceDeviceID: String? = nil,
+        targetAppName: String? = nil,
+        targetBundleIdentifier: String? = nil
     ) {
         self.id = id
         self.payloadID = payloadID
@@ -51,5 +56,7 @@ public struct CarrierRecord: Codable, Equatable, Identifiable, Sendable {
         self.detail = detail
         self.sourceDeviceName = sourceDeviceName
         self.sourceDeviceID = sourceDeviceID
+        self.targetAppName = targetAppName
+        self.targetBundleIdentifier = targetBundleIdentifier
     }
 }

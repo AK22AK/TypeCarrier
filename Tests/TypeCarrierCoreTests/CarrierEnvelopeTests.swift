@@ -136,6 +136,35 @@ final class CarrierEnvelopeTests: XCTestCase {
         XCTAssertEqual(decoded.receipt, receipt)
     }
 
+    func testTargetEnvelopeRoundTripsFrontAppAndLockedScreen() throws {
+        for target in [
+            DeliveryTarget(state: .unknown, appName: "微信", bundleIdentifier: "com.tencent.xinWeChat"),
+            DeliveryTarget(state: .locked, appName: "loginwindow", bundleIdentifier: "com.apple.loginwindow"),
+        ] {
+            let json = String(decoding: try CarrierCodec.encode(.target(target)), as: UTF8.self)
+            XCTAssertTrue(json.contains(#""kind":"target""#))
+            let decoded = try CarrierCodec.decode(Data(json.utf8))
+            XCTAssertEqual(decoded.kind, .target)
+            XCTAssertEqual(decoded.target, target)
+        }
+    }
+
+    func testWatchEnvelopeCarriesWhetherThePhoneWantsTheFocus() throws {
+        for focus in [true, false] {
+            let json = String(decoding: try CarrierCodec.encode(.watch(focus: focus)), as: UTF8.self)
+            XCTAssertTrue(json.contains(#""kind":"watch""#))
+            XCTAssertTrue(json.contains(#""watchesFocus":\#(focus)"#))
+            let decoded = try CarrierCodec.decode(Data(json.utf8))
+            XCTAssertEqual(decoded.kind, .watch)
+            XCTAssertEqual(decoded.watchesFocus, focus)
+        }
+    }
+
+    func testEnvelopesWithoutATargetStillDecode() throws {
+        let json = #"{"ackID":"8E6D5DB2-6DAB-4F17-A0C7-4986F929992E","kind":"ack","version":1}"#
+        XCTAssertNil(try CarrierCodec.decode(Data(json.utf8)).target)
+    }
+
     func testBlankTextIsRejectedBeforeSending() {
         XCTAssertFalse(CarrierPayload.canSend(""))
         XCTAssertFalse(CarrierPayload.canSend(" \n\t "))

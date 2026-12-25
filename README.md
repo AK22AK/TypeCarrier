@@ -38,6 +38,8 @@ Install XcodeGen and Rust (via [rustup](https://rustup.rs)):
 brew install xcodegen
 ```
 
+The project is generated with the XcodeGen version pinned in `Configs/xcodegen.env`, which `script/ci_sanity.sh` checks. If Homebrew has a different version, install the pinned one with `export PATH="$(script/install_xcodegen.sh):$PATH"`.
+
 Add the Rust targets the Apple apps need:
 
 ```sh
@@ -102,6 +104,7 @@ GitHub Actions perform baseline checks. Apple tests and builds run only when the
 - [Technical Notes](docs/technical-notes.md) (Chinese): architecture and the v2 transport protocol
 - [Roadmap](docs/roadmap.md) (Chinese)
 - [Design Goals](docs/design-goals.md) (Chinese)
+- [UI Guidelines](docs/ui-guidelines.md) (Chinese)
 - [Distribution](docs/distribution.en.md): building, signing and releasing
 - [Release Notes](https://github.com/AK22AK/TypeCarrier/releases) (sources in [docs/releases](docs/releases))
 - [Open Source and Official Build Policy](docs/open-source-policy.md) (Chinese) · [Brand Policy](BRANDING.md)

@@ -22,6 +22,13 @@ public enum CarrierHello {
     public static let capabilitySendText = "send.text"
     public static let capabilityReceivePaste = "receive.paste"
     public static let capabilityReceipt = "receipt"
+    /// The phone shows where a paste would land. Receivers send `target` envelopes only to peers
+    /// that offer this: older phones read an unknown envelope kind as an error.
+    public static let capabilityTargetWatch = "target.watch"
+    /// The receiver can tell whether its focus takes text, when a phone asks with a `watch`
+    /// envelope. Phones send `watch` only to receivers that offer this: older receivers read an
+    /// unknown envelope kind as an error.
+    public static let capabilityTargetFocus = "target.focus"
 }
 
 /// What a device tells the other side about itself inside the encrypted handshake.

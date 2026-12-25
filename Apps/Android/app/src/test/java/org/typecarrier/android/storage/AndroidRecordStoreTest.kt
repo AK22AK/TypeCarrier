@@ -67,6 +67,20 @@ class AndroidRecordStoreTest {
         assertEquals(listOf("sent"), store.outgoingHistory.map { it.text })
     }
 
+    /** Pasting confirmed later, or sending again, updates a sent record without moving it. */
+    @Test
+    fun updatingASentRecordKeepsItsPlace() {
+        val file = temporaryFolder.newFile("records.json").also(File::delete)
+        val store = AndroidRecordStore(file = file)
+        val older = record(text = "older", updatedAt = "2026-06-01T01:00:00Z")
+        store.upsert(older)
+        store.upsert(record(text = "newer", updatedAt = "2026-06-01T02:00:00Z"))
+
+        store.upsert(older.copy(updatedAt = "2026-06-01T03:00:00Z"))
+
+        assertEquals(listOf("newer", "older"), store.records.map { it.text })
+    }
+
     private fun record(
         text: String,
         kind: AndroidRecordKind = AndroidRecordKind.Outgoing,

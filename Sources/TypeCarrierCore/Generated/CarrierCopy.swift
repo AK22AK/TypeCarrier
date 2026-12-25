@@ -59,6 +59,22 @@ public enum CarrierCopy {
         /// Key: sender.pairing.versionIncompatible
         public static let pairingVersionIncompatible = "版本不兼容，请将两端更新到最新版。"
 
+        /// 顶部状态行，目标设备名、目标应用名后面：Mac 上的光标确定不在输入框。告警色，短。
+        /// Key: sender.target.notEditable
+        public static let targetNotEditable = "不在输入框"
+
+        /// 同 target.notEditable：Mac 上的光标在密码框里，粘贴不进去。
+        /// Key: sender.target.secureField
+        public static let targetSecureField = "密码框"
+
+        /// 同 target.notEditable：Mac 已锁屏。取代应用名，不再写应用。
+        /// Key: sender.target.locked
+        public static let targetLocked = "已锁屏"
+
+        /// 发送目标气泡里选中设备下面一行的开头，后面跟应用图标和应用名，读作“粘贴到 [图标] 微信”；锁屏时整行换成 target.locked。和 Mac 接收记录详情的“粘贴到 [图标] 某应用”同一说法。
+        /// Key: sender.target.pasteInto
+        public static let targetPasteInto = "粘贴到"
+
         /// 输入框为空（只有空白也算）时点了发送或保存草稿。
         /// Key: sender.send.empty
         public static let sendEmpty = "文本为空"
@@ -74,6 +90,38 @@ public enum CarrierCopy {
         /// 连着多台接收端，但没有选定发送目标。
         /// Key: sender.send.targetRequired
         public static let sendTargetRequired = "请选择发送目标。"
+
+        /// 连着多台接收端时，发送前确认目标的弹窗标题；{device} 是当前目标。界面把 {device} 单独放一行并加粗，前后的文字各占一行，所以不加问号或“吗”。下面一个按钮 send.confirmTargetSend 发给它，其余每台已连接的设备一个 send.confirmTargetSwitch。
+        /// Key: sender.send.confirmTarget
+        public static func sendConfirmTarget(device: String) -> String { "是否确认发送到 \(device)" }
+
+        /// 同 send.confirmTarget，用于发送并回车；“并回车”在设备名下面单独一行，回车发错设备的代价更大。
+        /// Key: sender.send.confirmTargetWithReturn
+        public static func sendConfirmTargetWithReturn(device: String) -> String { "是否确认发送到 \(device) 并回车" }
+
+        /// 发送目标确认弹窗里，发给当前目标的按钮。不说“发送”，标题已经说清是发送还是发送并回车。
+        /// Key: sender.send.confirmTargetSend
+        public static let sendConfirmTargetSend = "确认"
+
+        /// 发送目标确认弹窗里，改发到另一台已连接设备的按钮；点了它也成为之后的发送目标。
+        /// Key: sender.send.confirmTargetSwitch
+        public static func sendConfirmTargetSwitch(device: String) -> String { "改为 \(device)" }
+
+        /// 输入状态感知打开、发送目标确定接不住文本（红色感叹号）时，确认弹窗里代替 send.confirmTargetSend 的按钮：照样发给当前目标。远程桌面这类应用会被判为不在输入框，实际能收，所以总要留这个按钮。
+        /// Key: sender.send.confirmTargetSendAnyway
+        public static let sendConfirmTargetSendAnyway = "仍然发送"
+
+        /// 确认弹窗标题下面一行，柔和红色，前面一个感叹号：输入状态感知打开、点发送时目标 Mac 已锁屏。标题已写出设备名，这里不再写。
+        /// Key: sender.send.holdLocked
+        public static let sendHoldLocked = "已锁屏"
+
+        /// 同 send.holdLocked：Mac 上的光标在密码框里。
+        /// Key: sender.send.holdSecureField
+        public static let sendHoldSecureField = "光标在密码框里"
+
+        /// 同 send.holdLocked：Mac 上的光标确定不在输入框。
+        /// Key: sender.send.holdNotEditable
+        public static let sendHoldNotEditable = "光标不在输入框"
 
         /// 文本已发出，但在等待时间内没有收到对方的确认回执。文本可能已送达，也可能没有，所以不自动重发。
         /// Key: sender.send.noReceipt
@@ -102,6 +150,22 @@ public enum CarrierCopy {
         /// 记录列表和详情里的状态标签：发送失败，或等不到回执（可能已送达，也可能没有）。可以再次发送。
         /// Key: sender.record.failed
         public static let recordFailed = "未送达"
+
+        /// 点首页发送按钮旁的屏幕常亮开关、把它打开时的短提示。只在应用停留在屏幕上时有效。
+        /// Key: sender.screen.keepOnEnabled
+        public static let screenKeepOnEnabled = "屏幕将保持常亮"
+
+        /// 点首页发送按钮旁的屏幕常亮开关、把它关闭时的短提示。
+        /// Key: sender.screen.keepOnDisabled
+        public static let screenKeepOnDisabled = "屏幕恢复自动熄灭"
+
+        /// 发送成功、收到接收端回执时的短提示，带上这次发到的设备名；设备名加粗、用柔和的绿色突出，胶囊本身不加底色。发送按钮只显示“发送”和“发送中”，成功只靠这句提示，不在按钮里留状态。
+        /// Key: sender.notice.delivered
+        public static func noticeDelivered(device: String) -> String { "已送达 \(device)" }
+
+        /// 保存草稿成功、输入框清空时的短提示，免得以为内容丢了。
+        /// Key: sender.notice.draftSaved
+        public static let noticeDraftSaved = "已存为草稿"
     }
 
     public enum Receiver {
@@ -127,7 +191,7 @@ public enum CarrierCopy {
     }
 
     public enum Shared {
-        /// 设置里“本机名称”一栏下方的说明。发送端和接收端都有这一栏。
+        /// 连接页“本机”一组里名称的说明：手机写在组下方，Mac 收在名称旁的说明图标里。
         /// Key: shared.deviceName.footer
         public static let deviceNameFooter = "已配对的设备会看到这个名称。"
 
@@ -135,8 +199,24 @@ public enum CarrierCopy {
         /// Key: shared.deviceName.genericSystemName
         public static let deviceNameGenericSystemName = "系统没有提供本机名称，建议改成好认的名字。"
 
-        /// 编辑本机名称时输入框下方的说明。
+        /// 编辑本机名称时输入框下方的说明。上限是局域网发现协议（Bonjour / DNS-SD）对服务名的 63 字节限制：一个汉字 3 字节，英文字母 1 字节。输入超过上限时输不进去。
         /// Key: shared.deviceName.lengthHint
-        public static let deviceNameLengthHint = "建议不超过 10 个汉字或 18 个英文字符，过长会省略显示。"
+        public static let deviceNameLengthHint = "最多 21 个汉字或 63 个英文字符，太长会省略显示。"
+
+        /// 正在使用系统名称、而系统名称超过 63 字节被截短时，代替 deviceName.footer 显示。
+        /// Key: shared.deviceName.systemNameTruncated
+        public static let deviceNameSystemNameTruncated = "系统名称太长，已截短使用，可以改成短一点的名字。"
+
+        /// 历史页搜索框的占位文字。
+        /// Key: shared.history.searchPrompt
+        public static let historySearchPrompt = "搜索"
+
+        /// 有记录，但没有一条匹配搜索词时，列表位置的空状态。草稿和历史共用。
+        /// Key: shared.history.searchNoResults
+        public static let historySearchNoResults = "没有匹配的记录"
+
+        /// 搜索时手机历史页的标题，代替平时的标题：结果同时来自草稿和历史。
+        /// Key: shared.history.searchResultsTitle
+        public static let historySearchResultsTitle = "搜索结果"
     }
 }

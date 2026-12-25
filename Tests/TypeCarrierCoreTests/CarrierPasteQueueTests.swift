@@ -65,4 +65,13 @@ final class CarrierPasteQueueTests: XCTestCase {
         await fulfillment(of: [finished], timeout: 2)
         XCTAssertEqual(clipboard, "user copy")
     }
+
+    func testOnlyRemoteDesktopsWaitForTheClipboardToSync() {
+        XCTAssertEqual(
+            RemoteClipboardPolicy.delayBeforePaste(frontBundleIdentifier: "com.netease.uuremote"),
+            RemoteClipboardPolicy.syncDelay
+        )
+        XCTAssertNil(RemoteClipboardPolicy.delayBeforePaste(frontBundleIdentifier: "com.anthropic.claudefordesktop"))
+        XCTAssertNil(RemoteClipboardPolicy.delayBeforePaste(frontBundleIdentifier: nil))
+    }
 }

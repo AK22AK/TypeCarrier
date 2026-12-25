@@ -11,12 +11,12 @@ public struct DeviceNamePreference {
     }
 
     public var customName: String {
-        (defaults.string(forKey: key) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        CarrierDeviceIdentity.limitedDisplayName(defaults.string(forKey: key) ?? "")
     }
 
     @discardableResult
     public func save(_ name: String) -> String {
-        let normalized = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalized = CarrierDeviceIdentity.limitedDisplayName(name)
         if normalized.isEmpty {
             defaults.removeObject(forKey: key)
         } else {
@@ -29,7 +29,13 @@ public struct DeviceNamePreference {
 /// Local editing state. Only a changed save produces a preference command.
 public struct DeviceNameEditState: Equatable {
     public enum Source: Equatable { case system, custom }
-    public var draft = ""
+    /// What is in the field, never longer than a device name may be.
+    public var draft = "" {
+        didSet {
+            let clipped = CarrierDeviceIdentity.clippedToByteLimit(draft)
+            if clipped != draft { draft = clipped }
+        }
+    }
     public private(set) var isEditing = false
     private var originalEffectiveName = ""
     private var originallyCustom = false
@@ -47,7 +53,7 @@ public struct DeviceNameEditState: Equatable {
 
     public mutating func selectSystemName(_ name: String) {
         guard isEditing else { return }
-        selectedSystemName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        selectedSystemName = CarrierDeviceIdentity.limitedDisplayName(name)
         draft = name
     }
 

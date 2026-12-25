@@ -1,5 +1,6 @@
 package org.typecarrier.android.transport
 
+import org.typecarrier.android.domain.DeviceNameLimit
 import android.content.Context
 import android.os.Build
 import android.provider.Settings
@@ -9,11 +10,16 @@ import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import org.typecarrier.android.copy.CarrierCopy
+import org.typecarrier.android.domain.AppAppearance
+import org.typecarrier.android.domain.TargetWhileTyping
 import org.typecarrier.android.protocol.CarrierDeliveryReceipt
+import org.typecarrier.android.protocol.CarrierDeliveryTarget
+import org.typecarrier.android.protocol.CarrierEnvelope
 import org.typecarrier.android.protocol.CarrierPostPasteAction
 import uniffi.carrier_core.CoreCloseReason
 import uniffi.carrier_core.CoreIdentity
 import uniffi.carrier_core.CorePlatform
+import org.typecarrier.android.domain.SendWithReturnGesture
 
 /** A failure whose message is written for the person; any other error's message is raw and stays in diagnostics. */
 open class CarrierUserFacingException(message: String) : Exception(message)
@@ -45,6 +51,8 @@ sealed interface AndroidConnectResult {
 
 interface AndroidCarrierRepository : Closeable {
     val connectedServices: StateFlow<List<MacService>>
+    /** Each connected receiver's front app or locked screen, by service ID; absent until reported. */
+    val receiverTargets: StateFlow<Map<String, CarrierDeliveryTarget>>
     val services: StateFlow<List<MacService>>
     val discoveryError: StateFlow<String?>
     val discoveryPrecondition: StateFlow<AndroidDiscoveryPrecondition>
@@ -52,16 +60,41 @@ interface AndroidCarrierRepository : Closeable {
     val deviceName: String
     /** True when the system gave no user-assigned name, so [deviceName] is only the model. */
     val deviceNameIsGeneric: Boolean get() = false
+    /** True when the system's name was longer than a device name may be, so [deviceName] is cut short. */
+    val deviceNameIsTruncated: Boolean get() = false
     val trustedMacs: List<MacService>
     val pairingPrompt: StateFlow<AndroidPairingPrompt?>
     var manualHost: String
     var manualPort: String
     var senderDisplayName: String
+    /** Off until the first connection turns it on, unless the person set it themselves. */
     var launchesIntoInputMode: Boolean
+    /** True once [launchesIntoInputMode] has been stored, by the person or the first connection. */
+    val hasStoredLaunchesIntoInputMode: Boolean get() = true
+    /** Light, dark, or whatever the system uses. */
+    var appearance: AppAppearance
+    /** Where the send target goes while the keyboard is up. */
+    var targetWhileTyping: TargetWhileTyping
+    /** When on, a hide-keyboard button sits beside save-draft while typing. */
+    var showsHideKeyboardButton: Boolean
+    /** Experimental input sensing: marks the send button with whether the Mac's focus takes text. */
+    var inputSensingEnabled: Boolean
+        get() = false
+        set(_) {}
+    /** Asks connected receivers to read their focus, or to stop. */
+    fun setWatchesFocus(watches: Boolean) {}
     /** When on, a long press on the send button sends and then presses Return on the Mac. */
     var longPressSendsReturn: Boolean
+    /** Which gesture sends with Return while [longPressSendsReturn] is on. */
+    var sendWithReturnGesture: SendWithReturnGesture
+    /** When on, the home screen shows the keep-screen-on toggle beside the send button. */
+    var showsKeepScreenOnToggle: Boolean
+    /** The keep-screen-on toggle's last state; only takes effect while the toggle is shown. */
+    var keepsScreenOn: Boolean
     /** Paired computers the person disconnected ([disconnectKey]); not connected again until they ask. */
     var disconnectedMacIDs: Set<String>
+    /** When each receiver ([disconnectKey]) was last picked or sent to, in epoch millis. */
+    var receiverLastUsedAt: Map<String, Long>
 
     fun startDiscovery()
     fun stopDiscovery()
@@ -103,6 +136,7 @@ class AndroidCarrierRepositoryImpl(
     private val _discoveryPrecondition = MutableStateFlow(AndroidNetworkDiscoveryPreconditions.current(appContext))
     private val connections = AndroidConnectionPool()
     override val connectedServices: StateFlow<List<MacService>> = connections.connectedServices
+    override val receiverTargets: StateFlow<Map<String, CarrierDeliveryTarget>> = connections.targets
     private var manualHostValue = ""
     private var manualPortValue = defaultCarrierPort.toString()
     private val trustStore = AndroidV2TrustStore(prefs, KeystoreSecretSealer())
@@ -135,6 +169,7 @@ class AndroidCarrierRepositoryImpl(
     private val systemDeviceName: SystemDeviceName = SystemDeviceName.read(appContext)
     override val deviceName: String = systemDeviceName.name
     override val deviceNameIsGeneric: Boolean = systemDeviceName.isGeneric
+    override val deviceNameIsTruncated: Boolean = systemDeviceName.isTruncated
 
     override val trustedMacs: List<MacService>
         get() = trustStore.pairedMacs().mapNotNull { mac ->
@@ -156,9 +191,9 @@ class AndroidCarrierRepositoryImpl(
         }
 
     override var senderDisplayName: String
-        get() = prefs.getString("sender_display_name", "") ?: ""
+        get() = DeviceNameLimit.limited(prefs.getString("sender_display_name", "") ?: "")
         set(value) {
-            prefs.edit().putString("sender_display_name", value.trim()).apply()
+            prefs.edit().putString("sender_display_name", DeviceNameLimit.limited(value)).apply()
         }
 
     override var disconnectedMacIDs: Set<String>
@@ -167,16 +202,75 @@ class AndroidCarrierRepositoryImpl(
             prefs.edit().putStringSet("disconnected_mac_ids", value).apply()
         }
 
+    override var receiverLastUsedAt: Map<String, Long>
+        get() = prefs.getStringSet("receiver_last_used_at", emptySet()).orEmpty().mapNotNull { entry ->
+            val separator = entry.lastIndexOf('\t')
+            if (separator <= 0) return@mapNotNull null
+            entry.substring(separator + 1).toLongOrNull()?.let { entry.substring(0, separator) to it }
+        }.toMap()
+        set(value) {
+            prefs.edit().putStringSet("receiver_last_used_at", value.map { "${it.key}\t${it.value}" }.toSet()).apply()
+        }
+
     override var launchesIntoInputMode: Boolean
-        get() = prefs.getBoolean("launches_into_input_mode", true)
+        get() = prefs.getBoolean("launches_into_input_mode", false)
         set(value) {
             prefs.edit().putBoolean("launches_into_input_mode", value).apply()
         }
+
+    override val hasStoredLaunchesIntoInputMode: Boolean
+        get() = prefs.contains("launches_into_input_mode")
+
+    override var appearance: AppAppearance
+        get() = AppAppearance.fromStorage(prefs.getString("appearance", null))
+        set(value) {
+            prefs.edit().putString("appearance", value.storageValue).apply()
+        }
+
+    override var targetWhileTyping: TargetWhileTyping
+        get() = TargetWhileTyping.fromStorage(prefs.getString("target_while_typing", null))
+        set(value) {
+            prefs.edit().putString("target_while_typing", value.storageValue).apply()
+        }
+
+    override var showsHideKeyboardButton: Boolean
+        get() = prefs.getBoolean("shows_hide_keyboard_button", false)
+        set(value) {
+            prefs.edit().putBoolean("shows_hide_keyboard_button", value).apply()
+        }
+
+    override var inputSensingEnabled: Boolean
+        get() = prefs.getBoolean("input_sensing_enabled", false)
+        set(value) {
+            prefs.edit().putBoolean("input_sensing_enabled", value).apply()
+        }
+
+    override fun setWatchesFocus(watches: Boolean) {
+        connections.watchesFocus = watches
+    }
 
     override var longPressSendsReturn: Boolean
         get() = prefs.getBoolean("long_press_sends_return", false)
         set(value) {
             prefs.edit().putBoolean("long_press_sends_return", value).apply()
+        }
+
+    override var sendWithReturnGesture: SendWithReturnGesture
+        get() = SendWithReturnGesture.fromStorage(prefs.getString("send_with_return_gesture", null))
+        set(value) {
+            prefs.edit().putString("send_with_return_gesture", value.storageValue).apply()
+        }
+
+    override var showsKeepScreenOnToggle: Boolean
+        get() = prefs.getBoolean("shows_keep_screen_on_toggle", false)
+        set(value) {
+            prefs.edit().putBoolean("shows_keep_screen_on_toggle", value).apply()
+        }
+
+    override var keepsScreenOn: Boolean
+        get() = prefs.getBoolean("keeps_screen_on", false)
+        set(value) {
+            prefs.edit().putBoolean("keeps_screen_on", value).apply()
         }
 
     private val deviceID: String
@@ -294,7 +388,7 @@ class AndroidCarrierRepositoryImpl(
         deviceId = deviceID,
         deviceName = displayName,
         platform = CorePlatform.ANDROID,
-        capabilities = listOf("send.text"),
+        capabilities = listOf(CarrierEnvelope.CAPABILITY_SEND_TEXT, CarrierEnvelope.CAPABILITY_TARGET_WATCH),
     )
 
     /** Discovered Macs carry their ID; a manually entered address matches the last place a Mac answered. */
@@ -316,17 +410,21 @@ private const val defaultCarrierPort = 17642
 
 /**
  * This phone's name as the system gives it: the one the person set under About phone, or the
- * maker and model when the system has none (then [isGeneric] is true).
+ * maker and model when the system has none (then [isGeneric] is true). A name longer than a device
+ * name may be is cut short ([isTruncated]).
  */
-data class SystemDeviceName(val name: String, val isGeneric: Boolean) {
+data class SystemDeviceName(val name: String, val isGeneric: Boolean, val isTruncated: Boolean = false) {
     companion object {
         fun read(context: Context): SystemDeviceName {
             val assigned = runCatching {
                 Settings.Global.getString(context.contentResolver, Settings.Global.DEVICE_NAME)
             }.getOrNull()?.trim().orEmpty()
-            return if (assigned.isNotEmpty()) SystemDeviceName(assigned, isGeneric = false)
-            else SystemDeviceName(modelName(), isGeneric = true)
+            return if (assigned.isNotEmpty()) limited(assigned, isGeneric = false)
+            else limited(modelName(), isGeneric = true)
         }
+
+        fun limited(name: String, isGeneric: Boolean): SystemDeviceName =
+            SystemDeviceName(DeviceNameLimit.limited(name), isGeneric, isTruncated = DeviceNameLimit.exceeds(name))
 
         fun modelName(): String {
             val manufacturer = Build.MANUFACTURER.orEmpty()

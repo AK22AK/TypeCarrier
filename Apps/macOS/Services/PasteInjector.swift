@@ -81,6 +81,13 @@ struct PasteInjector {
         trace.add("pasteboardWrite", "success")
         trace.add("pasteboardChangeCount", "\(pasteboardChangeCount)")
 
+        if let delay = RemoteClipboardPolicy.delayBeforePaste(
+            frontBundleIdentifier: NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        ) {
+            try? await Task.sleep(for: .seconds(delay))
+            trace.mark("remoteClipboardSynced")
+        }
+
         // Restore even on a failed event injection, while the queue still owns the transaction.
         guard postCommandV() else {
             trace.add("commandVPosted", "false")

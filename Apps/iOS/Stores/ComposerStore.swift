@@ -10,7 +10,6 @@ final class ComposerStore: ObservableObject {
     enum SendState: Equatable {
         case idle
         case sending
-        case sent
         case failed(String)
 
         var diagnosticName: String {
@@ -19,12 +18,19 @@ final class ComposerStore: ObservableObject {
                 "idle"
             case .sending:
                 "sending"
-            case .sent:
-                "sent"
             case .failed:
                 "failed"
             }
         }
+    }
+
+    /// A new value per event, so the same text shown twice in a row still shows again.
+    struct OperationNotice: Equatable {
+        let id = UUID()
+        let text: String
+        /// The part of `text` to stress (the device a send was delivered to): bold, in the ok
+        /// level's soft green. The capsule itself stays plain.
+        var highlight: String?
     }
 
     enum ConnectionStatus: Equatable {
@@ -52,6 +58,10 @@ final class ComposerStore: ObservableObject {
 
     @Published var text = "" {
         didSet {
+            if text != oldValue {
+                scheduleEditorTextSave()
+            }
+
             guard shouldRecordTextChange else {
                 return
             }
@@ -59,12 +69,59 @@ final class ComposerStore: ObservableObject {
             textHistory.recordChange(from: oldValue, to: text)
         }
     }
+    /// The last target each connected receiver reported, by peer ID.
+    @Published private var receiverTargets: [String: DeliveryTarget] = [:]
+
+    /// Where a paste would land on the selected receiver right now: its front app and whether the
+    /// focus takes text. Nil until the receiver reports one.
+    var deliveryTarget: DeliveryTarget? {
+        #if DEBUG
+        if let debugScenario, debugScenario != .targetMultiDevice { return debugScenario.sampleTarget }
+        #endif
+        guard let id = selectedTarget?.id else { return nil }
+        return receiverTargets[id]
+    }
+    /// The experimental input sensing (off by default): marks the send button with whether the
+    /// focus on the selected receiver takes text, and asks before sending where it surely does not.
+    @Published private(set) var inputSensingEnabled = false
+    /// Receivers read their focus only while a phone in front wants it.
+    private var isInForeground = true
+
+    var sendReadiness: SendReadiness? {
+        // Only beside a send that can happen: with nothing to send there is nothing to predict.
+        guard inputSensingEnabled, canSend, connectionStatus == .connected, let deliveryTarget else { return nil }
+        switch deliveryTarget.state {
+        case .editable: return .willLand
+        case .unknown: return .unsure
+        case .notEditable, .secureField, .locked: return .wontLand
+        }
+    }
+
+    /// Why a send to the selected receiver would not land, when input sensing knows for sure.
+    private var wontLandReason: DeliveryTarget.State? {
+        guard sendReadiness == .wontLand else { return nil }
+        return deliveryTarget?.state
+    }
+
+    func setInputSensingEnabled(_ enabled: Bool) {
+        userDefaults.set(enabled, forKey: ComposerPreferenceKeys.inputSensing)
+        inputSensingEnabled = enabled
+        updateFocusWatch()
+    }
+
+    private func updateFocusWatch() {
+        carrierService.watchesFocus = inputSensingEnabled && isInForeground
+    }
+
     @Published private(set) var sendState: SendState = .idle {
         didSet { sendFailureMessage = nil }
     }
     /// Why the last send did not go through, shown under the header like Android does. Only send
     /// failures with user-facing copy; storage errors stay out of the composer.
     @Published private(set) var sendFailureMessage: String?
+    /// A one-line notice for an operation that just succeeded (sent, draft saved), shown above the
+    /// footer for a moment. The send button itself only ever reads 发送 or 发送中.
+    @Published private(set) var operationNotice: OperationNotice?
     @Published private(set) var records: [CarrierRecord] = []
     @Published private(set) var editorResetGeneration = 0
     @Published private(set) var draftLimitErrorMessage: String?
@@ -75,15 +132,25 @@ final class ComposerStore: ObservableObject {
     @Published private(set) var carrierService: CarrierV2Client
     let debugDiagnosticLogFileURL: URL?
     private let recordStore: ComposerRecordStore?
+    /// The editor text on disk, restored at launch after the app was killed or crashed.
+    private let editorAutosave: EditorAutosaveStore?
+    private var editorAutosaveSchedule = EditorAutosaveSchedule()
+    private var editorAutosaveTask: Task<Void, Never>?
     private let systemDeviceName: String
     /// The system gave only the model name, not the one the person set.
     let systemDeviceNameIsGeneric: Bool
     private let senderDeviceID: String
     @Published private(set) var targetSelection: ReceiverTargetSelection
+    /// A send waiting for the person to confirm which receiver it goes to (see SendTargetConfirmation).
+    @Published var targetConfirmationRequest: TargetConfirmationRequest?
+    private var sendTargetConfirmation = SendTargetConfirmation()
     private let userDefaults: UserDefaults
+    private let receiverUsage: ReceiverUsageHistory
     private let displayNamePreference: DeviceNamePreference
     private let deliveryConfirmationWait: DeliveryConfirmationWait
     private var pendingRecordID: UUID?
+    /// The receiver the pending send went to, named in the delivered notice.
+    private var pendingTargetName: String?
     private var pendingSendPreservesActiveInputSession = false
     private var hasStarted = false
     private let backgroundDisconnectGraceSeconds: TimeInterval
@@ -115,6 +182,7 @@ final class ComposerStore: ObservableObject {
         self.backgroundDisconnectGraceSeconds = backgroundDisconnectGraceSeconds
         deliveryConfirmationWait = DeliveryConfirmationWait(timeout: deliveryConfirmationTimeout)
         self.userDefaults = userDefaults
+        receiverUsage = ReceiverUsageHistory(defaults: userDefaults)
         self.systemDeviceName = systemDeviceName
         // Without the user-assigned-device-name entitlement iOS reports only the model ("iPhone").
         systemDeviceNameIsGeneric = systemDeviceName.trimmingCharacters(in: .whitespacesAndNewlines) == systemDeviceModel
@@ -127,6 +195,9 @@ final class ComposerStore: ObservableObject {
             backgroundDisconnectGraceSeconds: backgroundDisconnectGraceSeconds
         )
         debugDiagnosticLogFileURL = try? CarrierDiagnosticLogStore.defaultFileURL(fileName: "ios-debug-events.jsonl")
+        editorAutosave = (try? CarrierRecordStore.defaultFileURL(fileName: "ios-editor-text.txt"))
+            .map(EditorAutosaveStore.init(fileURL:))
+        inputSensingEnabled = userDefaults.bool(forKey: ComposerPreferenceKeys.inputSensing)
         carrierService = Self.makeCarrierService(
             displayName: CarrierDeviceIdentity.preferredDisplayName(
                 customName: storedCustomSenderDisplayName,
@@ -145,6 +216,9 @@ final class ComposerStore: ObservableObject {
             records = []
             sendState = .failed("历史记录存储不可用：\(error.localizedDescription)")
         }
+        // Whatever was in the editor when the app was killed or crashed. Set in init, so it is
+        // neither an undo step nor a change to save again.
+        text = editorAutosave?.savedText ?? ""
 
         bindCarrierService()
         #if DEBUG
@@ -156,6 +230,14 @@ final class ComposerStore: ObservableObject {
                 Task { @MainActor [weak self] in
                     self?.handleAppDidBecomeActive()
                 }
+            }
+            .store(in: &cancellables)
+
+        // A call, Control Center or the app switcher: the app may be closed from there.
+        NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)
+            .sink { [weak self] _ in
+                // Posted on the main thread; save before returning rather than on a later hop.
+                MainActor.assumeIsolated { self?.saveEditorTextNow() }
             }
             .store(in: &cancellables)
 
@@ -177,6 +259,9 @@ final class ComposerStore: ObservableObject {
 
         NotificationCenter.default.publisher(for: UIApplication.willTerminateNotification)
             .sink { [weak self] _ in
+                // The process ends right after this returns, so the text is saved here, not in
+                // the task below that may never run.
+                MainActor.assumeIsolated { self?.saveEditorTextNow() }
                 Task { @MainActor [weak self] in
                     self?.handleAppWillTerminate()
                 }
@@ -201,6 +286,11 @@ final class ComposerStore: ObservableObject {
 
     var systemSenderDisplayName: String {
         CarrierDeviceIdentity.preferredDisplayName(customName: nil, systemName: systemDeviceName)
+    }
+
+    /// The system's name is longer than a device name may be, so the system name in use is cut short.
+    var systemDeviceNameIsTruncated: Bool {
+        CarrierDeviceIdentity.exceedsDisplayNameLimit(systemDeviceName)
     }
 
     var canSend: Bool {
@@ -242,7 +332,11 @@ final class ComposerStore: ObservableObject {
     }
 
     var connectedReceivers: [CarrierPeer] {
-        carrierService.connectedPeers.filter { $0.role == .receiver }
+        #if DEBUG
+        if debugScenario == .confirmTarget || debugScenario == .targetLongName { return ComposerDebugScenario.sampleReceivers }
+        if debugScenario == .targetMultiDevice { return ComposerDebugScenario.multiDeviceReceivers }
+        #endif
+        return carrierService.connectedPeers.filter { $0.role == .receiver }
     }
 
     var selectedTarget: CarrierPeer? { targetSelection.target(in: connectedReceivers) }
@@ -262,6 +356,7 @@ final class ComposerStore: ObservableObject {
 
     var headerStatusText: String {
         #if DEBUG
+        if debugScenario == .targetMultiDevice, let target = selectedTarget { return target.displayName }
         if let debugScenario { return debugScenario.headerText }
         #endif
         if let target = selectedTarget { return target.displayName }
@@ -290,10 +385,30 @@ final class ComposerStore: ObservableObject {
     func selectReceiver(_ peer: CarrierPeer) {
         guard connectedReceivers.contains(where: { $0.id == peer.id }) else { return }
         targetSelection.select(peer)
+        #if DEBUG
+        if debugScenario == .targetMultiDevice { return }
+        #endif
+        receiverUsage.record(peer.id)
+        sendTargetConfirmation.confirm(targetID: peer.id, receiverIDs: connectedReceivers.map(\.id))
+    }
+
+    /// The person picked `peer` in the send confirmation: it becomes the target and the send goes on.
+    func confirmSend(to peer: CarrierPeer, request: TargetConfirmationRequest) {
+        targetConfirmationRequest = nil
+        guard connectedReceivers.contains(where: { $0.id == peer.id }) else {
+            failSend(CarrierCopy.Sender.sendNoConnection)
+            return
+        }
+        selectReceiver(peer)
+        send(
+            preservesActiveInputSession: request.preservesActiveInputSession,
+            postPasteAction: request.postPasteAction,
+            targetConfirmed: true
+        )
     }
 
     private func reconcileTargets() {
-        targetSelection.reconcile(connected: connectedReceivers)
+        targetSelection.reconcile(connected: connectedReceivers, lastUsed: receiverUsage.lastUsed)
     }
 
     var connectionFailureMessage: String? {
@@ -325,14 +440,7 @@ final class ComposerStore: ObservableObject {
     }
 
     var sendButtonText: String {
-        switch sendState {
-        case .sending:
-            "发送中"
-        case .sent:
-            hasEditorText ? "发送" : "已发送"
-        default:
-            "发送"
-        }
+        sendState == .sending ? "发送中" : "发送"
     }
 
     var drafts: [CarrierRecord] {
@@ -341,14 +449,6 @@ final class ComposerStore: ObservableObject {
 
     var draftCount: Int {
         drafts.count
-    }
-
-    var draftBadgeText: String? {
-        guard draftCount > 0 else {
-            return nil
-        }
-
-        return "\(draftCount)"
     }
 
     var outgoingHistory: [CarrierRecord] {
@@ -467,6 +567,7 @@ final class ComposerStore: ObservableObject {
     }
 
     private func bindCarrierService() {
+        updateFocusWatch()
         carrierServiceCancellables.removeAll()
         reconnectHold.reset()
 
@@ -490,7 +591,16 @@ final class ComposerStore: ObservableObject {
                 // Consume each published snapshot directly so rapid disconnect/reconnect
                 // events cannot be collapsed into a later service state.
                 guard let self else { return }
-                self.targetSelection.reconcile(connected: peers)
+                #if DEBUG
+                // Debug scenarios fake their receivers; the real (empty) list would clear the pick.
+                if self.debugScenario != nil { return }
+                #endif
+                self.targetSelection.reconcile(connected: peers, lastUsed: self.receiverUsage.lastUsed)
+                // A receiver that left takes its target with it; a reconnect reports it again.
+                let connectedIDs = Set(peers.map(\.id))
+                if self.receiverTargets.keys.contains(where: { !connectedIDs.contains($0) }) {
+                    self.receiverTargets = self.receiverTargets.filter { connectedIDs.contains($0.key) }
+                }
                 let intended = Set(self.carrierService.disconnectedReceiverIDs.map(CarrierV2Client.peerID(forDeviceID:)))
                 self.reconnectHold.update(connected: peers.filter { $0.role == .receiver }, intendedDisconnects: intended)
             }
@@ -542,6 +652,9 @@ final class ComposerStore: ObservableObject {
     /// Same rule as Android: stop searching at once, keep established sessions for the background
     /// grace, then disconnect them all.
     private func handleAppDidEnterBackground() {
+        isInForeground = false
+        updateFocusWatch()
+        saveEditorTextNow()
         cancelBackgroundStop()
         foregroundRecovery.didEnterBackground(at: Date())
         receiversAtBackground = connectedReceivers
@@ -577,6 +690,8 @@ final class ComposerStore: ObservableObject {
     /// connect then overlaps the system's foreground transition. didBecomeActive still runs the
     /// usual recovery decision and finds the sender already started.
     private func handleAppWillEnterForeground() {
+        isInForeground = true
+        updateFocusWatch()
         cancelBackgroundStop()
         guard sendState != .sending else { return }
         if hasStarted {
@@ -657,6 +772,12 @@ final class ComposerStore: ObservableObject {
     }
 
     private func startResumeRecovery(restartsExistingService: Bool, keepsRetryBudget: Bool = false) {
+        if !restartsExistingService, hasStarted {
+            // The early foreground start already ran: nothing to recover if it connected, and a
+            // search that timed out meanwhile (it can fire as the app wakes) starts again.
+            if connectionState.isConnected { return }
+            carrierService.retrySearch()
+        }
         foregroundRecovery.beginResumeRecovery(
             restartsExistingService: restartsExistingService,
             keepsRetryBudget: keepsRetryBudget
@@ -721,7 +842,8 @@ final class ComposerStore: ObservableObject {
 
     func send(
         preservesActiveInputSession: Bool = false,
-        postPasteAction: CarrierPostPasteAction? = nil
+        postPasteAction: CarrierPostPasteAction? = nil,
+        targetConfirmed: Bool = false
     ) {
         guard CarrierPayload.hasContent(text) else {
             sendState = .failed(CarrierCopy.Sender.sendEmpty)
@@ -739,6 +861,23 @@ final class ComposerStore: ObservableObject {
             failSend(CarrierCopy.Sender.sendNoConnection)
             return
         }
+        let receiverIDs = connectedReceivers.map(\.id)
+        // Several receivers, or one that surely cannot take the text: the person decides first.
+        let wontLandReason = wontLandReason
+        if !targetConfirmed,
+           wontLandReason != nil || sendTargetConfirmation.needsConfirmation(receiverIDs: receiverIDs, targetID: target.id) {
+            targetConfirmationRequest = TargetConfirmationRequest(
+                postPasteAction: postPasteAction,
+                preservesActiveInputSession: preservesActiveInputSession,
+                wontLandReason: wontLandReason
+            )
+            if let wontLandReason {
+                carrierService.recordDiagnosticMarker("send.heldForTarget", message: "Asked before sending: target is \(wontLandReason.rawValue).")
+            }
+            return
+        }
+        sendTargetConfirmation.confirm(targetID: target.id, receiverIDs: receiverIDs)
+        targetSelection.markSent()
         let textToSend = text
         let payload = CarrierPayload(text: textToSend, postPasteAction: postPasteAction)
         let now = Date()
@@ -766,6 +905,7 @@ final class ComposerStore: ObservableObject {
         }
 
         pendingRecordID = record.id
+        pendingTargetName = target.displayName
         pendingSendPreservesActiveInputSession = preservesActiveInputSession
         sendState = .sending
         deliveryConfirmationWait.begin(payloadID: payload.id, targetID: target.id) { [weak self] in
@@ -777,6 +917,7 @@ final class ComposerStore: ObservableObject {
                 payload,
                 sender: CarrierDeviceIdentity(displayName: senderDisplayName, deviceID: senderDeviceID)
             ), to: target.id)
+            receiverUsage.record(target.id)
             updateRecord(
                 id: record.id,
                 status: .sent,
@@ -838,7 +979,8 @@ final class ComposerStore: ObservableObject {
         do {
             try recordStore.upsert(record)
             syncRecords()
-            sendState = .sent
+            sendState = .idle
+            operationNotice = OperationNotice(text: CarrierCopy.Sender.noticeDraftSaved)
             if EditorTextReplacementPolicy.shouldClearEditorAfterDraftSave(succeeded: true) {
                 replaceEditorText(
                     "",
@@ -848,6 +990,40 @@ final class ComposerStore: ObservableObject {
             }
         } catch {
             sendState = .failed("保存草稿失败：\(error.localizedDescription)")
+        }
+    }
+
+    /// Writes the editor text now: on leaving the editor, being interrupted, going to the
+    /// background and quitting. Unchanged text is not written again.
+    func saveEditorTextNow() {
+        editorAutosaveTask?.cancel()
+        editorAutosaveTask = nil
+        editorAutosaveSchedule.didSave()
+
+        guard let editorAutosave else { return }
+        do {
+            try editorAutosave.save(text)
+        } catch {
+            carrierService.recordDiagnosticMarker(
+                "editor.autosaveFailed",
+                message: "Could not save editor text: \(error.localizedDescription)"
+            )
+        }
+    }
+
+    private func scheduleEditorTextSave() {
+        let deadline = editorAutosaveSchedule.saveDeadline(afterChangeTo: text, at: Date())
+        editorAutosaveTask?.cancel()
+        let delay = deadline.timeIntervalSinceNow
+        guard delay > 0 else {
+            saveEditorTextNow()
+            return
+        }
+
+        editorAutosaveTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            self?.saveEditorTextNow()
         }
     }
 
@@ -989,6 +1165,10 @@ final class ComposerStore: ObservableObject {
     }
 
     private func handle(_ envelope: CarrierEnvelope, sourceID: String?) {
+        if envelope.kind == .target, let target = envelope.target, let sourceID {
+            if receiverTargets[sourceID] != target { receiverTargets[sourceID] = target }
+            return
+        }
         if envelope.kind == .ack, let ackID = envelope.ackID,
            deliveryConfirmationWait.confirm(payloadID: ackID, sourceID: sourceID) {
             finishPendingSend(
@@ -1030,7 +1210,14 @@ final class ComposerStore: ObservableObject {
         }
 
         pendingRecordID = nil
-        sendState = .sent
+        sendState = .idle
+        if let pendingTargetName {
+            operationNotice = OperationNotice(
+                text: CarrierCopy.Sender.noticeDelivered(device: pendingTargetName),
+                highlight: pendingTargetName
+            )
+        }
+        pendingTargetName = nil
 
         if let pasteStatus, EditorTextReplacementPolicy.shouldClearEditorAfterDeliveryReceipt(pasteStatus) {
             let rebuildsEditorWhenEmptying = !pendingSendPreservesActiveInputSession
@@ -1160,14 +1347,38 @@ final class ComposerStore: ObservableObject {
 /// `-TCDebugScenario <name>`. It only changes what the composer shows; nothing is stored or sent.
 enum ComposerDebugScenario: String {
     case notFound, connecting, connected, reconnecting, sendFailed
+    /// Two receivers connected and the send-and-Return confirmation open, for screenshots.
+    case confirmTarget
+    /// The receiver's front app and focus, one per state, for screenshots.
+    case targetEditable, targetUnknown, targetNotEditable, targetSecure, targetLocked, targetLongName
+    /// The front app only, input sensing off (the default).
+    case targetAppOnly
+    /// Three receivers, each with its own front app; switching the device switches the app.
+    case targetMultiDevice
 
     static let sampleDevice = "MacBook Pro"
+    static let sampleReceivers = [
+        // Long names on purpose: the confirmation card has to fit them.
+        CarrierPeer(id: "v2:debug-macbook-pro", displayName: "设计组的 MacBook Pro debug", role: .receiver),
+        CarrierPeer(id: "v2:debug-mac-mini", displayName: "会议室里的那台 Mac mini", role: .receiver),
+    ]
+
+    static let multiDeviceReceivers = [
+        CarrierPeer(id: "v2:debug-studio", displayName: "工作室 MacBook Pro", role: .receiver),
+        CarrierPeer(id: "v2:debug-home", displayName: "家里的 Mac mini", role: .receiver),
+        CarrierPeer(id: "v2:debug-design", displayName: "设计组的 MacBook Pro 16 英寸", role: .receiver),
+    ]
+    static let multiDeviceTargets: [String: DeliveryTarget] = [
+        "v2:debug-studio": DeliveryTarget(state: .editable, appName: "微信", bundleIdentifier: "com.tencent.xinWeChat"),
+        "v2:debug-home": DeliveryTarget(state: .locked, appName: "loginwindow", bundleIdentifier: "com.apple.loginwindow"),
+        "v2:debug-design": DeliveryTarget(state: .unknown, appName: "Visual Studio Code", bundleIdentifier: "com.microsoft.VSCode"),
+    ]
 
     var status: ComposerStore.ConnectionStatus {
         switch self {
         case .notFound: .notFound
         case .connecting, .reconnecting: .connecting
-        case .connected, .sendFailed: .connected
+        default: .connected
         }
     }
 
@@ -1175,7 +1386,22 @@ enum ComposerDebugScenario: String {
         switch self {
         case .notFound: CarrierCopy.Sender.searchTimedOutTitle
         case .reconnecting: CarrierCopy.Sender.connectReconnecting(device: Self.sampleDevice)
-        case .connecting, .connected, .sendFailed: Self.sampleDevice
+        case .targetLongName: "设计组的 MacBook Pro 16 英寸"
+        default: Self.sampleDevice
+        }
+    }
+
+    var sampleTarget: DeliveryTarget? {
+        switch self {
+        case .targetEditable: DeliveryTarget(state: .editable, appName: "微信", bundleIdentifier: "com.tencent.xinWeChat")
+        case .targetUnknown: DeliveryTarget(state: .unknown, appName: "Claude", bundleIdentifier: "com.anthropic.claudefordesktop")
+        case .targetNotEditable: DeliveryTarget(state: .notEditable, appName: "访达", bundleIdentifier: "com.apple.finder")
+        case .targetSecure: DeliveryTarget(state: .secureField, appName: "Safari 浏览器", bundleIdentifier: "com.apple.Safari")
+        case .targetLocked: DeliveryTarget(state: .locked, appName: "loginwindow", bundleIdentifier: "com.apple.loginwindow")
+        case .targetLongName: DeliveryTarget(state: .notEditable, appName: "Visual Studio Code", bundleIdentifier: "com.microsoft.VSCode")
+        case .targetAppOnly: DeliveryTarget(state: .unknown, appName: "Claude", bundleIdentifier: "com.anthropic.claudefordesktop")
+        case .targetMultiDevice: Self.multiDeviceTargets["v2:debug-studio"]
+        default: nil
         }
     }
 
@@ -1200,10 +1426,57 @@ extension ComposerStore {
     fileprivate func applyDebugScenario() {
         guard let debugScenario else { return }
         syncRecords()
+        if debugScenario == .targetMultiDevice { receiverTargets = ComposerDebugScenario.multiDeviceTargets }
+        inputSensingEnabled = debugScenario.sampleTarget != nil && debugScenario != .targetAppOnly
+        if debugScenario.sampleTarget != nil { text = "示例：要发到 Mac 上的一段文字" }
+        if debugScenario == .targetMultiDevice {
+            targetSelection.reconcile(connected: ComposerDebugScenario.multiDeviceReceivers)
+            if let first = ComposerDebugScenario.multiDeviceReceivers.first { targetSelection.select(first) }
+        }
+        if debugScenario == .targetLongName {
+            // Two receivers, so the device picker's chevron shows next to a long name.
+            targetSelection.reconcile(connected: ComposerDebugScenario.sampleReceivers)
+        }
         if debugScenario == .sendFailed {
             sendState = .failed(CarrierCopy.Sender.sendNoReceipt)
             sendFailureMessage = CarrierCopy.Sender.sendNoReceipt
         }
+        if debugScenario == .confirmTarget {
+            text = "示例：要发到 Mac 上的一段文字"
+            targetSelection.reconcile(connected: ComposerDebugScenario.sampleReceivers)
+            // After the first frame, or the dialog would not be presented.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+                self?.targetConfirmationRequest = TargetConfirmationRequest(postPasteAction: .pressReturn, preservesActiveInputSession: false)
+            }
+        }
     }
 }
 #endif
+
+struct TargetConfirmationRequest: Identifiable, Equatable {
+    let id = UUID()
+    let postPasteAction: CarrierPostPasteAction?
+    let preservesActiveInputSession: Bool
+    /// Set when input sensing knows the selected receiver cannot take the text: the card says why
+    /// and its first button sends anyway.
+    var wontLandReason: DeliveryTarget.State? = nil
+
+    var wontLandMessage: String? {
+        switch wontLandReason {
+        case .locked: CarrierCopy.Sender.sendHoldLocked
+        case .secureField: CarrierCopy.Sender.sendHoldSecureField
+        case .notEditable: CarrierCopy.Sender.sendHoldNotEditable
+        case .editable, .unknown, nil: nil
+        }
+    }
+
+    var sendTitle: String {
+        wontLandReason == nil ? CarrierCopy.Sender.sendConfirmTargetSend : CarrierCopy.Sender.sendConfirmTargetSendAnyway
+    }
+
+    func title(device: String) -> String {
+        postPasteAction == .pressReturn
+            ? CarrierCopy.Sender.sendConfirmTargetWithReturn(device: device)
+            : CarrierCopy.Sender.sendConfirmTarget(device: device)
+    }
+}

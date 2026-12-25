@@ -2,6 +2,8 @@ name: TypeCarrier
 options:
   minimumXcodeGenVersion: 2.45.4
   xcodeVersion: "26.3"
+  # The app is Chinese only; this makes system text such as the swipe "删除" Chinese too.
+  developmentLanguage: zh-Hans
   deploymentTarget:
     iOS: "26.0"
     macOS: "26.0"

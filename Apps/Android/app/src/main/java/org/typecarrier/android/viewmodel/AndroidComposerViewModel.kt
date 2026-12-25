@@ -1,5 +1,8 @@
 package org.typecarrier.android.viewmodel
 
+import org.typecarrier.android.domain.AppAppearance
+import org.typecarrier.android.domain.TargetWhileTyping
+import org.typecarrier.android.protocol.CarrierDeliveryTarget
 import org.typecarrier.android.config.CarrierTiming
 import java.io.File
 import java.time.Instant
@@ -9,9 +12,14 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -22,10 +30,14 @@ import org.typecarrier.android.domain.AndroidCarrierRecord
 import org.typecarrier.android.domain.AndroidRecordKind
 import org.typecarrier.android.domain.AndroidRecordStatus
 import org.typecarrier.android.domain.CarrierPayloadPolicy
+import org.typecarrier.android.domain.EditorAutosaveSchedule
 import org.typecarrier.android.domain.EditorTextReplacementPolicy
+import org.typecarrier.android.domain.ReceiverTargetPreference
+import org.typecarrier.android.domain.SendTargetConfirmation
 import org.typecarrier.android.domain.TextEditHistory
 import org.typecarrier.android.protocol.CarrierDeliveryReceipt
 import org.typecarrier.android.protocol.CarrierPostPasteAction
+import org.typecarrier.android.storage.AndroidEditorAutosaveStore
 import org.typecarrier.android.storage.AndroidRecordStore
 import org.typecarrier.android.transport.AndroidCarrierRepository
 import org.typecarrier.android.transport.AndroidConnectResult
@@ -39,6 +51,7 @@ import org.typecarrier.android.transport.disconnectKey
 import org.typecarrier.android.transport.matchesReceiver
 import org.typecarrier.android.transport.manualService
 import uniffi.carrier_core.CoreCloseReason
+import org.typecarrier.android.domain.SendWithReturnGesture
 
 data class AndroidComposerUiState(
     val text: String = "",
@@ -69,18 +82,45 @@ data class AndroidComposerUiState(
     /** While pairing: the code to compare with the one the Mac shows. */
     val pairingPrompt: AndroidPairingPrompt? = null,
     val senderDisplayName: String = "",
-    val launchesIntoInputMode: Boolean = true,
+    val launchesIntoInputMode: Boolean = false,
+    val appearance: AppAppearance = AppAppearance.System,
+    val targetWhileTyping: TargetWhileTyping = TargetWhileTyping.Button,
+    val showsHideKeyboardButton: Boolean = false,
+    /** Experimental input sensing: see [sendReadiness]. */
+    val inputSensingEnabled: Boolean = false,
+    /** Each connected receiver's front app or locked screen, by service ID. */
+    val receiverTargets: Map<String, CarrierDeliveryTarget> = emptyMap(),
     val longPressSendsReturn: Boolean = false,
+    val sendWithReturnGesture: SendWithReturnGesture = SendWithReturnGesture.LongPress,
+    val showsKeepScreenOnToggle: Boolean = false,
+    /** The toggle's own state; see [screenStaysOn] for whether the screen is actually kept on. */
+    val keepsScreenOn: Boolean = false,
     val deviceName: String = "Android",
     /** The system gave no user-assigned name, so [deviceName] is only the model. */
     val deviceNameIsGeneric: Boolean = false,
+    /** The system's name was too long, so [deviceName] is cut short. */
+    val deviceNameIsTruncated: Boolean = false,
     val canConnect: Boolean = false,
     val isBusy: Boolean = false,
     val discoveryPrecondition: AndroidDiscoveryPrecondition = AndroidDiscoveryPrecondition.Available,
     val diagnostics: List<AndroidDiagnosticEvent> = emptyList(),
     /** True after discovery ran out without a connection and was stopped until the person retries. */
     val searchTimedOut: Boolean = false,
+    /** A send waiting for the person to confirm which receiver it goes to (see SendTargetConfirmation). */
+    val targetConfirmation: AndroidTargetConfirmation? = null,
 )
+
+/**
+ * [wontLandReason] is set when input sensing knows the selected receiver cannot take the text: the
+ * dialog says why and its first button sends anyway (as on iOS).
+ */
+data class AndroidTargetConfirmation(
+    val pressesReturn: Boolean,
+    val wontLandReason: CarrierDeliveryTarget.State? = null,
+)
+
+/** Whether the text would land, marked on the send button while input sensing is on. */
+enum class AndroidSendReadiness { WillLand, Unsure, WontLand }
 
 /**
  * Why connecting failed, from the person's point of view: what they should check differs.
@@ -97,12 +137,39 @@ enum class AndroidConnectionFailureKind {
     Refused,
 }
 
+/**
+ * A one-line notice for an operation that just succeeded. [highlight] is the part of [text] to
+ * stress (the device a send was delivered to): bold, in the ok level's soft green, like iOS.
+ */
+data class AndroidOperationNotice(val text: String, val highlight: String? = null)
+
 sealed interface AndroidSendState {
     data object Idle : AndroidSendState
     data object Sending : AndroidSendState
-    data object Sent : AndroidSendState
     data class Failed(val message: String) : AndroidSendState
 }
+
+/** The selected receiver's front app or locked screen, while it is connected and has reported one. */
+val AndroidComposerUiState.deliveryTarget: CarrierDeliveryTarget?
+    get() = selectedMac?.takeIf { connectionStatus == AndroidConnectionStatus.Connected }?.let { receiverTargets[it.id] }
+
+/** Only beside a send that can happen, and only with input sensing on (as on iOS). */
+val AndroidComposerUiState.sendReadiness: AndroidSendReadiness?
+    get() {
+        if (!inputSensingEnabled || !canSend) return null
+        return when (deliveryTarget?.state ?: return null) {
+            CarrierDeliveryTarget.State.Editable -> AndroidSendReadiness.WillLand
+            CarrierDeliveryTarget.State.Unknown -> AndroidSendReadiness.Unsure
+            CarrierDeliveryTarget.State.NotEditable,
+            CarrierDeliveryTarget.State.SecureField,
+            CarrierDeliveryTarget.State.Locked,
+            -> AndroidSendReadiness.WontLand
+        }
+    }
+
+/** The screen is kept on only while its toggle is both shown on the home screen and switched on. */
+val AndroidComposerUiState.screenStaysOn: Boolean
+    get() = showsKeepScreenOnToggle && keepsScreenOn
 
 /** The header's retry button shows only while nothing is connected and no send is running (as on iOS). */
 val AndroidComposerUiState.canRetryFromHeader: Boolean
@@ -126,10 +193,19 @@ class AndroidComposerViewModel(
     private val reconnectBackoffMillis: List<Long> = RECONNECT_BACKOFF_MILLIS,
     private val silentReconnectGraceMillis: Long = SILENT_RECONNECT_GRACE_MILLIS,
     private val backgroundDisconnectGraceMillis: Long = BACKGROUND_DISCONNECT_GRACE_MILLIS,
+    /** The editor text on disk, restored at launch after the app was killed or crashed. */
+    private val editorAutosaveStore: AndroidEditorAutosaveStore? = null,
+    private val editorAutosaveSchedule: EditorAutosaveSchedule = EditorAutosaveSchedule(),
+    /** Monotonic milliseconds, for when the editor text is due to be saved and sends were confirmed. */
+    private val nowMillis: () -> Long = { System.nanoTime() / 1_000_000 },
+    sendTargetConfirmationIdleMillis: Long = SEND_TARGET_CONFIRMATION_IDLE_MILLIS,
 ) {
+    private val sendTargetConfirmation = SendTargetConfirmation(sendTargetConfirmationIdleMillis)
+
     companion object {
         private const val maximumDraftCount = 99
         const val SEARCH_TIMEOUT_MILLIS = CarrierTiming.SEARCH_TIMEOUT_MILLIS
+        const val SEND_TARGET_CONFIRMATION_IDLE_MILLIS = CarrierTiming.SEND_TARGET_CONFIRMATION_IDLE_MILLIS
         /** Wait before each redial of a paired receiver; the last value repeats (Configs/timing.toml). */
         val RECONNECT_BACKOFF_MILLIS: List<Long> = CarrierTiming.RECONNECT_BACKOFF_MILLIS
         /** Established connections survive this long in the background, then all close. */
@@ -169,6 +245,11 @@ class AndroidComposerViewModel(
     private var connectedMac: MacService? = null
     private var autoConnectAttemptedServiceIDs: Set<String> = emptySet()
     private var autoSelectedServiceID: String? = null
+    /**
+     * The person picked a target or sent in this session. Until then a more recently used computer
+     * that connects later takes over the target (see [ReceiverTargetPreference]).
+     */
+    private var targetSettled = false
     /** Paired computers being connected in the background (see connectOtherPairedMacs), by service ID. */
     private val backgroundDials = mutableSetOf<String>()
     /** Background connects already tried while the computer stayed listed; tried again when it reappears or drops. */
@@ -198,9 +279,17 @@ class AndroidComposerViewModel(
             manualPort = repository.manualPort,
             senderDisplayName = repository.senderDisplayName,
             launchesIntoInputMode = repository.launchesIntoInputMode,
+            appearance = repository.appearance,
+            targetWhileTyping = repository.targetWhileTyping,
+            showsHideKeyboardButton = repository.showsHideKeyboardButton,
+            inputSensingEnabled = repository.inputSensingEnabled,
             longPressSendsReturn = repository.longPressSendsReturn,
+            sendWithReturnGesture = repository.sendWithReturnGesture,
+            showsKeepScreenOnToggle = repository.showsKeepScreenOnToggle,
+            keepsScreenOn = repository.keepsScreenOn,
             deviceName = repository.deviceName,
             deviceNameIsGeneric = repository.deviceNameIsGeneric,
+            deviceNameIsTruncated = repository.deviceNameIsTruncated,
             records = recordStore.records,
             drafts = recordStore.drafts,
             outgoingHistory = recordStore.outgoingHistory,
@@ -209,9 +298,24 @@ class AndroidComposerViewModel(
             diagnostics = diagnosticLogStore.recent(),
             trustedMacs = repository.trustedMacs,
             disconnectedMacIDs = repository.disconnectedMacIDs,
-        ),
+            // Whatever was in the editor when the app was killed or crashed.
+            text = editorAutosaveStore?.savedText.orEmpty(),
+        ).let { if (it.text.isEmpty()) it else it.withDerivedValues(repository) },
     )
     val uiState: StateFlow<AndroidComposerUiState> = _uiState
+
+    private val _operationNotices = MutableSharedFlow<AndroidOperationNotice>(extraBufferCapacity = 4)
+    /**
+     * One-line notices for an operation that just succeeded (sent, draft saved), shown above the
+     * footer for a moment. The send button itself only ever reads 发送 or 发送中.
+     */
+    val operationNotices: SharedFlow<AndroidOperationNotice> = _operationNotices
+
+    private var editorAutosaveJob: Job? = null
+    /** Every change to the editor text, from typing or not, schedules a save. */
+    private val editorTextJob: Job = scope.launch {
+        _uiState.map { it.text }.distinctUntilChanged().drop(1).collect { scheduleEditorTextSave(it) }
+    }
 
     private val servicesJob: Job = scope.launch {
         repository.services.collect { services ->
@@ -264,11 +368,20 @@ class AndroidComposerViewModel(
             lastConnectedIDs = connected.map { it.id }.toSet()
             _uiState.update { current ->
                 val holdsStatus = current.isBusy || repairInProgress
-                // Like iOS, the first computer to connect becomes the target when none is chosen yet.
-                val chosen = current.selectedMac?.takeUnless { selected ->
-                    selected.id == autoSelectedServiceID && connected.none { it.id == selected.id }
+                // Like iOS: with no connected target, the most recently used connected computer
+                // becomes it (the first to connect when none was used), even after the person
+                // picked one (unless they disconnected it themselves); until the person picks or
+                // sends, one used more recently that connects later takes over.
+                val chosen = current.selectedMac?.takeIf { selected ->
+                    userDisconnected || connected.any { it.id == selected.id }
                 }
-                val adopted = connected.firstOrNull()?.takeIf { chosen == null && !holdsStatus }
+                val lastUsed = repository.receiverLastUsedAt
+                val preferred = ReceiverTargetPreference.mostRecentlyUsed(connected, lastUsed) { it.disconnectKey }
+                val takesOver = chosen != null && preferred != null && !targetSettled &&
+                    connected.any { it.id == chosen.id } &&
+                    ReceiverTargetPreference.usedAt(preferred, lastUsed) { it.disconnectKey } >
+                    ReceiverTargetPreference.usedAt(chosen, lastUsed) { it.disconnectKey }
+                val adopted = preferred?.takeIf { !holdsStatus && (chosen == null || takesOver) }
                 if (adopted != null) autoSelectedServiceID = null
                 connectedMac = connected.firstOrNull { it.id == (adopted ?: current.selectedMac)?.id }
                 val selected = connectedMac ?: current.selectedMac
@@ -299,6 +412,26 @@ class AndroidComposerViewModel(
                     repairOnResume = true
                     recordDiagnostic("connection.droppedInBackground", "${service.name} dropped; repairing when the app returns.")
                 }
+            }
+        }
+    }
+
+    private val receiverTargetsJob: Job = scope.launch {
+        repository.receiverTargets.collect { targets ->
+            _uiState.update { it.copy(receiverTargets = targets) }
+        }
+    }
+
+    /**
+     * Like iOS: a fresh install opens with the full header so the name shows; once a computer has
+     * connected, later launches go straight to typing, unless the person set this themselves.
+     */
+    private val firstConnectionJob: Job = scope.launch {
+        repository.connectedServices.collect { connected ->
+            if (connected.isNotEmpty() && !repository.hasStoredLaunchesIntoInputMode) {
+                repository.launchesIntoInputMode = true
+                _uiState.update { it.copy(launchesIntoInputMode = true) }
+                recordDiagnostic("settings.launchesIntoInputMode.adopted", "First connection; launching into input mode from now on.")
             }
         }
     }
@@ -373,7 +506,9 @@ class AndroidComposerViewModel(
      * the phone leave right away. They are reconnected quietly when the app returns.
      */
     fun handleAppEnteredBackground() {
+        saveEditorTextNow()
         appInForeground = false
+        updateFocusWatch()
         backgroundEnteredAtNanos = System.nanoTime()
         cancelSearchTimeout()
         repository.stopDiscovery()
@@ -469,6 +604,7 @@ class AndroidComposerViewModel(
             disconnectForBackground()
         }
         appInForeground = true
+        updateFocusWatch()
         val state = _uiState.value
         repository.startDiscovery()
         scheduleSearchTimeout(searchTimeoutMillis)
@@ -511,6 +647,9 @@ class AndroidComposerViewModel(
         userDisconnected = false
         connectedMac = repository.connectedServices.value.firstOrNull { it.id == service.id }
         autoSelectedServiceID = null
+        targetSettled = true
+        recordReceiverUse(service)
+        sendTargetConfirmation.confirm(service.id, _uiState.value.connectedMacs.map { it.id }, nowMillis())
         _uiState.update {
             it.copy(
                 selectedMac = service,
@@ -567,6 +706,14 @@ class AndroidComposerViewModel(
     private fun isUserDisconnected(service: MacService): Boolean =
         service.disconnectKey in repository.disconnectedMacIDs
 
+    private fun recordReceiverUse(service: MacService) {
+        repository.receiverLastUsedAt = ReceiverTargetPreference.recorded(
+            repository.receiverLastUsedAt,
+            service.disconnectKey,
+            System.currentTimeMillis(),
+        )
+    }
+
     private fun setUserDisconnected(service: MacService, disconnected: Boolean) {
         val key = service.disconnectKey
         val current = repository.disconnectedMacIDs
@@ -585,15 +732,15 @@ class AndroidComposerViewModel(
         live.filter { it.matchesReceiver(service) }.forEach(repository::closeConnection)
         val stillConnected = live.filterNot { it.matchesReceiver(service) }
         lastConnectedIDs = stillConnected.map { it.id }.toSet()
+        val next = ReceiverTargetPreference.mostRecentlyUsed(stillConnected, repository.receiverLastUsedAt) { it.disconnectKey }
         if (wasSelected) {
-            connectedMac = stillConnected.firstOrNull()
+            connectedMac = next
             autoSelectedServiceID = null
         }
         _uiState.update {
             if (!wasSelected) {
                 it.copy(trustedMacs = repository.trustedMacs, connectedMacs = stillConnected)
             } else {
-                val next = stillConnected.firstOrNull()
                 it.copy(
                     trustedMacs = repository.trustedMacs,
                     connectedMacs = stillConnected,
@@ -760,10 +907,58 @@ class AndroidComposerViewModel(
         recordDiagnostic("settings.launchesIntoInputMode.updated", "launchesIntoInputMode=$value")
     }
 
+    fun updateAppearance(value: AppAppearance) {
+        repository.appearance = value
+        _uiState.update { it.copy(appearance = value) }
+        recordDiagnostic("settings.appearance.updated", "appearance=${value.storageValue}")
+    }
+
+    fun updateTargetWhileTyping(value: TargetWhileTyping) {
+        repository.targetWhileTyping = value
+        _uiState.update { it.copy(targetWhileTyping = value) }
+        recordDiagnostic("settings.targetWhileTyping.updated", "targetWhileTyping=${value.storageValue}")
+    }
+
+    fun updateInputSensingEnabled(value: Boolean) {
+        repository.inputSensingEnabled = value
+        _uiState.update { it.copy(inputSensingEnabled = value) }
+        updateFocusWatch()
+        recordDiagnostic("settings.inputSensing.updated", "inputSensingEnabled=$value")
+    }
+
+    /** Receivers read their focus only while a phone in front wants it. */
+    private fun updateFocusWatch() {
+        repository.setWatchesFocus(_uiState.value.inputSensingEnabled && appInForeground)
+    }
+
+    fun updateShowsHideKeyboardButton(value: Boolean) {
+        repository.showsHideKeyboardButton = value
+        _uiState.update { it.copy(showsHideKeyboardButton = value) }
+        recordDiagnostic("settings.showsHideKeyboardButton.updated", "showsHideKeyboardButton=$value")
+    }
+
     fun updateLongPressSendsReturn(value: Boolean) {
         repository.longPressSendsReturn = value
         _uiState.update { it.copy(longPressSendsReturn = value).withDerivedValues(repository) }
         recordDiagnostic("settings.longPressSendsReturn.updated", "longPressSendsReturn=$value")
+    }
+
+    fun updateSendWithReturnGesture(value: SendWithReturnGesture) {
+        repository.sendWithReturnGesture = value
+        _uiState.update { it.copy(sendWithReturnGesture = value).withDerivedValues(repository) }
+        recordDiagnostic("settings.sendWithReturnGesture.updated", "sendWithReturnGesture=${value.storageValue}")
+    }
+
+    fun updateShowsKeepScreenOnToggle(value: Boolean) {
+        repository.showsKeepScreenOnToggle = value
+        _uiState.update { it.copy(showsKeepScreenOnToggle = value).withDerivedValues(repository) }
+        recordDiagnostic("settings.showsKeepScreenOnToggle.updated", "showsKeepScreenOnToggle=$value")
+    }
+
+    fun updateKeepsScreenOn(value: Boolean) {
+        repository.keepsScreenOn = value
+        _uiState.update { it.copy(keepsScreenOn = value).withDerivedValues(repository) }
+        recordDiagnostic("settings.keepsScreenOn.updated", "keepsScreenOn=$value")
     }
 
     fun updateText(value: String) {
@@ -771,6 +966,34 @@ class AndroidComposerViewModel(
         textHistory.recordChange(from = oldValue, to = value)
         _uiState.update {
             it.copy(text = value, sendState = AndroidSendState.Idle).withDerivedValues(repository)
+        }
+    }
+
+    /**
+     * Writes the editor text now: on leaving the editor, being interrupted, going to the
+     * background and closing. Unchanged text is not written again.
+     */
+    fun saveEditorTextNow() {
+        editorAutosaveJob?.cancel()
+        editorAutosaveJob = null
+        editorAutosaveSchedule.didSave()
+        val store = editorAutosaveStore ?: return
+        runCatching { store.save(_uiState.value.text) }.onFailure {
+            recordDiagnostic("editor.autosaveFailed", "Could not save editor text: ${it.message}")
+        }
+    }
+
+    private fun scheduleEditorTextSave(text: String) {
+        val now = nowMillis()
+        val delayMillis = editorAutosaveSchedule.saveDeadline(afterChangeTo = text, nowMillis = now) - now
+        editorAutosaveJob?.cancel()
+        if (delayMillis <= 0) {
+            saveEditorTextNow()
+            return
+        }
+        editorAutosaveJob = scope.launch {
+            delay(delayMillis)
+            saveEditorTextNow()
         }
     }
 
@@ -865,6 +1088,34 @@ class AndroidComposerViewModel(
                 }
             }
             is EstablishOutcome.Failed -> {
+                // Like iOS: when the target cannot be reached, another computer that is still
+                // connected takes over, so sending keeps working. Not when the target refused
+                // (its reason must stay on screen), nor during a send, which must fail rather
+                // than go to a computer the person did not choose.
+                val failedID = _uiState.value.selectedMac?.id
+                val survivor = ReceiverTargetPreference.mostRecentlyUsed(
+                    repository.connectedServices.value.filterNot { it.id == failedID },
+                    repository.receiverLastUsedAt,
+                ) { it.disconnectKey }?.takeIf {
+                    outcome.kind != AndroidConnectionFailureKind.Refused && (clearsBusy || !_uiState.value.isBusy)
+                }
+                if (survivor != null) {
+                    connectedMac = survivor
+                    autoSelectedServiceID = null
+                    recordDiagnostic("connection.fallback", "Target unreachable; ${survivor.name} is still connected and becomes the target.")
+                    _uiState.update {
+                        it.copy(
+                            isBusy = if (clearsBusy) false else it.isBusy,
+                            connectionStatus = AndroidConnectionStatus.Connected,
+                            headerStatusText = survivor.name,
+                            connectionFailureMessage = null,
+                            connectionFailureKind = null,
+                            selectedMac = survivor,
+                            trustedMacs = repository.trustedMacs,
+                        ).withDerivedValues(repository)
+                    }
+                    return
+                }
                 connectedMac = null
                 _uiState.update {
                     it.copy(
@@ -1098,11 +1349,54 @@ class AndroidComposerViewModel(
 
 
     /** Sends the editor text; with [pressesReturn] the Mac presses Return after pasting. */
-    fun send(pressesReturn: Boolean = false): Job = scope.launch {
+    /** The person picked [service] in the send confirmation: it becomes the target and the send goes on. */
+    fun confirmSend(service: MacService): Job? {
+        val request = _uiState.value.targetConfirmation ?: return null
+        _uiState.update { it.copy(targetConfirmation = null) }
+        if (_uiState.value.connectedMacs.none { it.id == service.id }) {
+            failSend(CarrierCopy.Sender.sendNoConnection)
+            return null
+        }
+        selectMac(service)
+        return send(request.pressesReturn, targetConfirmed = true)
+    }
+
+    fun dismissTargetConfirmation() {
+        _uiState.update { it.copy(targetConfirmation = null) }
+    }
+
+    fun send(pressesReturn: Boolean = false, targetConfirmed: Boolean = false): Job = scope.launch {
         val state = _uiState.value
+        // Same order as iOS: empty, then too long, then the rest.
         if (!state.canSend) {
-            failSend(CarrierCopy.Sender.sendEmpty)
+            failSend(
+                if (CarrierPayloadPolicy.hasContent(state.text) && !CarrierPayloadPolicy.isWithinLengthLimit(state.text)) {
+                    CarrierCopy.Sender.sendTooLong
+                } else {
+                    CarrierCopy.Sender.sendEmpty
+                },
+            )
             return@launch
+        }
+
+        val liveTarget = (state.selectedMac ?: connectedMac)?.takeIf { target -> state.connectedMacs.any { it.id == target.id } }
+        recordDiagnostic(
+            "send.targetCheck",
+            "target=${liveTarget?.name} selected=${state.selectedMac?.id} connectedMac=${connectedMac?.id} " +
+                "connected=${state.connectedMacs.joinToString { "${it.name}:${it.id}" }} confirmed=$targetConfirmed",
+        )
+        if (liveTarget != null) {
+            val receiverIDs = state.connectedMacs.map { it.id }
+            // Several receivers, or one that surely cannot take the text: the person decides first.
+            val wontLandReason = state.deliveryTarget?.state?.takeIf { state.sendReadiness == AndroidSendReadiness.WontLand }
+            if (!targetConfirmed &&
+                (wontLandReason != null || sendTargetConfirmation.needsConfirmation(receiverIDs, liveTarget.id, nowMillis()))
+            ) {
+                recordDiagnostic("send.targetConfirmationShown", "target=${liveTarget.name} wontLand=$wontLandReason")
+                _uiState.update { it.copy(targetConfirmation = AndroidTargetConfirmation(pressesReturn, wontLandReason)) }
+                return@launch
+            }
+            sendTargetConfirmation.confirm(liveTarget.id, receiverIDs, nowMillis())
         }
 
         val textToSend = state.text
@@ -1124,6 +1418,7 @@ class AndroidComposerViewModel(
         _uiState.update { it.copy(isBusy = true, sendState = AndroidSendState.Sending).withDerivedValues(repository) }
 
         val target = state.selectedMac ?: connectedMac
+        targetSettled = true
         runCatching {
             sendOnLiveConnection(
                 target = target ?: throw CarrierUserFacingException(CarrierCopy.Sender.sendTargetRequired),
@@ -1137,6 +1432,7 @@ class AndroidComposerViewModel(
             )
         }.onSuccess { receipt ->
             receipt?.detail?.let { recordDiagnostic("send.receiptDetail", it) }
+            target?.let(::recordReceiverUse)
             val detail = if (receipt == null) CarrierCopy.Sender.deliverySent else CarrierCopy.Sender.deliveryReceived
             updateRecord(
                 record.copy(
@@ -1149,10 +1445,17 @@ class AndroidComposerViewModel(
                 it.copy(
                     text = if (receipt == null || EditorTextReplacementPolicy.shouldClearEditorAfterDeliveryReceipt(receipt.pasteStatus)) "" else it.text,
                     isBusy = false,
-                    sendState = AndroidSendState.Sent,
+                    sendState = AndroidSendState.Idle,
                     connectionFailureMessage = null,
                 ).withDerivedValues(repository)
             }
+            _operationNotices.tryEmit(
+                when {
+                    receipt == null -> AndroidOperationNotice(CarrierCopy.Sender.deliverySent)
+                    target == null -> AndroidOperationNotice(CarrierCopy.Sender.deliveryReceived)
+                    else -> AndroidOperationNotice(CarrierCopy.Sender.noticeDelivered(target.name), highlight = target.name)
+                },
+            )
             textHistory.reset()
             recordDiagnostic("send.succeeded", detail)
         }.onFailure { error ->
@@ -1188,7 +1491,7 @@ class AndroidComposerViewModel(
 
     fun saveDraft(): Job = scope.launch {
         val state = _uiState.value
-        if (!CarrierPayloadPolicy.canSend(state.text)) {
+        if (!CarrierPayloadPolicy.hasContent(state.text)) {
             failSend(CarrierCopy.Sender.sendEmpty)
             return@launch
         }
@@ -1213,8 +1516,9 @@ class AndroidComposerViewModel(
         val nextText = if (EditorTextReplacementPolicy.shouldClearEditorAfterDraftSave(succeeded = true)) "" else state.text
         textHistory.reset()
         _uiState.update {
-            it.copy(text = nextText, sendState = AndroidSendState.Sent).withDerivedValues(repository)
+            it.copy(text = nextText, sendState = AndroidSendState.Idle).withDerivedValues(repository)
         }
+        _operationNotices.tryEmit(AndroidOperationNotice(CarrierCopy.Sender.noticeDraftSaved))
         syncRecords()
         recordDiagnostic("draft.saved", "Saved draft.")
     }
@@ -1261,6 +1565,8 @@ class AndroidComposerViewModel(
     fun exportDiagnosticsFile(directory: File): File = diagnosticLogStore.exportFile(directory)
 
     fun close() {
+        saveEditorTextNow()
+        editorTextJob.cancel()
         cancelSearchTimeout()
         backgroundDisconnectJob?.cancel()
         redialJobs.values.forEach { it.cancel() }
@@ -1424,7 +1730,7 @@ class AndroidComposerViewModel(
         val connected = connectionStatus == AndroidConnectionStatus.Connected
         return copy(
             canSend = CarrierPayloadPolicy.canSend(text) && connected && sendState != AndroidSendState.Sending && !isBusy,
-            canSaveDraft = CarrierPayloadPolicy.canSend(text),
+            canSaveDraft = CarrierPayloadPolicy.hasContent(text),
             canUndo = textHistory.canUndo,
             canRedo = textHistory.canRedo,
             canConnect = canConnect,

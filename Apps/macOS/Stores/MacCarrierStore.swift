@@ -6,10 +6,14 @@ import TypeCarrierCore
 enum MacReceiverPreferenceKeys {
     static let displayName = "MacReceiverDisplayName"
     static let restoresClipboardAfterAutomaticPaste = "MacReceiverRestoresClipboardAfterAutomaticPaste"
+    static let usesEnhancedDetection = "MacReceiverUsesEnhancedDetection"
+    static let appearance = "MacAppAppearance"
 }
 
 @MainActor
 final class MacCarrierStore: ObservableObject {
+    /// The detail of a record whose text was edited here.
+    static let editedDetail = "已编辑接收文本"
     private static let clipboardRestoreDelay: TimeInterval = 1.25
 
     @Published private(set) var lastPayloadText = ""
@@ -28,6 +32,10 @@ final class MacCarrierStore: ObservableObject {
     @Published private(set) var lastDiagnosticExportErrorMessage: String?
     @Published private(set) var lastAccessibilityResetMessage: String?
     @Published private(set) var restoresClipboardAfterAutomaticPaste: Bool
+    /// Experimental, off by default: lets input sensing turn on other apps' accessibility switches.
+    @Published private(set) var usesEnhancedDetection: Bool
+    /// Light, dark, or whatever the system uses; every window of the app follows it.
+    @Published private(set) var appearance: AppAppearance
     @Published private(set) var customReceiverDisplayName: String
     @Published private(set) var receiverDisplayName: String
 
@@ -57,6 +65,8 @@ final class MacCarrierStore: ObservableObject {
         restoresClipboardAfterAutomaticPaste = userDefaults.object(
             forKey: MacReceiverPreferenceKeys.restoresClipboardAfterAutomaticPaste
         ) as? Bool ?? true
+        usesEnhancedDetection = userDefaults.bool(forKey: MacReceiverPreferenceKeys.usesEnhancedDetection)
+        appearance = AppAppearance(storedValue: userDefaults.string(forKey: MacReceiverPreferenceKeys.appearance))
         connectionDiagnosticLogFileURL = try? CarrierDiagnosticLogStore.defaultFileURL(fileName: "mac-connection-events.jsonl")
         v2Receiver = CarrierV2Receiver(
             displayName: initialReceiverDisplayName,
@@ -79,6 +89,7 @@ final class MacCarrierStore: ObservableObject {
         v2ReceiverCancellable = v2Receiver.objectWillChange
             .sink { [weak self] _ in self?.objectWillChange.send() }
         refreshAccessibilityStatus()
+        v2Receiver.setUsesEnhancedDetection(usesEnhancedDetection)
         start()
     }
 
@@ -155,6 +166,11 @@ final class MacCarrierStore: ObservableObject {
 
     var systemReceiverDisplayName: String {
         CarrierDeviceIdentity.preferredDisplayName(customName: nil, systemName: Host.current().localizedName ?? "", fallbackName: "TypeCarrier Mac")
+    }
+
+    /// The Mac's own name is longer than a device name may be, so the system name in use is cut short.
+    var systemReceiverDisplayNameIsTruncated: Bool {
+        CarrierDeviceIdentity.exceedsDisplayNameLimit(Host.current().localizedName ?? "")
     }
 
     func setCustomReceiverDisplayName(_ name: String) {
@@ -331,6 +347,27 @@ final class MacCarrierStore: ObservableObject {
         )
     }
 
+    func setUsesEnhancedDetection(_ enabled: Bool) {
+        usesEnhancedDetection = enabled
+        userDefaults.set(enabled, forKey: MacReceiverPreferenceKeys.usesEnhancedDetection)
+        v2Receiver.setUsesEnhancedDetection(enabled)
+    }
+
+    func setAppearance(_ appearance: AppAppearance) {
+        self.appearance = appearance
+        userDefaults.set(appearance.rawValue, forKey: MacReceiverPreferenceKeys.appearance)
+        applyAppearance()
+    }
+
+    /// Set on the app, so the pairing window, panels, sheets, menus and alerts follow it too.
+    func applyAppearance() {
+        NSApp.appearance = switch appearance {
+        case .system: nil
+        case .light: NSAppearance(named: .aqua)
+        case .dark: NSAppearance(named: .darkAqua)
+        }
+    }
+
     private func restart(reason: String, message: String) {
         recordDiagnosticMarker(reason, message: message)
         restart()
@@ -389,6 +426,7 @@ final class MacCarrierStore: ObservableObject {
         pasteQueue.enqueue { [weak self] in
             guard let self else { return }
             self.refreshAccessibilityStatus()
+            let targetApp = NSWorkspace.shared.frontmostApplication
             let result = await self.pasteInjector.paste(text: text, restoreDelay: restoreDelay, postPasteAction: postPasteAction)
             self.lastPasteResult = result
             self.recordPasteDiagnostic(result, peerName: sourceDeviceName)
@@ -397,6 +435,8 @@ final class MacCarrierStore: ObservableObject {
                 record.status = Self.recordStatus(for: result.pasteStatus)
                 record.updatedAt = result.date
                 record.detail = result.status
+                record.targetAppName = targetApp?.localizedName
+                record.targetBundleIdentifier = targetApp?.bundleIdentifier
                 do {
                     try recordStore.upsert(record)
                     self.syncRecords()
@@ -413,7 +453,7 @@ final class MacCarrierStore: ObservableObject {
         var updated = record
         updated.text = text
         updated.updatedAt = Date()
-        updated.detail = "已编辑接收文本"
+        updated.detail = Self.editedDetail
 
         guard let recordStore else {
             lastPasteResult = PasteInjectionResult(status: "历史记录存储不可用", succeeded: false)
@@ -587,7 +627,9 @@ extension MacCarrierStore {
                 status: .pasteFailed,
                 text: "截图用的示例文本：这条记录到达了，但自动粘贴没有成功。",
                 detail: "当前焦点 TextEdit AXTextArea 未接受 Command-V",
-                sourceDeviceName: "iPhone"
+                sourceDeviceName: "iPhone",
+                targetAppName: "微信",
+                targetBundleIdentifier: "com.tencent.xinWeChat"
             ), at: 0)
         }
         refreshAccessibilityStatus()

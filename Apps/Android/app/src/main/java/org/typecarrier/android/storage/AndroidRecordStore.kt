@@ -1,11 +1,11 @@
 package org.typecarrier.android.storage
 
 import java.io.File
-import java.time.Instant
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import org.typecarrier.android.domain.AndroidCarrierRecord
 import org.typecarrier.android.domain.AndroidRecordKind
+import org.typecarrier.android.domain.newestRecordFirst
 
 class AndroidRecordStore(
     private val file: File,
@@ -31,7 +31,7 @@ class AndroidRecordStore(
         records = records
             .filterNot { it.id == record.id }
             .plus(record)
-            .sortedWith(recordComparator)
+            .sortedWith(newestRecordFirst)
             .take(limit)
         save()
     }
@@ -53,7 +53,7 @@ class AndroidRecordStore(
 
         return runCatching {
             json.decodeFromString(ListSerializer(AndroidCarrierRecord.serializer()), file.readText())
-                .sortedWith(recordComparator)
+                .sortedWith(newestRecordFirst)
                 .take(limit)
         }.getOrElse {
             emptyList()
@@ -63,10 +63,5 @@ class AndroidRecordStore(
     private fun save() {
         file.parentFile?.mkdirs()
         file.writeText(json.encodeToString(ListSerializer(AndroidCarrierRecord.serializer()), records))
-    }
-
-    private companion object {
-        val recordComparator = compareByDescending<AndroidCarrierRecord> { Instant.parse(it.updatedAt) }
-            .thenByDescending { Instant.parse(it.createdAt) }
     }
 }

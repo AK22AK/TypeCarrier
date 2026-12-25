@@ -87,13 +87,13 @@ public final class ComposerRecordStore {
             try writeHistory(history, retention: retention)
             try FileManager.default.removeItem(at: legacyURL)
         }
-        drafts.sort(by: Self.newestFirst)
-        history.sort(by: Self.newestFirst)
+        drafts.sort(by: CarrierRecord.newestFirst)
+        history.sort(by: CarrierRecord.newestFirst)
         try cleanHistory(now: now)
     }
 
     public var records: [CarrierRecord] {
-        (drafts + history).sorted(by: Self.newestFirst)
+        (drafts + history).sorted(by: CarrierRecord.newestFirst)
     }
 
     public func upsert(_ record: CarrierRecord, now: Date = Date()) throws {
@@ -105,7 +105,7 @@ public final class ComposerRecordStore {
                 guard next.count < Self.maximumDraftCount else { throw ComposerRecordStoreError.draftLimitReached }
                 next.append(record)
             }
-            next.sort(by: Self.newestFirst)
+            next.sort(by: CarrierRecord.newestFirst)
             try writer(encoder.encode(next), draftsURL)
             drafts = next
         } else {
@@ -159,7 +159,7 @@ public final class ComposerRecordStore {
     }
 
     private func retained(_ records: [CarrierRecord], policy: SendHistoryRetention, now: Date) -> [CarrierRecord] {
-        let sorted = records.sorted(by: Self.newestFirst)
+        let sorted = records.sorted(by: CarrierRecord.newestFirst)
         switch policy {
         case .count(let count):
             return Array(sorted.prefix(count.rawValue))
@@ -180,11 +180,7 @@ public final class ComposerRecordStore {
 
     private static func merge(existing: [CarrierRecord], migrated: [CarrierRecord]) -> [CarrierRecord] {
         let existingIDs = Set(existing.map(\.id))
-        return (existing + migrated.filter { !existingIDs.contains($0.id) }).sorted(by: newestFirst)
-    }
-
-    private static func newestFirst(_ lhs: CarrierRecord, _ rhs: CarrierRecord) -> Bool {
-        lhs.updatedAt == rhs.updatedAt ? lhs.createdAt > rhs.createdAt : lhs.updatedAt > rhs.updatedAt
+        return (existing + migrated.filter { !existingIDs.contains($0.id) }).sorted(by: CarrierRecord.newestFirst)
     }
 }
 

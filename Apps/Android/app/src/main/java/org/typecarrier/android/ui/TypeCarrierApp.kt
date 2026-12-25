@@ -2,6 +2,30 @@
 
 package org.typecarrier.android.ui
 
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.LargeTopAppBar
+import androidx.compose.material3.rememberTopAppBarState
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.key
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.draw.drawBehind
+import org.typecarrier.android.domain.RecordSearch
+import org.typecarrier.android.domain.RecordTimeGroup
+import org.typecarrier.android.domain.RecordTimeText
+import org.typecarrier.android.domain.SendWithReturnGesture
+import org.typecarrier.android.domain.AppAppearance
+import org.typecarrier.android.domain.TargetWhileTyping
+import kotlin.math.hypot
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SegmentedButton
+import org.typecarrier.android.domain.CarrierPayloadPolicy
+import org.typecarrier.android.domain.CarrierTextLengthIndicator
+
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
@@ -37,13 +61,16 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Arrangement
+import androidx.activity.compose.BackHandler
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.semantics.heading
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -63,6 +90,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -72,32 +100,30 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardReturn
-import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.UnfoldMore
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Redo
-import androidx.compose.material.icons.filled.Save
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.Undo
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.MenuDefaults
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalIconButton
@@ -111,14 +137,15 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.FilledTonalIconToggleButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.Switch
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.TopAppBarScrollBehavior
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -138,6 +165,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -152,12 +180,15 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.PopupProperties
 import androidx.core.content.FileProvider
 import androidx.lifecycle.Lifecycle
@@ -169,17 +200,25 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import java.io.File
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.foundation.text.KeyboardActions
 import org.typecarrier.android.copy.CarrierCopy
 import org.typecarrier.android.domain.DeviceNameEdit
+import org.typecarrier.android.domain.DeviceNameLimit
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.ui.text.rememberTextMeasurer
 import org.typecarrier.android.BuildConfig
 import org.typecarrier.android.R
 import org.typecarrier.android.domain.AndroidCarrierRecord
 import org.typecarrier.android.domain.AndroidRecordKind
 import org.typecarrier.android.domain.AndroidRecordStatus
+import org.typecarrier.android.domain.listDate
 import org.typecarrier.android.transport.MacService
 import org.typecarrier.android.transport.disconnectKey
 import org.typecarrier.android.transport.matchesReceiver
@@ -189,7 +228,12 @@ import org.typecarrier.android.viewmodel.AndroidConnectionStatus
 import org.typecarrier.android.viewmodel.canRetryFromHeader
 import org.typecarrier.android.viewmodel.AndroidSelfCheckFinding
 import org.typecarrier.android.viewmodel.AndroidSelfCheckSeverity
+import org.typecarrier.android.viewmodel.AndroidOperationNotice
 import org.typecarrier.android.viewmodel.AndroidSendState
+import org.typecarrier.android.viewmodel.AndroidTargetConfirmation
+import org.typecarrier.android.viewmodel.AndroidSendReadiness
+import org.typecarrier.android.viewmodel.sendReadiness
+import org.typecarrier.android.viewmodel.screenStaysOn
 import org.typecarrier.android.viewmodel.AndroidComposerViewModel
 
 private object AppRoutes {
@@ -202,11 +246,6 @@ private object AppRoutes {
     const val Detail = "detail/{recordId}"
 
     fun detail(recordId: String): String = "detail/$recordId"
-}
-
-private enum class HistoryTab {
-    Drafts,
-    History,
 }
 
 private const val NavigationEnterDurationMillis = 320
@@ -222,11 +261,15 @@ fun TypeCarrierApp(viewModel: AndroidComposerViewModel) {
     val clipboard = LocalClipboardManager.current
     val navController = rememberNavController()
     var shouldApplyLaunchFocus by remember { mutableStateOf(true) }
+    // Read once: the first connection turns the setting on for later launches, not this one.
+    val launchesIntoInputMode = remember { viewModel.uiState.value.launchesIntoInputMode }
 
     DisposableEffect(lifecycleOwner, viewModel) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_START -> viewModel.handleAppBecameActive()
+                // A call, the notification shade or recent apps: the app may be closed from there.
+                Lifecycle.Event.ON_PAUSE -> viewModel.saveEditorTextNow()
                 Lifecycle.Event.ON_STOP -> viewModel.handleAppEnteredBackground()
                 else -> Unit
             }
@@ -236,6 +279,8 @@ fun TypeCarrierApp(viewModel: AndroidComposerViewModel) {
             lifecycleOwner.lifecycle.removeObserver(observer)
         }
     }
+
+    KeepScreenOn(enabled = state.screenStaysOn)
 
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         NavHost(
@@ -279,7 +324,7 @@ fun TypeCarrierApp(viewModel: AndroidComposerViewModel) {
             composable(AppRoutes.Home) {
                 HomeScreen(
                 state = state,
-                    shouldAutoFocusEditor = state.launchesIntoInputMode && shouldApplyLaunchFocus,
+                    shouldAutoFocusEditor = launchesIntoInputMode && shouldApplyLaunchFocus,
                     onEditorAutoFocusConsumed = { shouldApplyLaunchFocus = false },
                 onRefresh = viewModel::retryFromHeader,
                     onOpenDevices = { navController.navigate(AppRoutes.Devices) },
@@ -289,6 +334,7 @@ fun TypeCarrierApp(viewModel: AndroidComposerViewModel) {
                     onOpenDebug = { navController.navigate(AppRoutes.Debug) },
                 onSelectMac = viewModel::selectMac,
                 onTextChange = viewModel::updateText,
+                onEditorFocusLost = viewModel::saveEditorTextNow,
                 onUndo = viewModel::undoTextChange,
                 onRedo = viewModel::redoTextChange,
                 onCopy = {
@@ -300,6 +346,8 @@ fun TypeCarrierApp(viewModel: AndroidComposerViewModel) {
                 onClear = { viewModel.clearText() },
                 onSaveDraft = { viewModel.saveDraft() },
                 onSend = { pressesReturn -> viewModel.send(pressesReturn) },
+                onKeepsScreenOnChange = viewModel::updateKeepsScreenOn,
+                operationNotices = viewModel.operationNotices,
                 )
             }
 
@@ -320,9 +368,14 @@ fun TypeCarrierApp(viewModel: AndroidComposerViewModel) {
                 SettingsScreen(
                 state = state,
                     onBack = { navController.popBackStack() },
-                onSenderDisplayNameChange = viewModel::updateSenderDisplayName,
                 onLaunchesIntoInputModeChange = viewModel::updateLaunchesIntoInputMode,
                 onLongPressSendsReturnChange = viewModel::updateLongPressSendsReturn,
+                onSendWithReturnGestureChange = viewModel::updateSendWithReturnGesture,
+                onShowsKeepScreenOnToggleChange = viewModel::updateShowsKeepScreenOnToggle,
+                onAppearanceChange = viewModel::updateAppearance,
+                onTargetWhileTypingChange = viewModel::updateTargetWhileTyping,
+                onShowsHideKeyboardButtonChange = viewModel::updateShowsHideKeyboardButton,
+                onInputSensingChange = viewModel::updateInputSensingEnabled,
                 )
             }
 
@@ -339,6 +392,7 @@ fun TypeCarrierApp(viewModel: AndroidComposerViewModel) {
                     onManualHostChange = viewModel::updateManualHost,
                     onManualPortChange = viewModel::updateManualPort,
                     onConnectManual = viewModel::connectManualAddress,
+                    onSenderDisplayNameChange = viewModel::updateSenderDisplayName,
                 )
             }
 
@@ -353,10 +407,6 @@ fun TypeCarrierApp(viewModel: AndroidComposerViewModel) {
                 state = state,
                 diagnosticsText = viewModel.exportDiagnosticsText(),
                     onBack = { navController.popBackStack() },
-                onCopyDiagnostics = {
-                    clipboard.setText(AnnotatedString(viewModel.exportDiagnosticsText()))
-                    Toast.makeText(context, "日志文本已复制到剪贴板", Toast.LENGTH_SHORT).show()
-                },
                 onExportDiagnostics = {
                     shareDiagnosticsFile(context, viewModel.exportDiagnosticsFile(File(context.cacheDir, "diagnostics")))
                 },
@@ -397,6 +447,111 @@ fun TypeCarrierApp(viewModel: AndroidComposerViewModel) {
             }
         }
     }
+
+    state.targetConfirmation?.let { request ->
+        SendTargetConfirmationDialog(
+            state = state,
+            request = request,
+            onPick = { viewModel.confirmSend(it) },
+            onDismiss = viewModel::dismissTargetConfirmation,
+        )
+    }
+}
+
+/**
+ * Same as iOS: which connected receiver this send goes to, as a small card in the middle of the
+ * screen. Only the device name is emphasized: on a line of its own, in bold. The buttons are alike.
+ */
+@Composable
+private fun SendTargetConfirmationDialog(
+    state: AndroidComposerUiState,
+    request: AndroidTargetConfirmation,
+    onPick: (MacService) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val current = state.connectedMacs.firstOrNull { it.id == state.selectedMac?.id }
+    val others = state.connectedMacs.filter { it.id != current?.id }
+    val marker = "\u0000"
+    val parts = (
+        if (request.pressesReturn) {
+            CarrierCopy.Sender.sendConfirmTargetWithReturn(marker)
+        } else {
+            CarrierCopy.Sender.sendConfirmTarget(marker)
+        }
+    ).split(marker)
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        // Wider than a system dialog so long device names have room, with 24dp to each edge.
+        Surface(
+            shape = RoundedCornerShape(28.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            modifier = Modifier.padding(horizontal = 24.dp).widthIn(max = 340.dp).fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 22.dp, bottom = 20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(parts.first().trim(), style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center)
+                HeadAndTailText(
+                    current?.name.orEmpty(),
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                    modifier = Modifier.padding(vertical = 6.dp),
+                )
+                // What follows the device (“并回车”) gets a line of its own too.
+                parts.drop(1).joinToString("").trim().takeIf { it.isNotEmpty() }?.let { tail ->
+                    Text(tail, style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center)
+                }
+                request.wontLandReason?.wontLandMessage()?.let { WontLandReasonLine(it) }
+                Spacer(Modifier.height(16.dp))
+                current?.let { mac ->
+                    val sendTitle = if (request.wontLandReason == null) {
+                        CarrierCopy.Sender.sendConfirmTargetSend
+                    } else {
+                        CarrierCopy.Sender.sendConfirmTargetSendAnyway
+                    }
+                    ConfirmationChoice(sendTitle) { onPick(mac) }
+                }
+                others.forEach { mac ->
+                    Spacer(Modifier.height(8.dp))
+                    ConfirmationChoice(CarrierCopy.Sender.sendConfirmTargetSwitch(mac.name)) { onPick(mac) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConfirmationChoice(text: String, onClick: () -> Unit) {
+    FilledTonalButton(
+        onClick = onClick,
+        colors = ButtonDefaults.filledTonalButtonColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+        ),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
+    ) {
+        HeadAndTailText(text, style = MaterialTheme.typography.bodyLarge)
+    }
+}
+
+/**
+ * Centered text of at most two lines. When it does not fit, line one keeps the start and line two
+ * starts with "…" and keeps the end, so both ends of a device name stay readable.
+ */
+@Composable
+private fun HeadAndTailText(text: String, style: TextStyle, modifier: Modifier = Modifier) {
+    val measurer = rememberTextMeasurer()
+    BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
+        val width = constraints.maxWidth
+        val shown = remember(text, style, width) {
+            DeviceNameLimit.twoLineHeadAndTail(
+                text,
+                fitsTwoLines = { !measurer.measure(it, style, maxLines = 2, constraints = Constraints(maxWidth = width)).hasVisualOverflow },
+                fitsOneLine = { measurer.measure(it, style, maxLines = 1, softWrap = false).size.width <= width },
+            )
+        }
+        Text(shown, style = style, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    }
 }
 
 @Composable
@@ -412,12 +567,15 @@ private fun HomeScreen(
     onOpenDebug: () -> Unit,
     onSelectMac: (MacService) -> Unit,
     onTextChange: (String) -> Unit,
+    onEditorFocusLost: () -> Unit,
     onUndo: () -> Unit,
     onRedo: () -> Unit,
     onCopy: () -> Unit,
     onClear: () -> Unit,
     onSaveDraft: () -> Unit,
     onSend: (pressesReturn: Boolean) -> Unit,
+    onKeepsScreenOnChange: (Boolean) -> Unit,
+    operationNotices: Flow<AndroidOperationNotice>,
 ) {
     val density = LocalDensity.current
     val focusManager = LocalFocusManager.current
@@ -482,7 +640,7 @@ private fun HomeScreen(
             onClear = onClear,
             shouldAutoFocus = shouldAutoFocusEditor,
             onAutoFocusConsumed = onEditorAutoFocusConsumed,
-            onFocusChanged = {},
+            onFocusChanged = { focused -> if (!focused) onEditorFocusLost() },
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f),
@@ -490,8 +648,12 @@ private fun HomeScreen(
 
         Footer(
             state = state,
+            showsHideKeyboard = state.showsHideKeyboardButton && isKeyboardVisible,
+            onHideKeyboard = leaveInputMode,
             onSaveDraft = onSaveDraft,
             onSend = onSend,
+            onKeepsScreenOnChange = onKeepsScreenOnChange,
+            operationNotices = operationNotices,
         )
     }
 }
@@ -509,6 +671,9 @@ private fun Header(
     onOpenDebug: () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
+    var pickerOpen by remember { mutableStateOf(false) }
+    // While a header menu is open the layout stays as it was: switching between the compact and
+    // full header recreates the row the menu hangs from, which would close the menu again.
     var keepCompactForMenu by remember { mutableStateOf(false) }
     val effectiveCompact = isCompact || keepCompactForMenu
     val openMenu = {
@@ -519,85 +684,16 @@ private fun Header(
         menuOpen = false
         keepCompactForMenu = false
     }
-
-    if (!effectiveCompact) {
-        Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                HeaderActions(
-                    state = state,
-                    menuOpen = menuOpen,
-                    onOpenMenu = openMenu,
-                    onDismissMenu = dismissMenu,
-                    onRetry = onRetry,
-                    onOpenHistory = onOpenHistory,
-                    onOpenConnection = onOpenConnection,
-                    onOpenSettings = onOpenSettings,
-                    onOpenAbout = onOpenAbout,
-                    onOpenDebug = onOpenDebug,
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                LogoMark(size = 58.dp, iconSize = 42.dp)
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            "TypeCarrier",
-                            style = MaterialTheme.typography.headlineLarge,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                        DebugBuildTag()
-                    }
-                    TargetRow(
-                        state = state,
-                        textStyle = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                        spacing = 8.dp,
-                        onSelectMac = onSelectMac,
-                    )
-                }
-            }
-        }
-        return
+    val openPicker = {
+        keepCompactForMenu = isCompact
+        pickerOpen = true
+    }
+    val dismissPicker = {
+        pickerOpen = false
+        keepCompactForMenu = false
     }
 
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Row(
-            modifier = Modifier.weight(1f),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        "TypeCarrier",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    DebugBuildTag()
-                }
-                TargetRow(
-                    state = state,
-                    textStyle = MaterialTheme.typography.bodySmall,
-                    spacing = 7.dp,
-                    onSelectMac = onSelectMac,
-                )
-            }
-        }
-
+    val headerActions = @Composable { showsTargetButton: Boolean ->
         HeaderActions(
             state = state,
             menuOpen = menuOpen,
@@ -609,65 +705,97 @@ private fun Header(
             onOpenSettings = onOpenSettings,
             onOpenAbout = onOpenAbout,
             onOpenDebug = onOpenDebug,
+            targetButton = if (showsTargetButton) {
+                { TargetHeaderButton(state = state, onOpenPicker = openPicker) }
+            } else {
+                null
+            },
+            targetMenu = if (showsTargetButton) {
+                {
+                    TargetPickerMenu(
+                        state = state,
+                        expanded = pickerOpen,
+                        onDismiss = dismissPicker,
+                        onSelectMac = onSelectMac,
+                        align = MenuAlign.End,
+                    )
+                }
+            } else {
+                null
+            },
         )
     }
-}
+    val capsule = @Composable {
+        TargetCapsule(
+            state = state,
+            pickerOpen = pickerOpen,
+            onOpenPicker = openPicker,
+            onDismissPicker = dismissPicker,
+            onSelectMac = onSelectMac,
+        )
+    }
 
-/**
- * Status mark and send target. With two or more computers connected, tapping it lists them to
- * switch the send target, like the iOS header.
- */
-@Composable
-private fun TargetRow(
-    state: AndroidComposerUiState,
-    textStyle: TextStyle,
-    spacing: Dp,
-    onSelectMac: (MacService) -> Unit,
-) {
-    var pickerOpen by remember { mutableStateOf(false) }
-    val showsPicker = state.connectedMacs.size >= 2
-    Box {
+    if (!effectiveCompact) {
+        Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                headerActions(false)
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                LogoMark(size = 58.dp, iconSize = 42.dp)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(
+                        "TypeCarrier",
+                        style = MaterialTheme.typography.headlineLarge,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    DebugBuildTag()
+                }
+            }
+
+            capsule()
+        }
+        return
+    }
+
+    // While typing: the title alone on the leading side; the target folds into a header button
+    // (retry takes its place while nothing is connected), or stays as the whole capsule below.
+    val keepsCapsule = state.targetWhileTyping == TargetWhileTyping.Bar
+    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(
-            modifier = if (showsPicker) {
-                Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable(onClickLabel = "切换已连接的设备") { pickerOpen = true }
-            } else {
-                Modifier
-            },
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(spacing),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            ConnectionStatusMark(state.connectionStatus, isWarning = showsConnectionWarning(state))
-            Text(
-                connectionDisplayText(state),
-                style = textStyle,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
-            )
-            if (showsPicker) {
-                Icon(
-                    Icons.Default.ChevronRight,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(16.dp),
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    "TypeCarrier",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
                 )
+                DebugBuildTag()
             }
+            headerActions(!keepsCapsule && !state.canRetryFromHeader)
         }
-        DropdownMenu(expanded = pickerOpen && showsPicker, onDismissRequest = { pickerOpen = false }) {
-            state.connectedMacs.forEach { mac ->
-                CompactMenuItem(
-                    icon = if (mac.id == state.selectedMac?.id) Icons.Default.Check else Icons.Default.Computer,
-                    text = mac.name,
-                    onClick = {
-                        pickerOpen = false
-                        onSelectMac(mac)
-                    },
-                )
-            }
-        }
+        if (keepsCapsule) capsule()
     }
 }
 
@@ -683,71 +811,93 @@ private fun HeaderActions(
     onOpenSettings: () -> Unit,
     onOpenAbout: () -> Unit,
     onOpenDebug: () -> Unit,
+    targetButton: (@Composable () -> Unit)? = null,
+    targetMenu: (@Composable () -> Unit)? = null,
 ) {
-    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-        // Same rule as iOS: retry only while not connected and not sending.
-        if (state.canRetryFromHeader) {
-            HeaderActionButton(onClick = onRetry) {
-                Icon(Icons.Default.Refresh, contentDescription = "重试连接")
-            }
-        }
-
-        HeaderBadgeActionButton(onClick = onOpenHistory) {
-            BadgedBox(
-                badge = {
-                    if (state.draftCount > 0) {
-                        Badge { Text(state.draftCount.coerceAtMost(99).toString()) }
+    // The menus hang from the whole pill, end-aligned with it, rather than from a single button.
+    Box {
+        // One white pill, like the target capsule and the iOS glass button group, so the buttons
+        // read as a group apart from the title instead of running into it.
+        Surface(
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.surface,
+            shadowElevation = 2.dp,
+        ) {
+            Row(modifier = Modifier.padding(horizontal = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                targetButton?.invoke()
+                // Same rule as iOS: retry only while not connected and not sending.
+                if (state.canRetryFromHeader) {
+                    HeaderActionButton(onClick = onRetry) {
+                        Icon(Icons.Default.Refresh, contentDescription = "重试连接", modifier = Modifier.size(HeaderIconSize))
                     }
-                },
-            ) {
-                Icon(Icons.Default.History, contentDescription = "历史和草稿")
+                }
+
+                HeaderActionButton(onClick = onOpenHistory) {
+                    BadgedBox(
+                        badge = {
+                            if (state.draftCount > 0) {
+                                // Ringed in the pill's colour with a 1dp gap, like the send target
+                                // badge and iOS, so it doesn't run into the clock.
+                                Badge(
+                                    modifier = Modifier
+                                        .background(MaterialTheme.colorScheme.surface, CircleShape)
+                                        .padding(1.dp),
+                                ) { Text(state.draftCount.coerceAtMost(99).toString()) }
+                            }
+                        },
+                    ) {
+                        Icon(AppIcons.History, contentDescription = "历史和草稿", modifier = Modifier.size(HeaderIconSize))
+                    }
+                }
+
+                HeaderActionButton(onClick = onOpenMenu) {
+                    Icon(AppIcons.More, contentDescription = "更多", modifier = Modifier.size(HeaderIconSize))
+                }
             }
         }
 
-        Box {
-            HeaderActionButton(onClick = onOpenMenu) {
-                Icon(Icons.Default.MoreVert, contentDescription = "更多")
-            }
-            DropdownMenu(
-                expanded = menuOpen,
-                onDismissRequest = onDismissMenu,
-                modifier = Modifier.widthIn(min = 164.dp),
-                properties = PopupProperties(focusable = false),
-            ) {
-                CompactMenuItem(
-                    icon = Icons.Default.Computer,
-                    text = "设备",
-                    onClick = {
-                        onDismissMenu()
-                        onOpenConnection()
-                    },
-                )
-                CompactMenuItem(
-                    icon = Icons.Default.Info,
-                    text = "关于",
-                    onClick = {
-                        onDismissMenu()
-                        onOpenAbout()
-                    },
-                )
-                CompactMenuItem(
-                    icon = Icons.Default.Settings,
-                    text = "设置",
-                    onClick = {
-                        onDismissMenu()
-                        onOpenSettings()
-                    },
-                )
-                CompactMenuItem(
-                    icon = Icons.Default.BugReport,
-                    text = "调试功能",
-                    onClick = {
-                        onDismissMenu()
-                        onOpenDebug()
-                    },
-                )
-            }
+        TypeCarrierMenu(
+            expanded = menuOpen,
+            onDismissRequest = onDismissMenu,
+            modifier = Modifier.widthIn(min = 164.dp),
+            align = MenuAlign.End,
+            properties = PopupProperties(focusable = false),
+        ) {
+            CompactMenuItem(
+                icon = AppIcons.Device,
+                text = "连接",
+                onClick = {
+                    onDismissMenu()
+                    onOpenConnection()
+                },
+            )
+            // Same order as iOS.
+            CompactMenuItem(
+                icon = AppIcons.Settings,
+                text = "设置",
+                onClick = {
+                    onDismissMenu()
+                    onOpenSettings()
+                },
+            )
+            CompactMenuItem(
+                icon = AppIcons.About,
+                text = "关于",
+                onClick = {
+                    onDismissMenu()
+                    onOpenAbout()
+                },
+            )
+            CompactMenuItem(
+                icon = AppIcons.Debug,
+                text = "调试功能",
+                onClick = {
+                    onDismissMenu()
+                    onOpenDebug()
+                },
+            )
         }
+        targetMenu?.invoke()
     }
 }
 
@@ -775,7 +925,10 @@ private fun LogoMark(size: Dp, iconSize: Dp) {
     ) {
         Box(contentAlignment = Alignment.Center) {
             Image(
-                painter = painterResource(id = R.drawable.typecarrier_logo_mark),
+                painter = painterResource(
+                    // The theme, not a night resource: before Android 12 a chosen appearance does not reach resources.
+                    if (MaterialTheme.colorScheme.background.luminance() < 0.5f) R.drawable.typecarrier_logo_mark_dark else R.drawable.typecarrier_logo_mark,
+                ),
                 contentDescription = null,
                 modifier = Modifier.size(iconSize),
             )
@@ -797,22 +950,24 @@ internal fun connectionDisplayText(state: AndroidComposerUiState): String =
         }
     }
 
-@Composable
-private fun HeaderActionButton(onClick: () -> Unit, content: @Composable () -> Unit) {
-    IconButton(onClick = onClick, modifier = Modifier.size(44.dp)) {
-        content()
-    }
-}
+internal val HeaderButtonWidth = 44.dp
+internal val HeaderButtonHeight = 40.dp
+internal val HeaderIconSize = 22.dp
 
+/**
+ * A button inside the header pill: 44 × 40, the pill's height, with a 22dp icon. Not an
+ * IconButton, which pads itself to 48dp and would make the pill taller than the target capsule.
+ */
 @Composable
-private fun HeaderBadgeActionButton(onClick: () -> Unit, content: @Composable () -> Unit) {
+internal fun HeaderActionButton(onClick: () -> Unit, content: @Composable () -> Unit) {
     Box(
-        modifier = Modifier.size(48.dp),
+        modifier = Modifier
+            .size(HeaderButtonWidth, HeaderButtonHeight)
+            .clip(CircleShape)
+            .clickable(role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        IconButton(onClick = onClick, modifier = Modifier.size(44.dp)) {
-            content()
-        }
+        content()
     }
 }
 
@@ -821,7 +976,7 @@ private fun HeaderBadgeActionButton(onClick: () -> Unit, content: @Composable ()
  * when connected, an orange warning mark when nothing was found or the connection failed.
  */
 @Composable
-private fun ConnectionStatusMark(status: AndroidConnectionStatus, isWarning: Boolean = false) {
+internal fun ConnectionStatusMark(status: AndroidConnectionStatus, isWarning: Boolean = false) {
     when {
         status == AndroidConnectionStatus.Connected -> StatusMark(StatusLevel.Ok)
         isWarning && status == AndroidConnectionStatus.Idle -> StatusMark(StatusLevel.Warning)
@@ -841,7 +996,7 @@ private fun ConnectionStatusMark(status: AndroidConnectionStatus, isWarning: Boo
 }
 
 /** The header shows a failure title ("未找到设备", "连接失败"), so its mark is a warning. */
-private fun showsConnectionWarning(state: AndroidComposerUiState): Boolean =
+internal fun showsConnectionWarning(state: AndroidComposerUiState): Boolean =
     state.connectionStatus == AndroidConnectionStatus.Idle &&
         (state.searchTimedOut || state.connectionFailureMessage != null)
 
@@ -882,8 +1037,9 @@ private fun ConnectionFailureNotice(message: String?) {
 }
 
 /**
- * The devices list, the same on iOS: paired computers with their connection status; computers
- * nearby that can be paired, only while there are any; and adding a computer by address.
+ * The connections page, the same on iOS: paired computers with their connection status;
+ * computers nearby that can be paired, only while there are any; adding a computer by address;
+ * and this phone's name, in a "本机" section like the Mac's connections page.
  */
 @Composable
 private fun DevicesScreen(
@@ -898,6 +1054,7 @@ private fun DevicesScreen(
     onManualHostChange: (String) -> Unit,
     onManualPortChange: (String) -> Unit,
     onConnectManual: () -> Unit,
+    onSenderDisplayNameChange: (String) -> Unit,
 ) {
     // Keep searching while the list is open, and search again if the last search timed out.
     DisposableEffect(Unit) {
@@ -905,11 +1062,13 @@ private fun DevicesScreen(
         onDispose { onHidden() }
     }
     var showsManualAdd by remember { mutableStateOf(false) }
+    var editingName by remember { mutableStateOf(false) }
+    val effectiveName = state.senderDisplayName.ifBlank { state.deviceName }
     val nearby = state.services.filter { service -> state.trustedMacs.none { it.matchesReceiver(service) } }
     val pairingInProgress = state.pairingPrompt != null ||
         (state.isBusy && state.selectedMac?.let { selected -> state.trustedMacs.none { it.matchesReceiver(selected) } } == true)
 
-    ScreenScaffold(title = "设备", onBack = onBack) {
+    ScreenScaffold(title = "连接", onBack = onBack) {
         PairingStatus(state)
 
         if (state.trustedMacs.isNotEmpty()) {
@@ -967,6 +1126,50 @@ private fun DevicesScreen(
                 Text("手动添加设备", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodyLarge)
             }
         }
+
+        DeviceSection(
+            header = "本机",
+            footer = when {
+                state.senderDisplayName.isNotBlank() -> CarrierCopy.Shared.deviceNameFooter
+                state.deviceNameIsTruncated -> CarrierCopy.Shared.deviceNameSystemNameTruncated
+                state.deviceNameIsGeneric -> CarrierCopy.Shared.deviceNameGenericSystemName
+                else -> CarrierCopy.Shared.deviceNameFooter
+            },
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(enabled = !state.isBusy, onClickLabel = "编辑本机名称") { editingName = true }
+                    .padding(horizontal = 16.dp, vertical = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text("名称", style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    effectiveName,
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.End,
+                    maxLines = 1,
+                    overflow = TextOverflow.MiddleEllipsis,
+                )
+                Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+
+    if (editingName) {
+        DeviceNameDialog(
+            effectiveName = effectiveName,
+            customName = state.senderDisplayName,
+            systemName = state.deviceName,
+            onSave = { name ->
+                editingName = false
+                name?.let(onSenderDisplayNameChange)
+            },
+            onDismiss = { editingName = false },
+        )
     }
 
     if (showsManualAdd) {
@@ -1021,7 +1224,7 @@ private fun PairedDeviceRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Icon(Icons.Default.Computer, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(26.dp))
+            Icon(AppIcons.Device, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(26.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     name,
@@ -1037,9 +1240,18 @@ private fun PairedDeviceRow(
                 ConnectionStatusMark(status)
             }
         }
-        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+        TypeCarrierMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
             DropdownMenuItem(
-                text = { Text(if (isDisconnected) "连接" else "断开") },
+                // Disconnecting also stops connecting automatically; say only that when it isn't connected now.
+                text = {
+                    Text(
+                        when {
+                            isDisconnected -> "连接"
+                            isConnected -> "断开"
+                            else -> "不再自动连接"
+                        },
+                    )
+                },
                 onClick = {
                     menuOpen = false
                     if (isDisconnected) onReconnect(trusted) else onDisconnect(trusted)
@@ -1085,7 +1297,7 @@ private fun NearbyDeviceRow(name: String, enabled: Boolean, onPair: () -> Unit) 
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Icon(Icons.Default.Computer, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(26.dp))
+        Icon(AppIcons.Device, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(26.dp))
         Text(name, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(
             "配对",
@@ -1156,7 +1368,7 @@ private fun ManualAddDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
-                    "附近找不到设备时，输入电脑端 TypeCarrier“高级信息”里的地址和端口。",
+                    "附近找不到设备时，输入电脑端 TypeCarrier“本机”里的地址和端口。",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -1338,20 +1550,42 @@ private fun EditorPanel(
                     .padding(top = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                EditorActionButton(onClick = onUndo, enabled = state.canUndo) {
-                    Icon(Icons.Default.Undo, contentDescription = "撤销文本编辑", modifier = Modifier.size(20.dp))
+                // Same as iOS: undo and redo only once there is something to undo or redo, then
+                // copy; clear sits alone at the end.
+                if (state.canUndo || state.canRedo) {
+                    EditorActionButton(onClick = onUndo, enabled = state.canUndo) {
+                        Icon(AppIcons.Undo, contentDescription = "撤销文本编辑", modifier = Modifier.size(20.dp))
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    EditorActionButton(onClick = onRedo, enabled = state.canRedo) {
+                        Icon(AppIcons.Redo, contentDescription = "重做文本编辑", modifier = Modifier.size(20.dp))
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
                 }
-                Spacer(modifier = Modifier.width(8.dp))
-                EditorActionButton(onClick = onRedo, enabled = state.canRedo) {
-                    Icon(Icons.Default.Redo, contentDescription = "重做文本编辑", modifier = Modifier.size(20.dp))
+                EditorActionButton(onClick = onCopy, enabled = state.text.isNotBlank()) {
+                    Icon(AppIcons.Copy, contentDescription = "复制文本", modifier = Modifier.size(20.dp))
                 }
                 Spacer(modifier = Modifier.weight(1f))
-                EditorActionButton(onClick = onCopy, enabled = state.text.isNotBlank()) {
-                    Icon(Icons.Default.ContentCopy, contentDescription = "复制文本", modifier = Modifier.size(20.dp))
+                // Same as iOS: the count shows only near the limit, red once over it.
+                val lengthIndicator = remember(state.text) { CarrierTextLengthIndicator.of(state.text) }
+                lengthIndicator?.let { indicator ->
+                    Text(
+                        indicator.displayText,
+                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                        color = if (indicator.isOverLimit) StatusLevel.Error.color else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .padding(end = 10.dp)
+                            .semantics {
+                                contentDescription = if (indicator.isOverLimit) {
+                                    "已超过字数上限，${indicator.displayText}"
+                                } else {
+                                    "字数 ${indicator.displayText}"
+                                }
+                            },
+                    )
                 }
-                Spacer(modifier = Modifier.width(8.dp))
                 EditorActionButton(onClick = onClear, enabled = state.text.isNotBlank()) {
-                    Icon(Icons.Default.Close, contentDescription = "清空文本", modifier = Modifier.size(20.dp))
+                    Icon(AppIcons.Delete, contentDescription = "清空文本", modifier = Modifier.size(20.dp))
                 }
             }
         }
@@ -1372,26 +1606,153 @@ private fun EditorActionButton(
     )
 }
 
+/**
+ * Keeps the screen from turning off while this window is visible, on every page. The system drops
+ * the flag by itself when the app leaves the screen, so no permission or wake lock is involved.
+ */
+@Composable
+private fun KeepScreenOn(enabled: Boolean) {
+    val view = LocalView.current
+    DisposableEffect(view, enabled) {
+        view.keepScreenOn = enabled
+        onDispose { view.keepScreenOn = false }
+    }
+}
+
+/**
+ * Off looks like any other button (grey, dark outlined icon); on takes the theme blue, as the
+ * settings switches do (docs/ui-guidelines.md). The footer shows a short notice for each tap.
+ */
+@Composable
+private fun KeepScreenOnToggle(checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    FilledTonalIconToggleButton(
+        checked = checked,
+        onCheckedChange = onCheckedChange,
+        colors = IconButtonDefaults.filledTonalIconToggleButtonColors(
+            containerColor = colors.secondaryContainer,
+            contentColor = colors.onSecondaryContainer,
+            checkedContainerColor = colors.primaryContainer,
+            checkedContentColor = colors.primary,
+        ),
+    ) {
+        Icon(
+            if (checked) AppIcons.KeepScreenOn else AppIcons.KeepScreenOff,
+            contentDescription = if (checked) "屏幕常亮：已开启" else "屏幕常亮：已关闭",
+        )
+    }
+}
+
 @Composable
 private fun Footer(
     state: AndroidComposerUiState,
+    showsHideKeyboard: Boolean,
+    onHideKeyboard: () -> Unit,
     onSaveDraft: () -> Unit,
     onSend: (pressesReturn: Boolean) -> Unit,
+    onKeepsScreenOnChange: (Boolean) -> Unit,
+    operationNotices: Flow<AndroidOperationNotice>,
 ) {
-    // Draft sits on its own at the start, apart from Send.
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        FilledTonalIconButton(onClick = onSaveDraft, enabled = state.canSaveDraft) {
-            Icon(Icons.Default.Save, contentDescription = "保存草稿")
+    // A short notice floats above the footer for a moment, moving with it when the keyboard
+    // opens, like the iOS one. The system Toast can't be placed, so it would cover the keyboard.
+    var shortNotice by remember { mutableStateOf<ShortNoticeRequest?>(null) }
+    LaunchedEffect(shortNotice) {
+        if (shortNotice != null) {
+            delay(SHORT_NOTICE_MILLIS)
+            shortNotice = null
         }
-        Spacer(modifier = Modifier.weight(1f))
-        SendButton(
-            title = sendButtonText(state.sendState, state.text),
-            enabled = state.canSend,
-            longPressSendsReturn = state.longPressSendsReturn,
-            onSend = onSend,
+    }
+    // Sent and draft saved are confirmed here; the send button only ever reads 发送 or 发送中.
+    LaunchedEffect(operationNotices) {
+        operationNotices.collect { notice ->
+            shortNotice = ShortNoticeRequest(notice.text, notice.highlight)
+        }
+    }
+
+    Box(modifier = Modifier.fillMaxWidth()) {
+        // Draft sits on its own at the start, apart from Send; the screen toggle sits beside Send.
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            FilledTonalIconButton(onClick = onSaveDraft, enabled = state.canSaveDraft) {
+                Icon(AppIcons.SaveDraft, contentDescription = "保存草稿")
+            }
+            if (showsHideKeyboard) {
+                Spacer(modifier = Modifier.width(8.dp))
+                FilledTonalIconButton(onClick = onHideKeyboard) {
+                    Icon(AppIcons.HideKeyboard, contentDescription = "收起键盘")
+                }
+            }
+            Spacer(modifier = Modifier.weight(1f))
+            if (state.showsKeepScreenOnToggle) {
+                KeepScreenOnToggle(checked = state.keepsScreenOn) { value ->
+                    onKeepsScreenOnChange(value)
+                    shortNotice = ShortNoticeRequest(
+                        if (value) CarrierCopy.Sender.screenKeepOnEnabled else CarrierCopy.Sender.screenKeepOnDisabled,
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+            }
+            SendButton(
+                title = sendButtonText(state.sendState),
+                enabled = state.canSend,
+                readiness = state.sendReadiness,
+                longPressSendsReturn = state.longPressSendsReturn,
+                returnGesture = state.sendWithReturnGesture,
+                onSend = onSend,
+            )
+        }
+        shortNotice?.let { request ->
+            ShortNotice(
+                text = request.text,
+                highlight = request.highlight,
+                // Centred 14dp above the buttons, without taking layout space. The buttons are 40dp
+                // tall but the row is 48dp (the minimum touch target), so their tops sit 4dp lower.
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .layout { measurable, constraints ->
+                        val placeable = measurable.measure(constraints.copy(minWidth = 0, minHeight = 0))
+                        layout(0, 0) {
+                            placeable.place(-placeable.width / 2, -placeable.height - 10.dp.roundToPx())
+                        }
+                    },
+            )
+        }
+    }
+}
+
+private const val SHORT_NOTICE_MILLIS = 2_000L
+
+/** A new instance per tap, so tapping again restarts the timer even with the same text. */
+private class ShortNoticeRequest(val text: String, val highlight: String? = null)
+
+/** A one-line notice above the footer: the same light capsule as the send-with-Return bubble. */
+@Composable
+private fun ShortNotice(text: String, highlight: String? = null, modifier: Modifier = Modifier) {
+    // The part to stress (the receiving device) is bold, in the ok level's soft green, like iOS.
+    val styled = buildAnnotatedString {
+        append(text)
+        val start = highlight?.takeIf { it.isNotEmpty() }?.let { text.lastIndexOf(it) } ?: -1
+        if (start >= 0) {
+            addStyle(SpanStyle(color = StatusLevel.Ok.color, fontWeight = FontWeight.Bold), start, start + highlight!!.length)
+        }
+    }
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        shadowElevation = 6.dp,
+        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = modifier,
+    ) {
+        Text(
+            styled,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.MiddleEllipsis,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
         )
     }
 }
@@ -1409,27 +1770,39 @@ private enum class SendPressPhase {
 }
 
 /**
- * Sends on a tap. With "长按发送并回车" on, a long press sends and then presses Return on the
- * Mac: past [SendButtonPressTiming.HOLD_ARMED_MILLIS] the hold fill runs and releasing cancels;
- * at [SendButtonPressTiming.RETURN_READY_MILLIS] a bubble says that releasing sends with Return.
- * Return is the weightier action (it can submit a chat or run a command), so it takes the
- * deliberate gesture, and a long press that falls short sends nothing at all. With the setting
- * off this is a plain button. Mirrors `SendButton` on iOS.
+ * Sends on a tap. With "手势发送并回车" on, a deliberate gesture sends and then presses Return on
+ * the Mac. Return is the weightier action (it can submit a chat or run a command), so it never
+ * rides on a tap, and a gesture that falls short sends nothing at all.
+ * Both gestures share one shape: a light accent fill grows inside the capsule, the button shrinks
+ * a little, and once ready a bubble above it says that releasing sends with Return. The fill
+ * follows the action:
+ * - Long press ([SendButtonPressTiming]): time held, past a short safety threshold. The fill
+ *   spreads out from where the finger pressed, like ink soaking in under it.
+ * - Swipe down ([SendButtonSwipeDistance]): distance slid down, frame by frame with no easing. The
+ *   fill comes down from the top edge with the finger. Downward, so the finger never covers the
+ *   bubble.
+ * With the setting off this is a plain button. Mirrors `SendButton` on iOS.
  */
 @Composable
 private fun SendButton(
     title: String,
     enabled: Boolean,
+    readiness: AndroidSendReadiness?,
     longPressSendsReturn: Boolean,
+    returnGesture: SendWithReturnGesture,
     onSend: (pressesReturn: Boolean) -> Unit,
 ) {
     val view = LocalView.current
     val scope = rememberCoroutineScope()
     var phase by remember { mutableStateOf(SendPressPhase.Idle) }
     val holdProgress = remember { Animatable(0f) }
+    /** Where the finger went down, in the button's space: the centre of the long-press fill. */
+    var pressPoint by remember { mutableStateOf(Offset.Zero) }
     val currentEnabled by rememberUpdatedState(enabled)
     val currentLongPressSendsReturn by rememberUpdatedState(longPressSendsReturn)
+    val currentReturnGesture by rememberUpdatedState(returnGesture)
     val currentOnSend by rememberUpdatedState(onSend)
+    val swipes = longPressSendsReturn && returnGesture == SendWithReturnGesture.SwipeDown
     val holding = phase == SendPressPhase.Armed || phase == SendPressPhase.ReturnReady
     val scale by animateFloatAsState(if (holding) 0.95f else 1f, label = "sendPressScale")
 
@@ -1468,10 +1841,13 @@ private fun SendButton(
                 .pointerInput(Unit) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
+                        pressPoint = down.position
                         phase = SendPressPhase.Pressing
+                        val swiping = currentLongPressSendsReturn &&
+                            currentReturnGesture == SendWithReturnGesture.SwipeDown
                         val timer = scope.launch {
-                            // With the setting off, or nothing to send, this is a plain button.
-                            if (!currentLongPressSendsReturn || !currentEnabled) return@launch
+                            // With the setting off, the swipe gesture, or nothing to send, no timer.
+                            if (!currentLongPressSendsReturn || swiping || !currentEnabled) return@launch
                             delay(SendButtonPressTiming.HOLD_ARMED_MILLIS)
                             if (phase != SendPressPhase.Pressing) return@launch
                             phase = SendPressPhase.Armed
@@ -1485,19 +1861,59 @@ private fun SendButton(
                             view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                         }
 
+                        val slop = 24.dp.toPx()
+                        val sideSlop = SendButtonSwipeDistance.SIDE_SLOP_DP.dp.toPx()
+                        val upSlop = SendButtonSwipeDistance.UP_SLOP_DP.dp.toPx()
+                        fun isOutside(p: Offset): Boolean = if (swiping) {
+                            // Anywhere below the button, a little above it, a generous margin aside.
+                            p.x < -sideSlop || p.x > size.width + sideSlop || p.y < -upSlop
+                        } else {
+                            p.x < -slop || p.y < -slop || p.x > size.width + slop || p.y > size.height + slop
+                        }
+
                         var endedPhase = SendPressPhase.Idle
                         try {
-                            val slop = 24.dp.toPx()
                             while (true) {
                                 val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
                                 // Checked on the release too: lifting outside the button cancels.
                                 val p = change.position
-                                val outside = p.x < -slop || p.y < -slop ||
-                                    p.x > size.width + slop || p.y > size.height + slop
-                                if (outside && phase != SendPressPhase.Abandoned) {
-                                    phase = SendPressPhase.Abandoned
-                                    timer.cancel()
-                                    scope.launch { holdProgress.snapTo(0f) }
+                                if (isOutside(p)) {
+                                    if (phase != SendPressPhase.Abandoned) {
+                                        phase = SendPressPhase.Abandoned
+                                        timer.cancel()
+                                        scope.launch { holdProgress.snapTo(0f) }
+                                    }
+                                } else if (swiping && currentEnabled && phase != SendPressPhase.Abandoned) {
+                                    val dx = (p.x - down.position.x).toDp().value
+                                    val dy = (p.y - down.position.y).toDp().value
+                                    val slid = maxOf(0f, dy)
+                                    when (phase) {
+                                        SendPressPhase.Pressing -> {
+                                            // Any real move ends the tap; only a downward one goes on.
+                                            if (hypot(dx, dy) > SendButtonSwipeDistance.TAP_SLOP_DP) {
+                                                phase = SendPressPhase.Armed
+                                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                            }
+                                        }
+                                        SendPressPhase.Armed -> if (slid >= SendButtonSwipeDistance.RETURN_READY_DP) {
+                                            phase = SendPressPhase.ReturnReady
+                                            view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                                        }
+                                        SendPressPhase.ReturnReady -> if (slid < SendButtonSwipeDistance.LEAVE_READY_DP) {
+                                            phase = SendPressPhase.Armed
+                                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                        }
+                                        else -> Unit
+                                    }
+                                    // The fill is the finger's distance on this frame, with no easing.
+                                    val target = when (phase) {
+                                        SendPressPhase.ReturnReady -> 1f
+                                        SendPressPhase.Armed -> SendButtonSwipeDistance.progress(slid)
+                                        else -> 0f
+                                    }
+                                    scope.launch { holdProgress.snapTo(target) }
+                                    // Past the tap, the slide is the button's: nothing behind it scrolls.
+                                    if (phase != SendPressPhase.Pressing) change.consume()
                                 }
                                 if (!change.pressed) break
                             }
@@ -1516,20 +1932,31 @@ private fun SendButton(
                     }
                 },
         ) {
-            // Hold progress fills the capsule from the leading edge, inside its clip.
-            Box(contentAlignment = Alignment.CenterStart) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxHeight()
-                        .fillMaxWidth(holdProgress.value)
-                        .background(primary.copy(alpha = 0.18f)),
-                )
+            // The fill is drawn inside the capsule's clip: down from the top edge for the swipe,
+            // out from the press for the long press.
+            Box(
+                contentAlignment = Alignment.CenterStart,
+                modifier = Modifier.drawBehind {
+                    val progress = holdProgress.value
+                    if (progress <= 0f) return@drawBehind
+                    val color = primary.copy(alpha = 0.18f)
+                    if (swipes) {
+                        drawRect(color, size = Size(size.width, size.height * progress))
+                    } else {
+                        // Large enough at full progress to reach the corner farthest from the press.
+                        val reach = listOf(
+                            Offset.Zero, Offset(size.width, 0f), Offset(0f, size.height), Offset(size.width, size.height),
+                        ).maxOf { (it - pressPoint).getDistance() }
+                        drawCircle(color, radius = reach * progress, center = pressPoint)
+                    }
+                },
+            ) {
                 Row(
                     modifier = Modifier.fillMaxSize(),
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(20.dp))
+                    SendReadinessIcon(readiness)
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(title, style = MaterialTheme.typography.labelLarge)
                 }
@@ -1559,7 +1986,7 @@ private fun ReleaseToSendWithReturnBubble(modifier: Modifier = Modifier) {
     // A light card bubble like the iOS one: accent only on the Return icon.
     Surface(
         shape = RoundedCornerShape(50),
-        color = MaterialTheme.colorScheme.surface,
+        color = MaterialTheme.colorScheme.surfaceContainer,
         contentColor = MaterialTheme.colorScheme.onSurface,
         shadowElevation = 6.dp,
         border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
@@ -1592,10 +2019,41 @@ private fun HistoryScreen(
     onClearDrafts: () -> Unit,
     onClearHistory: () -> Unit,
 ) {
-    var selectedTab by remember { mutableStateOf(if (state.drafts.isEmpty()) HistoryTab.History else HistoryTab.Drafts) }
-    var confirmClear by remember { mutableStateOf(false) }
-    val records = if (selectedTab == HistoryTab.Drafts) state.drafts else state.outgoingHistory
-    val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior()
+    val history = state.outgoingHistory
+    val drafts = state.drafts
+    // Saved so the page is the same after opening a record; gone once this page is left.
+    var showsAllDrafts by rememberSaveable { mutableStateOf(false) }
+    var searchOpen by rememberSaveable { mutableStateOf(false) }
+    var searchText by rememberSaveable { mutableStateOf("") }
+    var partToClear by remember { mutableStateOf<HistoryPart?>(null) }
+    var actionMenuOpen by remember { mutableStateOf(false) }
+    val search = remember(searchText) { RecordSearch(searchText) }
+    val closeSearch = {
+        searchOpen = false
+        searchText = ""
+    }
+    BackHandler(enabled = searchOpen, onBack = closeSearch)
+
+    val sections = remember(drafts, history, showsAllDrafts) { historySections(drafts, history, showsAllDrafts) }
+    // Kept while the results are shown, so closing the search returns to the same place.
+    val listState = rememberLazyListState()
+    val results = remember(search, drafts, history) { if (search.isActive) searchSections(search, drafts, history) else emptyList() }
+    // Results start at the top each time.
+    val resultsState = key(search.isActive) { rememberLazyListState() }
+    // Null at the top of the list, where the first header is still in sight.
+    val topSection by remember(sections, results, search.isActive, resultsState) {
+        derivedStateOf {
+            val shown = if (search.isActive) results else sections
+            val state = if (search.isActive) resultsState else listState
+            state.firstVisibleItemIndex.takeIf { it > 0 }?.let(shown::sectionAt)
+        }
+    }
+    // Results start with the title as large as it was; closing the search brings back the list's own.
+    val listBarState = rememberTopAppBarState()
+    val resultsBarState = key(search.isActive) {
+        rememberTopAppBarState(listBarState.heightOffsetLimit, listBarState.heightOffset)
+    }
+    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior(if (search.isActive) resultsBarState else listBarState)
 
     Scaffold(
         modifier = Modifier
@@ -1603,116 +2061,461 @@ private fun HistoryScreen(
             .nestedScroll(scrollBehavior.nestedScrollConnection),
         topBar = {
             TypeCarrierTopAppBar(
-                title = if (selectedTab == HistoryTab.Drafts) "草稿" else "历史",
+                title = if (search.isActive) CarrierCopy.Shared.historySearchResultsTitle else "历史",
                 onBack = onBack,
                 scrollBehavior = scrollBehavior,
+                isLarge = true,
+                // The counts, or the section being read once the first header is out of sight.
+                subtitle = when {
+                    topSection != null -> topSection?.subtitle(history.size)
+                    search.isActive -> results.joinToString(" · ") { "${it.count} 条${it.title}" }.ifEmpty { null }
+                    else -> listOfNotNull(
+                        "${drafts.size} 条草稿".takeIf { drafts.isNotEmpty() },
+                        "${history.size} 条历史".takeIf { history.isNotEmpty() },
+                    ).joinToString(" · ").ifEmpty { null }
+                },
+                actions = {
+                    Box {
+                        IconButton(onClick = { actionMenuOpen = true }) {
+                            Icon(AppIcons.More, contentDescription = "历史操作")
+                        }
+                        TypeCarrierMenu(expanded = actionMenuOpen, onDismissRequest = { actionMenuOpen = false }, align = MenuAlign.End) {
+                            HistoryPart.entries.forEach { part ->
+                                DropdownMenuItem(
+                                    text = { Text("清空${part.title}") },
+                                    leadingIcon = { Icon(AppIcons.Delete, contentDescription = null) },
+                                    // Clearing takes everything, not the matches.
+                                    enabled = part.records(state).isNotEmpty() && !search.isActive,
+                                    colors = MenuDefaults.itemColors(
+                                        textColor = MaterialTheme.colorScheme.error,
+                                        leadingIconColor = MaterialTheme.colorScheme.error,
+                                    ),
+                                    onClick = {
+                                        actionMenuOpen = false
+                                        partToClear = part
+                                    },
+                                )
+                            }
+                        }
+                    }
+                },
             )
         },
         containerColor = MaterialTheme.colorScheme.background,
     ) { innerPadding ->
-        LazyColumn(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
-                .navigationBarsPadding(),
-            contentPadding = PaddingValues(start = 20.dp, top = 10.dp, end = 20.dp, bottom = 18.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+                // The list runs to the bottom edge, behind the navigation bar.
+                .padding(top = innerPadding.calculateTopPadding())
+                .imePadding(),
         ) {
-            item {
-                TabRow(selectedTabIndex = if (selectedTab == HistoryTab.Drafts) 0 else 1) {
-                    Tab(selected = selectedTab == HistoryTab.Drafts, onClick = { selectedTab = HistoryTab.Drafts }, text = { Text("草稿") })
-                    Tab(selected = selectedTab == HistoryTab.History, onClick = { selectedTab = HistoryTab.History }, text = { Text("历史") })
+            if (search.isActive) {
+                HistorySearchResults(
+                    search = search,
+                    sections = results,
+                    listState = resultsState,
+                    onOpenRecord = onOpenRecord,
+                    onDelete = onDelete,
+                )
+            } else if (sections.isEmpty()) {
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                    EmptyState(icon = AppIcons.History, title = "暂无记录")
                 }
-            }
-
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+            } else {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = historyListPadding(),
                 ) {
-                    Text(
-                        if (selectedTab == HistoryTab.Drafts) "${state.draftCount} 条草稿" else "${state.outgoingHistory.size} 条发送记录",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    TextButton(onClick = { confirmClear = true }, enabled = records.isNotEmpty()) {
-                        Text(if (selectedTab == HistoryTab.Drafts) "清空草稿" else "清空历史")
+                    sections.forEach { section ->
+                        item(key = section.title) { HistorySectionHeader(section.title, isFirst = section == sections.first()) }
+                        itemsIndexed(section.records, key = { _, record -> record.id }) { index, record ->
+                            RecordRow(
+                                record = record,
+                                place = RowPlace(isFirst = index == 0, isLast = index == section.itemCount - 2),
+                                search = search,
+                                onOpen = { onOpenRecord(record) },
+                                onDelete = { onDelete(record) },
+                            )
+                        }
+                        if (section.isFolded) {
+                            item(key = "showAllDrafts") {
+                                ShowAllDraftsRow(count = section.count, onClick = { showsAllDrafts = true })
+                            }
+                        }
                     }
                 }
             }
 
-            if (records.isEmpty()) {
-                item {
-                    EmptyState(
-                        icon = if (selectedTab == HistoryTab.Drafts) Icons.Default.Save else Icons.Default.History,
-                        title = if (selectedTab == HistoryTab.Drafts) "暂无草稿" else "暂无发送记录",
-                    )
-                }
-            } else {
-                items(records, key = { it.id }) { record ->
-                    RecordRow(
-                        record = record,
-                        onOpen = { onOpenRecord(record) },
-                        onDelete = { onDelete(record) },
-                    )
-                }
-            }
+            HistorySearchBar(
+                isOpen = searchOpen,
+                text = searchText,
+                onTextChange = { searchText = it },
+                onOpen = { searchOpen = true },
+                onClose = closeSearch,
+                modifier = Modifier.align(Alignment.BottomEnd).navigationBarsPadding(),
+            )
         }
     }
 
-    if (confirmClear) {
+    partToClear?.let { part ->
+        val isDrafts = part == HistoryPart.Drafts
         AlertDialog(
-            onDismissRequest = { confirmClear = false },
+            onDismissRequest = { partToClear = null },
             confirmButton = {
                 TextButton(onClick = {
-                    if (selectedTab == HistoryTab.Drafts) onClearDrafts() else onClearHistory()
-                    confirmClear = false
+                    if (isDrafts) onClearDrafts() else onClearHistory()
+                    partToClear = null
                 }) { Text("清空") }
             },
             dismissButton = {
-                TextButton(onClick = { confirmClear = false }) { Text("取消") }
+                TextButton(onClick = { partToClear = null }) { Text("取消") }
             },
-            title = { Text(if (selectedTab == HistoryTab.Drafts) "清空草稿箱？" else "清空历史记录？") },
-            text = { Text("删除后无法撤销。") },
+            title = { Text(if (isDrafts) "清空草稿箱？" else "清空历史记录？") },
+            text = { Text("这会删除 ${part.records(state).size} 条${if (isDrafts) "草稿" else "历史记录"}，无法撤销。") },
         )
     }
 }
 
+private enum class HistoryPart(val title: String) {
+    Drafts("草稿"),
+    History("历史"),
+    ;
+
+    fun records(state: AndroidComposerUiState): List<AndroidCarrierRecord> =
+        if (this == Drafts) state.drafts else state.outgoingHistory
+}
+
+/** Drafts shown until the rest is asked for, so that many of them do not push the history down. */
+private const val FoldedDraftCount = 3
+
+/** One header and its rows; [count] includes the drafts that are folded away. */
+private data class HistorySection(
+    val title: String,
+    val records: List<AndroidCarrierRecord>,
+    val count: Int = records.size,
+    val showsTotal: Boolean = true,
+) {
+    val isFolded: Boolean get() = records.size < count
+
+    /** The header, the rows, and the one that shows all drafts. */
+    val itemCount: Int get() = 1 + records.size + if (isFolded) 1 else 0
+
+    /** Only the days split the history; drafts and search results are whole, so a total would say nothing more. */
+    fun subtitle(historyCount: Int): String = "$title $count 条" + if (showsTotal) "/共 $historyCount 条" else ""
+}
+
+/** Drafts on top, then what was sent, by day. */
+private fun historySections(
+    drafts: List<AndroidCarrierRecord>,
+    history: List<AndroidCarrierRecord>,
+    showsAllDrafts: Boolean,
+): List<HistorySection> = buildList {
+    if (drafts.isNotEmpty()) {
+        val shown = if (showsAllDrafts) drafts else drafts.take(FoldedDraftCount)
+        add(HistorySection(HistoryPart.Drafts.title, shown, count = drafts.size, showsTotal = false))
+    }
+    RecordTimeGroup.group(history).forEach { add(HistorySection(it.title, it.records)) }
+}
+
+/** Drafts and history together: people often do not remember whether a text was sent. */
+private fun searchSections(
+    search: RecordSearch,
+    drafts: List<AndroidCarrierRecord>,
+    history: List<AndroidCarrierRecord>,
+): List<HistorySection> = listOf(HistoryPart.Drafts to drafts, HistoryPart.History to history)
+    .map { (part, records) -> HistorySection(part.title, search.filter(records), showsTotal = false) }
+    .filter { it.records.isNotEmpty() }
+
+private fun List<HistorySection>.sectionAt(itemIndex: Int): HistorySection? {
+    var end = 0
+    return firstOrNull { section ->
+        end += section.itemCount
+        itemIndex < end
+    }
+}
+
 @Composable
-private fun RecordRow(record: AndroidCarrierRecord, onOpen: () -> Unit, onDelete: () -> Unit) {
+private fun HistorySectionHeader(title: String, isFirst: Boolean) {
+    Text(
+        title,
+        // Larger than the row text (16sp): some phones' fonts hardly show the heavier weight.
+        style = MaterialTheme.typography.titleMedium.copy(fontSize = 18.sp, fontWeight = FontWeight.Bold),
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier
+            // The top bar already leaves room above the first one.
+            .padding(start = 16.dp, top = if (isFirst) 4.dp else 22.dp, bottom = 8.dp)
+            .semantics { heading() },
+    )
+}
+
+@Composable
+private fun ShowAllDraftsRow(count: Int, onClick: () -> Unit) {
+    Surface(
+        onClick = onClick,
+        shape = RowPlace(isFirst = false, isLast = true).shape,
+        color = MaterialTheme.colorScheme.surface,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Text(
+            "显示全部 $count 条草稿",
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+        )
+    }
+}
+
+/** The bottom leaves room for the search button, so it never covers the last record. */
+@Composable
+private fun historyListPadding(): PaddingValues {
+    val navigationBar = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    return PaddingValues(start = 20.dp, end = 20.dp, bottom = 84.dp + navigationBar)
+}
+
+@Composable
+private fun HistorySearchResults(
+    search: RecordSearch,
+    sections: List<HistorySection>,
+    listState: LazyListState,
+    onOpenRecord: (AndroidCarrierRecord) -> Unit,
+    onDelete: (AndroidCarrierRecord) -> Unit,
+) {
+    val focusManager = LocalFocusManager.current
+    // Scrolling the results hides the keyboard, as on iOS.
+    LaunchedEffect(listState.isScrollInProgress) {
+        if (listState.isScrollInProgress) focusManager.clearFocus()
+    }
+    LazyColumn(
+        state = listState,
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = historyListPadding(),
+    ) {
+        if (sections.isEmpty()) {
+            item { EmptyState(icon = AppIcons.Search, title = CarrierCopy.Shared.historySearchNoResults) }
+        }
+        sections.forEach { section ->
+            val (title, records) = section
+            item(key = title) {
+                HistorySectionHeader(title, isFirst = section == sections.first())
+            }
+            itemsIndexed(records, key = { _, record -> "$title-${record.id}" }) { index, record ->
+                RecordRow(
+                    record = record,
+                    place = RowPlace(isFirst = index == 0, isLast = index == records.lastIndex),
+                    search = search,
+                    onOpen = { onOpenRecord(record) },
+                    onDelete = { onDelete(record) },
+                )
+            }
+        }
+    }
+}
+
+/** Same as iOS: a round button at the bottom end that opens into a field above the keyboard. */
+@Composable
+private fun HistorySearchBar(
+    isOpen: Boolean,
+    text: String,
+    onTextChange: (String) -> Unit,
+    onOpen: () -> Unit,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val focusRequester = remember { FocusRequester() }
+    // Not saved: coming back from a record keeps the search but not the keyboard.
+    var focusOnOpen by remember { mutableStateOf(false) }
+    if (!isOpen) {
+        HistorySearchButton(
+            icon = AppIcons.Search,
+            description = CarrierCopy.Shared.historySearchPrompt,
+            onClick = {
+                focusOnOpen = true
+                onOpen()
+            },
+            modifier = modifier.padding(16.dp),
+        )
+        return
+    }
+    LaunchedEffect(Unit) {
+        if (focusOnOpen) focusRequester.requestFocus()
+        focusOnOpen = false
+    }
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+    ) {
+        HistorySearchField(text, onTextChange, Modifier.weight(1f).focusRequester(focusRequester))
+        HistorySearchButton(icon = Icons.Filled.Close, description = "关闭搜索", onClick = onClose)
+    }
+}
+
+@Composable
+private fun HistorySearchButton(icon: ImageVector, description: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.surface,
+        shadowElevation = 3.dp,
+        modifier = modifier.size(48.dp),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(icon, contentDescription = description, modifier = Modifier.size(22.dp))
+        }
+    }
+}
+
+@Composable
+private fun HistorySearchField(text: String, onTextChange: (String) -> Unit, modifier: Modifier = Modifier) {
+    val focusManager = LocalFocusManager.current
+    val textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface)
+    BasicTextField(
+        value = text,
+        onValueChange = onTextChange,
+        singleLine = true,
+        textStyle = textStyle,
+        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
+        modifier = modifier,
+        decorationBox = { innerTextField ->
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .shadow(3.dp, CircleShape)
+                    .background(MaterialTheme.colorScheme.surface, CircleShape)
+                    .padding(start = 14.dp),
+            ) {
+                Icon(
+                    AppIcons.Search,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp),
+                )
+                Box(modifier = Modifier.weight(1f).padding(horizontal = 10.dp)) {
+                    if (text.isEmpty()) {
+                        Text(
+                            CarrierCopy.Shared.historySearchPrompt,
+                            style = textStyle,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    innerTextField()
+                }
+                if (text.isNotEmpty()) {
+                    IconButton(onClick = { onTextChange("") }, modifier = Modifier.size(44.dp)) {
+                        Icon(
+                            Icons.Filled.Cancel,
+                            contentDescription = "清空",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
+        },
+    )
+}
+
+/** Same as iOS: the rows under one header share one card, with a line between them. */
+private data class RowPlace(val isFirst: Boolean, val isLast: Boolean) {
+    val shape: RoundedCornerShape
+        get() {
+            val top = if (isFirst) 18.dp else 0.dp
+            val bottom = if (isLast) 18.dp else 0.dp
+            return RoundedCornerShape(topStart = top, topEnd = top, bottomStart = bottom, bottomEnd = bottom)
+        }
+}
+
+/** Same as iOS: swipe toward the start to delete; the row itself only opens the detail. */
+@Composable
+private fun RecordRow(record: AndroidCarrierRecord, place: RowPlace, search: RecordSearch, onOpen: () -> Unit, onDelete: () -> Unit) {
+    val dismissState = rememberSwipeToDismissBoxState()
+    val isSwiping by remember {
+        derivedStateOf { dismissState.dismissDirection != SwipeToDismissBoxValue.Settled }
+    }
+    SwipeToDismissBox(
+        state = dismissState,
+        enableDismissFromStartToEnd = false,
+        onDismiss = { value -> if (value == SwipeToDismissBoxValue.EndToStart) onDelete() },
+        modifier = Modifier.clip(place.shape),
+        backgroundContent = {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    // Only while swiping: at rest it would show through at the rounded corners.
+                    .background(if (isSwiping) StatusLevel.Error.color else Color.Transparent)
+                    .padding(horizontal = 22.dp),
+                contentAlignment = Alignment.CenterEnd,
+            ) {
+                Text("删除", color = Color.White, style = MaterialTheme.typography.labelLarge)
+            }
+        },
+    ) {
+        RecordRowContent(record = record, place = place, search = search, onOpen = onOpen, onDelete = onDelete)
+    }
+}
+
+@Composable
+private fun RecordRowContent(record: AndroidCarrierRecord, place: RowPlace, search: RecordSearch, onOpen: () -> Unit, onDelete: () -> Unit) {
+    // While searching, the matches are highlighted and the row starts near the first one.
+    val highlight = MaterialTheme.colorScheme.primaryContainer
+    val text = remember(record.text, search, highlight) {
+        buildAnnotatedString {
+            search.excerpt(record.text).forEach { segment ->
+                if (segment.isMatch) withStyle(SpanStyle(background = highlight)) { append(segment.text) } else append(segment.text)
+            }
+        }
+    }
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onOpen),
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 1.dp,
-    ) {
-        ListItem(
-            headlineContent = {
-                Text(record.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            .clickable(onClick = onOpen)
+            .semantics {
+                customActions = listOf(CustomAccessibilityAction("删除") { onDelete(); true })
             },
-            supportingContent = {
-                // Same as iOS: a mark before the time only when the record is not delivered.
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    record.status.listLevel?.let { level ->
-                        StatusMark(
-                            level,
-                            size = 14.dp,
-                            modifier = Modifier.semantics { contentDescription = record.status.localizedText() },
+        color = MaterialTheme.colorScheme.surface,
+    ) {
+        Column {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.weight(1f)) {
+                    Text(text, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    // Same as iOS: a mark before the time only when the record is not delivered.
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        record.status.listLevel?.let { level ->
+                            StatusMark(
+                                level,
+                                size = 14.dp,
+                                modifier = Modifier.semantics { contentDescription = record.status.localizedText() },
+                            )
+                        }
+                        // Drafts and search results are not under day headers, so there the time names the day itself.
+                        val isUnderDay = record.kind != AndroidRecordKind.Draft && !search.isActive
+                        Text(
+                            if (isUnderDay) RecordTimeText.grouped(record.listDate) else RecordTimeText.full(record.listDate),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    Text(record.updatedAt.toDisplayTime())
                 }
-            },
-            trailingContent = {
-                IconButton(onClick = onDelete) {
-                    Icon(Icons.Default.Delete, contentDescription = "删除")
-                }
-            },
-            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-        )
+                Icon(
+                    Icons.Default.ChevronRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            if (!place.isLast) {
+                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant)
+            }
+        }
     }
 }
 
@@ -1813,19 +2616,19 @@ private fun RecordDetailScreen(
 
         SectionCard {
             Button(onClick = { onLoadIntoEditor(editedText) }, modifier = Modifier.fillMaxWidth()) {
-                Icon(Icons.Default.Edit, contentDescription = null)
+                Icon(AppIcons.LoadIntoEditor, contentDescription = null)
                 Text("载入编辑器")
             }
-            Button(onClick = { onSendAgain(editedText) }, enabled = editedText.trim().isNotEmpty(), modifier = Modifier.fillMaxWidth()) {
-                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null)
+            Button(onClick = { onSendAgain(editedText) }, enabled = CarrierPayloadPolicy.canSend(editedText), modifier = Modifier.fillMaxWidth()) {
+                Icon(AppIcons.Send, contentDescription = null)
                 Text("再次发送")
             }
             OutlinedButton(onClick = { onCopy(editedText) }, modifier = Modifier.fillMaxWidth()) {
-                Icon(Icons.Default.ContentCopy, contentDescription = null)
+                Icon(AppIcons.Copy, contentDescription = null)
                 Text("复制")
             }
             OutlinedButton(onClick = onDelete, modifier = Modifier.fillMaxWidth()) {
-                Icon(Icons.Default.Delete, contentDescription = null)
+                Icon(AppIcons.Delete, contentDescription = null)
                 Text("删除")
             }
         }
@@ -1860,7 +2663,7 @@ private fun DeviceNameDialog(
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedTextField(
                     value = draft,
-                    onValueChange = { draft = it },
+                    onValueChange = { draft = DeviceNameLimit.clipped(it) },
                     singleLine = true,
                     placeholder = { Text(systemName) },
                     trailingIcon = {
@@ -1929,43 +2732,18 @@ private fun DeviceNameDialog(
 private fun SettingsScreen(
     state: AndroidComposerUiState,
     onBack: () -> Unit,
-    onSenderDisplayNameChange: (String) -> Unit,
     onLaunchesIntoInputModeChange: (Boolean) -> Unit,
     onLongPressSendsReturnChange: (Boolean) -> Unit,
+    onSendWithReturnGestureChange: (SendWithReturnGesture) -> Unit,
+    onShowsKeepScreenOnToggleChange: (Boolean) -> Unit,
+    onAppearanceChange: (AppAppearance) -> Unit,
+    onTargetWhileTypingChange: (TargetWhileTyping) -> Unit,
+    onShowsHideKeyboardButtonChange: (Boolean) -> Unit,
+    onInputSensingChange: (Boolean) -> Unit,
 ) {
-    var editingName by remember { mutableStateOf(false) }
-    val effectiveName = state.senderDisplayName.ifBlank { state.deviceName }
-
-    if (editingName) {
-        DeviceNameDialog(
-            effectiveName = effectiveName,
-            customName = state.senderDisplayName,
-            systemName = state.deviceName,
-            onSave = { name ->
-                editingName = false
-                name?.let(onSenderDisplayNameChange)
-            },
-            onDismiss = { editingName = false },
-        )
-    }
-
     ScreenScaffold(title = "设置", onBack = onBack) {
-        SettingsGroup(
-            title = "本机名称",
-            footer = if (state.senderDisplayName.isBlank() && state.deviceNameIsGeneric) {
-                CarrierCopy.Shared.deviceNameGenericSystemName
-            } else {
-                CarrierCopy.Shared.deviceNameFooter
-            },
-        ) {
-            ListItem(
-                headlineContent = { Text(effectiveName, maxLines = 2, overflow = TextOverflow.Ellipsis) },
-                trailingContent = {
-                    Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                },
-                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                modifier = Modifier.clickable(enabled = !state.isBusy, onClickLabel = "编辑本机名称") { editingName = true },
-            )
+        SettingsGroup {
+            AppearanceRow(selected = state.appearance, onSelect = onAppearanceChange)
         }
 
         SettingsGroup {
@@ -1978,8 +2756,29 @@ private fun SettingsScreen(
             )
             HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
             SettingsListItem(
-                headline = "长按发送并回车",
-                supporting = "打开后，长按发送按钮到出现提示再松开，文本粘贴到 Mac 后会再按一次回车。",
+                headline = "输入时的发送目标",
+                supporting = "键盘弹出时发送目标放在哪里：收成右上角的按钮；或在输入框上方保留整条，输入框会矮一些。",
+            )
+            // Its own row: beside the text the two labels get squeezed to a few characters.
+            TargetWhileTypingPicker(
+                selected = state.targetWhileTyping,
+                onSelect = onTargetWhileTypingChange,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+            )
+            HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+            SettingsListItem(
+                headline = "显示收起键盘按钮",
+                supporting = "键盘弹出时在保存草稿旁显示按钮，点一下收起键盘。",
+                trailing = {
+                    Switch(checked = state.showsHideKeyboardButton, onCheckedChange = onShowsHideKeyboardButtonChange)
+                },
+            )
+            HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+            SettingsListItem(
+                headline = "手势发送并回车",
+                supporting = sendWithReturnSupportingText(state.longPressSendsReturn, state.sendWithReturnGesture),
                 trailing = {
                     Switch(
                         checked = state.longPressSendsReturn,
@@ -1987,6 +2786,136 @@ private fun SettingsScreen(
                     )
                 },
             )
+            if (state.longPressSendsReturn) {
+                SettingsListItem(
+                    headline = "手势",
+                    trailing = {
+                        SendWithReturnGesturePicker(
+                            selected = state.sendWithReturnGesture,
+                            onSelect = onSendWithReturnGestureChange,
+                        )
+                    },
+                )
+            }
+            HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+            SettingsListItem(
+                headline = "显示屏幕常亮开关",
+                supporting = "在发送按钮旁显示开关，开启后停留在应用内时屏幕不会熄灭。",
+                trailing = {
+                    Switch(
+                        checked = state.showsKeepScreenOnToggle,
+                        onCheckedChange = onShowsKeepScreenOnToggleChange,
+                    )
+                },
+            )
+        }
+
+        SettingsGroup(
+            title = "实验功能",
+            footer = "在发送按钮上标出 Mac 的光标能否接收文字。要判断 Chrome、ChatGPT 等应用，可在 Mac 的设置里打开「增强检测」。",
+        ) {
+            SettingsListItem(
+                headline = "输入状态感知",
+                trailing = {
+                    Switch(checked = state.inputSensingEnabled, onCheckedChange = onInputSensingChange)
+                },
+            )
+            HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+            InputSensingLegendRow(AndroidSendReadiness.WillLand, "光标在输入框")
+            InputSensingLegendRow(AndroidSendReadiness.Unsure, "无法判断，照常发送")
+            InputSensingLegendRow(AndroidSendReadiness.WontLand, "粘贴不进去，发送前先确认")
+            Spacer(Modifier.height(8.dp))
+        }
+    }
+}
+
+private fun sendWithReturnSupportingText(on: Boolean, gesture: SendWithReturnGesture): String = when {
+    !on -> "打开后，长按或下滑发送按钮到出现提示再松开，文本粘贴到 Mac 后会再按一次回车。"
+    gesture == SendWithReturnGesture.SwipeDown -> "按住发送按钮向下滑到出现提示再松开，文本粘贴到 Mac 后会再按一次回车。"
+    else -> "长按发送按钮到出现提示再松开，文本粘贴到 Mac 后会再按一次回车。"
+}
+
+/** The current choice at the end of the row; a tap opens the three, like the iOS picker. */
+@Composable
+private fun AppearanceRow(selected: AppAppearance, onSelect: (AppAppearance) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    ListItem(
+        headlineContent = { Text("外观") },
+        trailingContent = {
+            Box {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(selected.title, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Icon(
+                        Icons.Filled.UnfoldMore,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 4.dp).size(18.dp),
+                    )
+                }
+                TypeCarrierMenu(expanded = expanded, onDismissRequest = { expanded = false }, align = MenuAlign.End) {
+                    AppAppearance.entries.forEach { option ->
+                        DropdownMenuItem(
+                            text = { Text(option.title) },
+                            leadingIcon = {
+                                if (option == selected) {
+                                    Icon(Icons.Filled.Check, contentDescription = "已选", tint = MaterialTheme.colorScheme.primary)
+                                }
+                            },
+                            onClick = {
+                                expanded = false
+                                onSelect(option)
+                            },
+                        )
+                    }
+                }
+            }
+        },
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+        modifier = Modifier.clickable(onClickLabel = "选择外观") { expanded = true },
+    )
+}
+
+/** Where the target goes while typing; the same two options as iOS. */
+@Composable
+private fun TargetWhileTypingPicker(
+    selected: TargetWhileTyping,
+    onSelect: (TargetWhileTyping) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val options = listOf(TargetWhileTyping.Button to "收成按钮", TargetWhileTyping.Bar to "整条")
+    SingleChoiceSegmentedButtonRow(modifier = modifier) {
+        options.forEachIndexed { index, (value, label) ->
+            SegmentedButton(
+                selected = value == selected,
+                onClick = { onSelect(value) },
+                shape = SegmentedButtonDefaults.itemShape(index = index, count = options.size),
+                icon = {},
+                colors = typeCarrierSegmentedColors(),
+            ) {
+                Text(label, maxLines = 1)
+            }
+        }
+    }
+}
+
+/** Two-option segmented control, like the iOS segmented picker. */
+@Composable
+private fun SendWithReturnGesturePicker(
+    selected: SendWithReturnGesture,
+    onSelect: (SendWithReturnGesture) -> Unit,
+) {
+    val options = listOf(SendWithReturnGesture.LongPress to "长按", SendWithReturnGesture.SwipeDown to "下滑")
+    SingleChoiceSegmentedButtonRow {
+        options.forEachIndexed { index, (gesture, label) ->
+            SegmentedButton(
+                selected = gesture == selected,
+                onClick = { onSelect(gesture) },
+                shape = SegmentedButtonDefaults.itemShape(index = index, count = options.size),
+                icon = {},
+                colors = typeCarrierSegmentedColors(),
+            ) {
+                Text(label)
+            }
         }
     }
 }
@@ -2052,12 +2981,22 @@ private fun DebugScreen(
     state: AndroidComposerUiState,
     diagnosticsText: String,
     onBack: () -> Unit,
-    onCopyDiagnostics: () -> Unit,
     onExportDiagnostics: () -> Unit,
 ) {
     Scaffold(
         topBar = {
-            TypeCarrierTopAppBar(title = "调试日志", onBack = onBack)
+            // Same as iOS: export sits at the top end; the system share sheet also offers copying.
+            TypeCarrierTopAppBar(
+                title = "调试日志",
+                onBack = onBack,
+                actions = {
+                    if (diagnosticsText.isNotBlank()) {
+                        IconButton(onClick = onExportDiagnostics) {
+                            Icon(AppIcons.Export, contentDescription = "导出日志")
+                        }
+                    }
+                },
+            )
         },
         containerColor = MaterialTheme.colorScheme.background,
         modifier = Modifier.fillMaxSize(),
@@ -2100,26 +3039,12 @@ private fun DebugScreen(
             }
 
             item {
-                SectionCard {
-                    Text("日志", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    Button(onClick = onExportDiagnostics, enabled = diagnosticsText.isNotBlank(), modifier = Modifier.fillMaxWidth()) {
-                        Icon(Icons.Default.Share, contentDescription = null)
-                        Text("导出日志文件")
-                    }
-                    OutlinedButton(onClick = onCopyDiagnostics, enabled = diagnosticsText.isNotBlank(), modifier = Modifier.fillMaxWidth()) {
-                        Icon(Icons.Default.ContentCopy, contentDescription = null)
-                        Text("复制日志文本")
-                    }
-                }
-            }
-
-            item {
                 Text("最近调试事件", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             }
 
             if (state.diagnostics.isEmpty()) {
                 item {
-                    EmptyState(icon = Icons.Default.BugReport, title = "暂无调试事件")
+                    EmptyState(icon = AppIcons.Debug, title = "暂无调试事件")
                 }
             } else {
                 items(state.diagnostics, key = { it.id }) { event ->
@@ -2160,7 +3085,7 @@ private fun AndroidSelfCheckFindingRow(finding: AndroidSelfCheckFinding) {
             }
         },
         leadingContent = {
-            Icon(finding.severity.icon, contentDescription = null, tint = finding.severity.statusLevel.color)
+            Icon(finding.severity.icon, contentDescription = null, tint = finding.severity.statusLevel.themedColor)
         },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
     )
@@ -2173,23 +3098,57 @@ private fun TypeCarrierTopAppBar(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
     scrollBehavior: TopAppBarScrollBehavior? = null,
+    subtitle: String? = null,
+    isLarge: Boolean = false,
+    actions: @Composable RowScope.() -> Unit = {},
 ) {
-    TopAppBar(
-        title = {
-            Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        },
-        navigationIcon = {
-            IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+    val titleContent = @Composable {
+        Column {
+            Text(
+                title,
+                fontWeight = if (isLarge) FontWeight.Bold else null,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            subtitle?.let {
+                Text(
+                    it,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
-        },
-        colors = TopAppBarDefaults.topAppBarColors(
-            containerColor = MaterialTheme.colorScheme.background,
-            scrolledContainerColor = MaterialTheme.colorScheme.background,
-        ),
-        modifier = modifier,
-        scrollBehavior = scrollBehavior,
+        }
+    }
+    val navigationIcon = @Composable {
+        IconButton(onClick = onBack) {
+            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+        }
+    }
+    val colors = TopAppBarDefaults.topAppBarColors(
+        containerColor = MaterialTheme.colorScheme.background,
+        scrolledContainerColor = MaterialTheme.colorScheme.background,
     )
+    if (isLarge) {
+        LargeTopAppBar(
+            title = titleContent,
+            actions = actions,
+            navigationIcon = navigationIcon,
+            colors = colors,
+            modifier = modifier,
+            scrollBehavior = scrollBehavior,
+        )
+    } else {
+        TopAppBar(
+            title = titleContent,
+            actions = actions,
+            navigationIcon = navigationIcon,
+            colors = colors,
+            modifier = modifier,
+            scrollBehavior = scrollBehavior,
+        )
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -2230,10 +3189,9 @@ private fun EmptyState(icon: androidx.compose.ui.graphics.vector.ImageVector, ti
     }
 }
 
-private fun sendButtonText(sendState: AndroidSendState, text: String): String =
+private fun sendButtonText(sendState: AndroidSendState): String =
     when (sendState) {
         AndroidSendState.Sending -> "发送中"
-        AndroidSendState.Sent -> if (text.isBlank()) "已发送" else "发送"
         else -> "发送"
     }
 
@@ -2270,7 +3228,11 @@ private fun AndroidRecordStatus.localizedText(): String =
         AndroidRecordStatus.Failed -> CarrierCopy.Sender.recordFailed
     }
 
-private fun String.toDisplayTime(): String = replace("T", " ").removeSuffix("Z").take(16)
+private val displayTimeFormat = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
+
+/** Stored times are UTC; shown in the phone's time zone. */
+private fun String.toDisplayTime(): String =
+    runCatching { Instant.parse(this).atZone(ZoneId.systemDefault()).format(displayTimeFormat) }.getOrDefault(this)
 
 private fun shareDiagnosticsFile(context: Context, file: File) {
     val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
@@ -2305,7 +3267,7 @@ private fun currentAppVersionText(context: Context): String =
     }
 
 /** iOS system colours (light): systemBlue, systemGroupedBackground, systemGray3/5/6, label. */
-private val TypeCarrierColorScheme = lightColorScheme(
+private val TypeCarrierLightColorScheme = lightColorScheme(
     primary = Color(0xFF007AFF),
     onPrimary = Color.White,
     primaryContainer = Color(0xFFD6E8FF),
@@ -2332,14 +3294,44 @@ private val TypeCarrierColorScheme = lightColorScheme(
     error = StatusLevel.Error.color,
 )
 
+/**
+ * iOS system colours (dark), role by role as above: a black page, cards one step lighter. Shadows
+ * do not show on black, so what floats over a card (surfaceContainer: menus, notices) is lighter still.
+ */
+private val TypeCarrierDarkColorScheme = darkColorScheme(
+    primary = Color(0xFF0A84FF),
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFF12365C),
+    onPrimaryContainer = Color(0xFFD6E8FF),
+    secondary = Color(0xFF8E8E93),
+    onSecondary = Color.White,
+    secondaryContainer = Color(0xFF2C2C2E),
+    onSecondaryContainer = Color.White,
+    background = Color.Black,
+    onBackground = Color.White,
+    surface = Color(0xFF1C1C1E),
+    onSurface = Color.White,
+    surfaceVariant = Color(0xFF2C2C2E),
+    onSurfaceVariant = Color(0xFF98989F),
+    surfaceTint = Color.Transparent,
+    surfaceContainerLowest = Color(0xFF1C1C1E),
+    surfaceContainerLow = Color(0xFF242426),
+    surfaceContainer = Color(0xFF2C2C2E),
+    surfaceContainerHigh = Color(0xFF2C2C2E),
+    surfaceContainerHighest = Color(0xFF3A3A3C),
+    outline = Color(0xFF636366),
+    outlineVariant = Color(0xFF38383A),
+    error = StatusLevel.Error.color,
+)
+
 @Composable
-fun TypeCarrierTheme(content: @Composable () -> Unit) {
-    // Mirrors the iOS look: neutral grey page, white cards, neutral grey tonal buttons, and the
+fun TypeCarrierTheme(dark: Boolean, content: @Composable () -> Unit) {
+    // Mirrors the iOS look: neutral page and cards, neutral grey tonal buttons, and the
     // iOS system blue as the only accent. No dynamic colour, so the app looks the same on every
-    // phone and matches iOS. Surface tint is off so elevated surfaces stay white, not accent-tinted.
+    // phone and matches iOS. Surface tint is off so elevated surfaces stay neutral, not accent-tinted.
     // Status colours (connected, warnings) stay semantic and are set where they are used.
     MaterialTheme(
-        colorScheme = TypeCarrierColorScheme,
+        colorScheme = if (dark) TypeCarrierDarkColorScheme else TypeCarrierLightColorScheme,
         content = content,
     )
 }

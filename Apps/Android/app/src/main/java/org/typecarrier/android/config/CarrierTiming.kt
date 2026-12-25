@@ -33,4 +33,13 @@ object CarrierTiming {
 
     /** App 回到前台时，连接超过这么久没收到对方任何数据（心跳每 10 秒一次，所以至少错过了一次）就不再信任，先静默重连。比心跳的 25 秒断开判定短，免得回来后第一次发送失败。 */
     const val STALE_CONNECTION_MILLIS = 15_000L
+
+    /** 输入框文字停止变化这么久后，把它写进隐式草稿，供 App 被杀或崩溃后恢复。失焦、被打断、进入后台时不等，立即写。 */
+    const val EDITOR_AUTOSAVE_IDLE_MILLIS = 3_000L
+
+    /** 输入框文字一直在变（例如连续语音输入）时，隐式草稿最多隔这么久写一次，从上次写入后的第一次变化算起。 */
+    const val EDITOR_AUTOSAVE_MAX_INTERVAL_MILLIS = 30_000L
+
+    /** 连着至少两台接收端时，距上次发送（或在顶部菜单切换目标）超过这么久，下一次发送先确认发到哪台。App 重新打开后的第一次发送、目标被自动换过、新连上了接收端也会确认。时长待观察实际效果再调。 */
+    const val SEND_TARGET_CONFIRMATION_IDLE_MILLIS = 1_800_000L
 }
