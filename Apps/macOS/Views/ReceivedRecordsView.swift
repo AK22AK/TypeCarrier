@@ -33,7 +33,7 @@ struct ReceivedRecordsList: View {
             }
         }
         .searchable(
-            text: Binding(get: { history.searchText }, set: history.setSearchText),
+            text: Binding(get: { history.searchText }, set: { history.setSearchText($0) }),
             placement: .sidebar,
             prompt: CarrierCopy.Shared.historySearchPrompt
         )
