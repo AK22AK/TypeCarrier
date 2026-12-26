@@ -135,6 +135,32 @@ class AndroidComposerViewModelTest {
     }
 
     @Test
+    fun deliveredNoticeNamesTheAppUnlessTheTextSurelyDidNotLand() = runBlocking {
+        val states = listOf(
+            CarrierDeliveryTarget.State.Editable to "微信",
+            CarrierDeliveryTarget.State.Unknown to "微信",
+            CarrierDeliveryTarget.State.NotEditable to null,
+            CarrierDeliveryTarget.State.SecureField to null,
+            CarrierDeliveryTarget.State.Locked to null,
+        )
+        val repository = FakeAndroidCarrierRepository().apply { hasTrustToken = true }
+        val viewModel = makeViewModel(repository = repository)
+        viewModel.selectMac(repository.mac)
+        viewModel.connect().join()
+        val notices = mutableListOf<AndroidOperationNotice>()
+        val collecting = launch(Dispatchers.Unconfined) { viewModel.operationNotices.collect { notices += it } }
+
+        for ((state, _) in states) {
+            repository.mutableReceiverTargets.value = mapOf(repository.mac.id to CarrierDeliveryTarget(state, "微信"))
+            viewModel.updateText("hello")
+            viewModel.send().join()
+        }
+        collecting.cancel()
+
+        assertEquals(states.map { it.second }, notices.map { it.app })
+    }
+
+    @Test
     fun failedSendShowsNoSuccessNotice() = runBlocking {
         val repository = FakeAndroidCarrierRepository().apply { hasTrustToken = true }
         val viewModel = makeViewModel(repository = repository)

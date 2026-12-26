@@ -118,6 +118,8 @@ struct ComposerView: View {
             SendTargetConfirmationOverlay(
                 request: store.targetConfirmationRequest,
                 current: store.selectedTarget,
+                target: store.deliveryTarget,
+                wontLandReason: store.wontLandReason,
                 others: store.connectedReceivers.filter { $0.id != store.selectedTarget?.id },
                 label: receiverLabel,
                 onPick: { store.confirmSend(to: $0, request: $1) },
@@ -1020,17 +1022,22 @@ struct ComposerView: View {
             .frame(maxWidth: .infinity)
         }
         .overlay(alignment: .top) {
-            if let shortNotice {
-                // A container of its own, or it would merge into the footer's glass.
-                GlassEffectContainer {
-                    ShortNotice(text: shortNotice.text, highlight: shortNotice.highlight)
+            // A line at the footer's top edge that the notice grows up from, however many lines it
+            // has, 14pt above the footer.
+            ZStack {
+                if let shortNotice {
+                    // A container of its own, or it would merge into the footer's glass.
+                    GlassEffectContainer {
+                        ShortNotice(text: shortNotice.text, highlight: shortNotice.highlight, app: shortNotice.app)
+                    }
+                    // Hugs the text, but a long device name truncates within the footer's width.
+                    .fixedSize(horizontal: false, vertical: true)
+                    .transition(.opacity.combined(with: .scale(scale: 0.9, anchor: .bottom)))
                 }
-                // Hugs the text, but a long device name truncates within the footer's width.
-                .fixedSize(horizontal: false, vertical: true)
-                .offset(y: -(ShortNotice.height + 14))
-                .transition(.opacity.combined(with: .scale(scale: 0.9, anchor: .bottom)))
-                .allowsHitTesting(false)
             }
+            .frame(height: 0, alignment: .bottom)
+            .offset(y: -14)
+            .allowsHitTesting(false)
         }
     }
 
@@ -1179,8 +1186,11 @@ struct ComposerView: View {
 /// With the setting off this is a plain button.
 /// Which receiver a send goes to, asked when several are connected (see SendTargetConfirmation).
 /// A small card in the middle of the screen (not of the space above the keyboard), moved up only
-/// when the keyboard would cover it; sized like a system popover. Only the device name is emphasized: on a line of its own, in bold. The buttons
-/// are alike; their text decides.
+/// when the keyboard would cover it; sized like a system popover. Only the device name is emphasized: on a line of its own, in bold. Its front app
+/// follows below. The buttons are alike; their text decides.
+///
+/// The app and the reason a send would not land follow the receiver while the card is open: the
+/// text goes to whatever is in front once it arrives.
 ///
 /// Always in the view tree, showing nothing without a request. The transitions belong to the dimming
 /// and the card, never to the whole: a scale around the whole hides the safe area from it while it
@@ -1188,6 +1198,8 @@ struct ComposerView: View {
 private struct SendTargetConfirmationOverlay: View {
     let request: TargetConfirmationRequest?
     let current: CarrierPeer?
+    let target: DeliveryTarget?
+    let wontLandReason: DeliveryTarget.State?
     let others: [CarrierPeer]
     let label: (CarrierPeer) -> String
     let onPick: (CarrierPeer, TargetConfirmationRequest) -> Void
@@ -1226,7 +1238,7 @@ private struct SendTargetConfirmationOverlay: View {
         return VStack(spacing: 16) {
             VStack(spacing: 10) {
                 title(request, width: titleWidth)
-                if let message = request.wontLandMessage {
+                if let message = TargetConfirmationRequest.wontLandMessage(wontLandReason) {
                     Label(message, systemImage: SendReadiness.wontLandSymbol)
                         .font(.subheadline)
                         .foregroundStyle(SendReadiness.wontLand.color)
@@ -1234,7 +1246,10 @@ private struct SendTargetConfirmationOverlay: View {
             }
             VStack(spacing: 8) {
                 if let current {
-                    choice(request.sendTitle, width: choiceWidth) { onPick(current, request) }
+                    choice(
+                        wontLandReason == nil ? CarrierCopy.Sender.sendConfirmTargetSend : CarrierCopy.Sender.sendConfirmTargetSendAnyway,
+                        width: choiceWidth
+                    ) { onPick(current, request) }
                 }
                 ForEach(others) { peer in
                     choice(CarrierCopy.Sender.sendConfirmTargetSwitch(device: label(peer)), width: choiceWidth) { onPick(peer, request) }
@@ -1274,6 +1289,7 @@ private struct SendTargetConfirmationOverlay: View {
             Text(lead)
             HeadAndTailText(text: device, font: Self.deviceFont, width: width)
                 .lineSpacing(3)
+            appLine
             if !tail.isEmpty {
                 Text(tail)
             }
@@ -1282,6 +1298,25 @@ private struct SendTargetConfirmationOverlay: View {
         .multilineTextAlignment(.center)
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .combine)
+    }
+
+    /// The device's front app, or that it is locked unless the reason line already says so.
+    @ViewBuilder
+    private var appLine: some View {
+        if target?.state == .locked {
+            if wontLandReason != .locked {
+                Label(CarrierCopy.Sender.targetLocked, systemImage: "lock.fill")
+                    .foregroundStyle(.secondary)
+            }
+        } else if let app = target?.appName, !app.isEmpty {
+            HStack(spacing: 6) {
+                TargetAppBadge(name: app, size: 20)
+                Text(app)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            .foregroundStyle(.secondary)
+        }
     }
 
     /// Title 3 in bold, as UIKit draws it, so it can be measured.
@@ -1721,12 +1756,13 @@ private struct KeepScreenOnToggle: View {
     }
 }
 
-/// A one-line notice that floats above the footer for a moment.
+/// A short notice that floats above the footer for a moment: one line, or two when it names an app.
 private struct ShortNotice: View {
-    static let height: CGFloat = 36
     let text: String
     /// The part of `text` to stress (the receiving device): bold, in the ok level's soft green.
     var highlight: String?
+    /// The app the text went to, on a line of its own under the device, as in the confirmation.
+    var app: String?
 
     private var styledText: AttributedString {
         var styled = AttributedString(text)
@@ -1738,15 +1774,29 @@ private struct ShortNotice: View {
     }
 
     var body: some View {
-        Text(styledText)
-            .font(.subheadline.weight(.medium))
-            .foregroundStyle(.primary)
-            .lineLimit(1)
-            .truncationMode(.middle)
-            .padding(.horizontal, 16)
-            .frame(height: Self.height)
-            .glassEffect(.regular, in: .capsule)
-            .shadow(color: .black.opacity(0.12), radius: 10, y: 4)
+        VStack(spacing: 7) {
+            Text(styledText)
+                .truncationMode(.middle)
+            if let app {
+                HStack(spacing: 6) {
+                    TargetAppBadge(name: app, size: 20)
+                    Text(app)
+                        .fontWeight(.bold)
+                        .foregroundStyle(StatusLevel.ok.color)
+                        .truncationMode(.tail)
+                }
+            }
+        }
+        .font(.subheadline.weight(.medium))
+        .foregroundStyle(.primary)
+        .lineLimit(1)
+        .accessibilityElement(children: .combine)
+        .padding(.horizontal, app == nil ? 16 : 24)
+        .padding(.vertical, app == nil ? 0 : 13)
+        .frame(minHeight: 36)
+        // Half the one-line height would look tight around two lines.
+        .glassEffect(.regular, in: .rect(cornerRadius: app == nil ? 18 : 24))
+        .shadow(color: .black.opacity(0.12), radius: 10, y: 4)
     }
 }
 
