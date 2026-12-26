@@ -2824,7 +2824,7 @@ private fun RecordDetailScreen(
         topBar = {
             TypeCarrierTopAppBar(
                 title = record.status.localizedText(),
-                subtitle = "${RecordTimeText.full(record.listDate)} · ${record.text.codePointCount(0, record.text.length)} 字",
+                subtitle = "${RecordTimeText.full(record.listDate)}，共 ${record.text.codePointCount(0, record.text.length)} 字",
                 onBack = onBack,
                 actions = {
                     Box {

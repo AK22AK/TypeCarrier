@@ -2927,7 +2927,7 @@ private struct RecordDetailView: View {
         .padding(.bottom, 18)
         .background(Color(uiColor: .systemGroupedBackground))
         .navigationTitle(record.status.senderLabel)
-        .navigationSubtitle("\(RecordTimeText.full(record.listDate)) · \(record.text.count) 字")
+        .navigationSubtitle("\(RecordTimeText.full(record.listDate))，共 \(record.text.count) 字")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
