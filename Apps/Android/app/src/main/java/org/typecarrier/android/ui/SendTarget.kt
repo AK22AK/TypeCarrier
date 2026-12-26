@@ -258,6 +258,26 @@ private fun TargetCapsuleRow(state: AndroidComposerUiState, showsChevron: Boolea
     }
 }
 
+/**
+ * The send confirmation's line under the device: its front app, or that it is locked unless the
+ * reason line already says so. Nothing before the receiver reports one.
+ */
+@Composable
+internal fun ConfirmationAppLine(target: CarrierDeliveryTarget?, wontLandReason: CarrierDeliveryTarget.State?, modifier: Modifier = Modifier) {
+    if (target == null || target.displayName.isEmpty()) return
+    if (target.state == CarrierDeliveryTarget.State.Locked && wontLandReason == target.state) return
+    Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        TargetAppMark(target, size = 20.dp)
+        Text(
+            target.displayName,
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
 /** The app's badge, or a lock while the Mac's screen is locked. */
 @Composable
 private fun TargetAppMark(target: CarrierDeliveryTarget, size: Dp) {

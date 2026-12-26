@@ -83,7 +83,7 @@ object AppIcons {
     val Delete: ImageVector = Icons.Outlined.Delete
 
     /** `square.and.pencil` */
-    val LoadIntoEditor: ImageVector = Icons.Outlined.Edit
+    val Edit: ImageVector = Icons.Outlined.Edit
 
     /** `desktopcomputer` */
     val Device: ImageVector = Icons.Outlined.Computer

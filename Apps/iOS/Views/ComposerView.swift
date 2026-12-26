@@ -23,6 +23,11 @@ enum TargetWhileTyping: String, CaseIterable {
     case bar
 }
 
+private enum Route: Hashable {
+    case history, settings, about, debugFeatures, macs
+    case record(CarrierRecord)
+}
+
 struct ComposerView: View {
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage(ComposerPreferenceKeys.launchesIntoInputMode) private var launchesIntoInputMode = false
@@ -34,10 +39,6 @@ struct ComposerView: View {
     @AppStorage(ComposerPreferenceKeys.targetWhileTyping) private var targetWhileTyping = TargetWhileTyping.button
     @StateObject private var store = ComposerStore()
     @State private var isEditorFocused = false
-    private enum Route: Hashable {
-        case history, settings, about, debugFeatures, macs
-    }
-
     @State private var navigationPath: [Route] = []
     @State private var contentWidth: CGFloat = 0
     @State private var isHeaderCollapsed = false
@@ -91,7 +92,9 @@ struct ComposerView: View {
             .navigationDestination(for: Route.self) { route in
                 switch route {
                 case .history:
-                    CarrierHistoryView(store: store, onSendAgain: { navigationPath = [] })
+                    CarrierHistoryView(store: store, notice: shortNotice, onEdit: edit)
+                case .record(let record):
+                    RecordDetailView(record: record, store: store, notice: shortNotice, onEdit: edit)
                 case .settings:
                     ComposerSettingsView(store: store)
                 case .about:
@@ -118,6 +121,8 @@ struct ComposerView: View {
             SendTargetConfirmationOverlay(
                 request: store.targetConfirmationRequest,
                 current: store.selectedTarget,
+                target: store.deliveryTarget,
+                wontLandReason: store.wontLandReason,
                 others: store.connectedReceivers.filter { $0.id != store.selectedTarget?.id },
                 label: receiverLabel,
                 onPick: { store.confirmSend(to: $0, request: $1) },
@@ -125,6 +130,27 @@ struct ComposerView: View {
             )
         }
         .animation(.easeOut(duration: 0.18), value: store.targetConfirmationRequest)
+        .alert(
+            CarrierCopy.Sender.reuseTitle,
+            isPresented: Binding(
+                get: { store.recordToLoad != nil },
+                set: { if !$0 { store.cancelLoading() } }
+            ),
+            presenting: store.recordToLoad
+        ) { load in
+            Button(CarrierCopy.Sender.reuseSaveAndReplace) {
+                if store.saveDraftAndLoad(load.record) { showEditor() }
+            }
+            Button(CarrierCopy.Sender.reuseAppend) {
+                if store.appendToEditor(load.record) { showEditor() }
+            }
+            Button(CarrierCopy.Sender.reuseReplace, role: .destructive) {
+                if store.replaceEditorText(with: load.record) { showEditor() }
+            }
+            Button("取消", role: .cancel) {}
+        } message: { load in
+            Text(AlertPreview.text(load.editorText))
+        }
         .alert(
             "草稿箱已满",
             isPresented: Binding(
@@ -166,6 +192,20 @@ struct ComposerView: View {
         .onChange(of: keepsScreenOn) { _, _ in applyScreenStaysOn() }
         .onChange(of: store.operationNotice) { _, notice in
             if let notice { showShortNotice(notice) }
+        }
+    }
+
+    /// Puts a draft or a sent text into the editor to work on it there.
+    private func edit(_ record: CarrierRecord) {
+        if store.loadIntoEditor(record) { showEditor() }
+    }
+
+    private func showEditor() {
+        navigationPath = []
+        Task { @MainActor in
+            // The editor cannot take the focus until the pages above it are gone.
+            try? await Task.sleep(for: .milliseconds(600))
+            if navigationPath.isEmpty { focusEditor() }
         }
     }
 
@@ -1021,19 +1061,7 @@ struct ComposerView: View {
             }
             .frame(maxWidth: .infinity)
         }
-        .overlay(alignment: .top) {
-            if let shortNotice {
-                // A container of its own, or it would merge into the footer's glass.
-                GlassEffectContainer {
-                    ShortNotice(text: shortNotice.text, highlight: shortNotice.highlight)
-                }
-                // Hugs the text, but a long device name truncates within the footer's width.
-                .fixedSize(horizontal: false, vertical: true)
-                .offset(y: -(ShortNotice.height + 14))
-                .transition(.opacity.combined(with: .scale(scale: 0.9, anchor: .bottom)))
-                .allowsHitTesting(false)
-            }
-        }
+        .shortNotice(shortNotice)
     }
 
     private var footerControlHeight: CGFloat {
@@ -1181,8 +1209,11 @@ struct ComposerView: View {
 /// With the setting off this is a plain button.
 /// Which receiver a send goes to, asked when several are connected (see SendTargetConfirmation).
 /// A small card in the middle of the screen (not of the space above the keyboard), moved up only
-/// when the keyboard would cover it; sized like a system popover. Only the device name is emphasized: on a line of its own, in bold. The buttons
-/// are alike; their text decides.
+/// when the keyboard would cover it; sized like a system popover. Only the device name is emphasized: on a line of its own, in bold. Its front app
+/// follows below. The buttons are alike; their text decides.
+///
+/// The app and the reason a send would not land follow the receiver while the card is open: the
+/// text goes to whatever is in front once it arrives.
 ///
 /// Always in the view tree, showing nothing without a request. The transitions belong to the dimming
 /// and the card, never to the whole: a scale around the whole hides the safe area from it while it
@@ -1190,6 +1221,8 @@ struct ComposerView: View {
 private struct SendTargetConfirmationOverlay: View {
     let request: TargetConfirmationRequest?
     let current: CarrierPeer?
+    let target: DeliveryTarget?
+    let wontLandReason: DeliveryTarget.State?
     let others: [CarrierPeer]
     let label: (CarrierPeer) -> String
     let onPick: (CarrierPeer, TargetConfirmationRequest) -> Void
@@ -1228,7 +1261,7 @@ private struct SendTargetConfirmationOverlay: View {
         return VStack(spacing: 16) {
             VStack(spacing: 10) {
                 title(request, width: titleWidth)
-                if let message = request.wontLandMessage {
+                if let message = TargetConfirmationRequest.wontLandMessage(wontLandReason) {
                     Label(message, systemImage: SendReadiness.wontLandSymbol)
                         .font(.subheadline)
                         .foregroundStyle(SendReadiness.wontLand.color)
@@ -1236,7 +1269,10 @@ private struct SendTargetConfirmationOverlay: View {
             }
             VStack(spacing: 8) {
                 if let current {
-                    choice(request.sendTitle, width: choiceWidth) { onPick(current, request) }
+                    choice(
+                        wontLandReason == nil ? CarrierCopy.Sender.sendConfirmTargetSend : CarrierCopy.Sender.sendConfirmTargetSendAnyway,
+                        width: choiceWidth
+                    ) { onPick(current, request) }
                 }
                 ForEach(others) { peer in
                     choice(CarrierCopy.Sender.sendConfirmTargetSwitch(device: label(peer)), width: choiceWidth) { onPick(peer, request) }
@@ -1276,6 +1312,7 @@ private struct SendTargetConfirmationOverlay: View {
             Text(lead)
             HeadAndTailText(text: device, font: Self.deviceFont, width: width)
                 .lineSpacing(3)
+            appLine
             if !tail.isEmpty {
                 Text(tail)
             }
@@ -1284,6 +1321,25 @@ private struct SendTargetConfirmationOverlay: View {
         .multilineTextAlignment(.center)
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .combine)
+    }
+
+    /// The device's front app, or that it is locked unless the reason line already says so.
+    @ViewBuilder
+    private var appLine: some View {
+        if target?.state == .locked {
+            if wontLandReason != .locked {
+                Label(CarrierCopy.Sender.targetLocked, systemImage: "lock.fill")
+                    .foregroundStyle(.secondary)
+            }
+        } else if let app = target?.appName, !app.isEmpty {
+            HStack(spacing: 6) {
+                TargetAppBadge(name: app, size: 20)
+                Text(app)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            .foregroundStyle(.secondary)
+        }
     }
 
     /// Title 3 in bold, as UIKit draws it, so it can be measured.
@@ -1723,12 +1779,13 @@ private struct KeepScreenOnToggle: View {
     }
 }
 
-/// A one-line notice that floats above the footer for a moment.
+/// A short notice that floats above the footer for a moment: one line, or two when it names an app.
 private struct ShortNotice: View {
-    static let height: CGFloat = 36
     let text: String
     /// The part of `text` to stress (the receiving device): bold, in the ok level's soft green.
     var highlight: String?
+    /// The app the text went to, on a line of its own under the device, as in the confirmation.
+    var app: String?
 
     private var styledText: AttributedString {
         var styled = AttributedString(text)
@@ -1740,15 +1797,29 @@ private struct ShortNotice: View {
     }
 
     var body: some View {
-        Text(styledText)
-            .font(.subheadline.weight(.medium))
-            .foregroundStyle(.primary)
-            .lineLimit(1)
-            .truncationMode(.middle)
-            .padding(.horizontal, 16)
-            .frame(height: Self.height)
-            .glassEffect(.regular, in: .capsule)
-            .shadow(color: .black.opacity(0.12), radius: 10, y: 4)
+        VStack(spacing: 7) {
+            Text(styledText)
+                .truncationMode(.middle)
+            if let app {
+                HStack(spacing: 6) {
+                    TargetAppBadge(name: app, size: 20)
+                    Text(app)
+                        .fontWeight(.bold)
+                        .foregroundStyle(StatusLevel.ok.color)
+                        .truncationMode(.tail)
+                }
+            }
+        }
+        .font(.subheadline.weight(.medium))
+        .foregroundStyle(.primary)
+        .lineLimit(1)
+        .accessibilityElement(children: .combine)
+        .padding(.horizontal, app == nil ? 16 : 24)
+        .padding(.vertical, app == nil ? 0 : 13)
+        .frame(minHeight: 36)
+        // Half the one-line height would look tight around two lines.
+        .glassEffect(.regular, in: .rect(cornerRadius: app == nil ? 18 : 24))
+        .shadow(color: .black.opacity(0.12), radius: 10, y: 4)
     }
 }
 
@@ -1842,6 +1913,28 @@ private struct TargetSplitLayout: Layout {
 }
 
 private extension View {
+    /// Shows the notice just above this view, the buttons at the bottom of a page.
+    func shortNotice(_ notice: ComposerStore.OperationNotice?) -> some View {
+        overlay(alignment: .top) {
+            // A line at the top edge that the notice grows up from, however many lines it has,
+            // 14pt above the buttons.
+            ZStack {
+                if let notice {
+                    // A container of its own, or it would merge into the footer's glass.
+                    GlassEffectContainer {
+                        ShortNotice(text: notice.text, highlight: notice.highlight, app: notice.app)
+                    }
+                    // Hugs the text, but a long device name truncates within the footer's width.
+                    .fixedSize(horizontal: false, vertical: true)
+                    .transition(.opacity.combined(with: .scale(scale: 0.9, anchor: .bottom)))
+                }
+            }
+            .frame(height: 0, alignment: .bottom)
+            .offset(y: -14)
+            .allowsHitTesting(false)
+        }
+    }
+
     /// A bubble below the control with its arrow pointing at it, kept a bubble on iPhone too.
     func targetPopover<Content: View>(isPresented: Binding<Bool>, @ViewBuilder content: @escaping () -> Content) -> some View {
         popover(isPresented: isPresented, attachmentAnchor: .rect(.bounds), arrowEdge: .top) {
@@ -2444,7 +2537,8 @@ private struct CarrierHistoryView: View {
     private static let barButtonHeight: CGFloat = 44
 
     @ObservedObject var store: ComposerStore
-    let onSendAgain: () -> Void
+    let notice: ComposerStore.OperationNotice?
+    let onEdit: (CarrierRecord) -> Void
     @State private var showsAllDrafts = false
     /// Searches drafts and history together; gone once this page is left.
     @State private var searchText = ""
@@ -2506,6 +2600,10 @@ private struct CarrierHistoryView: View {
                 .animation(.easeOut(duration: 0.2), value: isShown)
                 .accessibilityHidden(!isShown)
                 .allowsHitTesting(false)
+        }
+        .overlay(alignment: .bottom) {
+            // The bottom bar with the search button is right below.
+            Color.clear.frame(height: 0).shortNotice(notice)
         }
         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { topBarBottom = $0 }
         .background(Color(uiColor: .systemGroupedBackground))
@@ -2656,15 +2754,15 @@ private struct CarrierHistoryView: View {
 
     private func rows(_ records: [CarrierRecord], in section: String, search: RecordSearch = RecordSearch("")) -> some View {
         ForEach(records) { record in
-            NavigationLink {
-                CarrierRecordDetailView(record: record, store: store, onSendAgain: onSendAgain)
-            } label: {
+            NavigationLink(value: Route.record(record)) {
                 CarrierRecordRow(record: record, search: search)
                     .onGeometryChange(for: Bool.self, of: isAtTopBar) { if $0 { topSection = section } }
             }
-        }
-        .onDelete { offsets in
-            for index in offsets { store.delete(records[index]) }
+            .swipeActions(edge: .trailing) {
+                Button("删除", systemImage: "trash", role: .destructive) { store.delete(record) }
+                Button(record.editTitle, systemImage: "square.and.pencil") { onEdit(record) }
+                    .tint(.accentColor)
+            }
         }
     }
 
@@ -2769,80 +2867,173 @@ private struct CarrierRecordRow: View {
     }
 }
 
-private struct CarrierRecordDetailView: View {
-    let record: CarrierRecord
-    @ObservedObject var store: ComposerStore
-    /// Back to the home screen, as on Android: the result of the send shows there.
-    let onSendAgain: () -> Void
-    @Environment(\.dismiss) private var dismiss
-    @State private var editedText: String
+/// A system alert ignores `lineLimit`, so a preview in its message is cut to two lines beforehand.
+private enum AlertPreview {
+    /// The message column is 260 pt wide; a little less, so the last word cannot wrap to a third line.
+    private static let width: CGFloat = 250
 
-    init(record: CarrierRecord, store: ComposerStore, onSendAgain: @escaping () -> Void) {
-        self.record = record
-        self.store = store
-        self.onSendAgain = onSendAgain
-        _editedText = State(initialValue: record.text)
+    static func text(_ text: String) -> String {
+        // Two lines never hold more than this, and the measuring below stays quick.
+        let start = text.prefix(300)
+        let line = start.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        if start.endIndex == text.endIndex, fits(line) { return line }
+        var low = 0, high = line.count
+        while low < high {
+            let middle = (low + high + 1) / 2
+            if fits(line.prefix(middle) + "…") { low = middle } else { high = middle - 1 }
+        }
+        return line.prefix(low).trimmingCharacters(in: .whitespaces.union(.punctuationCharacters)) + "…"
     }
 
+    private static func fits(_ text: some StringProtocol) -> Bool {
+        let font = UIFont.preferredFont(forTextStyle: .subheadline)
+        let height = (String(text) as NSString).boundingRect(
+            with: CGSize(width: width, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: [.font: font],
+            context: nil
+        ).height
+        return height < font.lineHeight * 2.5
+    }
+}
+
+/// A draft or a sent record, read only: editing and sending happen only in the home editor, so a sent
+/// record keeps what was really sent.
+private struct RecordDetailView: View {
+    let record: CarrierRecord
+    @ObservedObject var store: ComposerStore
+    let notice: ComposerStore.OperationNotice?
+    let onEdit: (CarrierRecord) -> Void
+    @Environment(\.dismiss) private var dismiss
+
     var body: some View {
-        Form {
-            Section("文本") {
-                TextEditor(text: $editedText)
-                    .font(.system(.body, design: .rounded))
-                    .frame(minHeight: 220)
+        // The live record: a receipt may arrive while it is open. The passed one stays while the
+        // page closes after it left the list.
+        let record = store.records.first { $0.id == record.id } ?? record
+        VStack(spacing: 14) {
+            if record.status == .failed, let reason = record.detail {
+                StatusNote(reason.localizedDiagnosticMessageText, level: .warning)
             }
-
-            Section("状态") {
-                LabeledContent("类型", value: record.kind.localizedDisplayText)
-                LabeledContent("状态", value: record.status.senderLabel)
-                LabeledContent("更新时间", value: record.updatedAt.formatted(date: .abbreviated, time: .shortened))
-                if let detail = record.detail {
-                    Text(detail.localizedDiagnosticMessageText)
-                        .foregroundStyle(.secondary)
-                }
+            if record.kind == .outgoing {
+                targetCard(record)
             }
-
-            Section {
-                Button {
-                    store.updateText(for: record, text: editedText)
-                    store.loadIntoEditor(recordWithEditedText)
-                    dismiss()
+            RecordText(text: record.text)
+                .background(Self.cardFill, in: .rect(cornerRadius: 30, style: .continuous))
+                .clipShape(.rect(cornerRadius: 30, style: .continuous))
+            footer(record)
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 8)
+        .padding(.bottom, 18)
+        .background(Color(uiColor: .systemGroupedBackground))
+        .navigationTitle(record.status.senderLabel)
+        .navigationSubtitle("\(RecordTimeText.full(record.listDate)) · \(record.text.count) 字")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Button(role: .destructive) {
+                        store.delete(record)
+                        dismiss()
+                    } label: {
+                        Label("删除", systemImage: "trash")
+                    }
                 } label: {
-                    Label("载入编辑器", systemImage: "square.and.pencil")
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: navigationBarIconSize, weight: .bold))
+                        .foregroundStyle(.primary)
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel("记录操作")
+            }
+        }
+    }
 
-                Button {
-                    store.updateText(for: record, text: editedText)
-                    store.send(record: recordWithEditedText)
-                    onSendAgain()
-                } label: {
-                    Label("再次发送", systemImage: "paperplane.fill")
-                }
-                .disabled(!CarrierPayload.canSend(editedText))
+    private static let cardFill = Color(uiColor: .secondarySystemGroupedBackground)
 
-                Button {
-                    UIPasteboard.general.string = editedText
-                } label: {
-                    Label("复制", systemImage: "doc.on.doc")
-                }
-
-                Button(role: .destructive) {
-                    store.delete(record)
-                    dismiss()
-                } label: {
-                    Label("删除", systemImage: "trash")
+    /// Where it went: the device, and the app in front there when it was sent.
+    private func targetCard(_ record: CarrierRecord) -> some View {
+        VStack(spacing: 10) {
+            LabeledContent(CarrierCopy.Sender.recordSentTo) {
+                Text(record.targetDeviceName ?? CarrierCopy.Sender.recordTargetUnknown)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            // A text that did not arrive was not pasted anywhere.
+            if record.status != .failed, let app = record.targetAppName {
+                Divider()
+                LabeledContent(CarrierCopy.Sender.targetPasteInto) {
+                    HStack(spacing: 6) {
+                        TargetAppBadge(name: app, size: 20)
+                        Text(app).lineLimit(1)
+                    }
                 }
             }
         }
-        .softTopScrollEdge()
-        .navigationTitle(record.kind == .draft ? "草稿" : "已发送文本")
+        .font(.subheadline)
+        .padding(.horizontal, 18)
+        .padding(.vertical, 13)
+        .background(Self.cardFill, in: .rect(cornerRadius: 22, style: .continuous))
     }
 
-    private var recordWithEditedText: CarrierRecord {
-        var copy = record
-        copy.text = editedText
-        copy.updatedAt = Date()
-        return copy
+    /// Two wide buttons of the same size; the main one has the accent color.
+    private func footer(_ record: CarrierRecord) -> some View {
+        GlassEffectContainer(spacing: 12) {
+            HStack(spacing: 12) {
+                Button {
+                    store.copy(record)
+                } label: {
+                    footerLabel("复制", systemImage: "doc.on.doc")
+                        .foregroundStyle(.primary)
+                        .glassEffect(.regular.interactive(), in: .capsule)
+                }
+                Button {
+                    onEdit(record)
+                } label: {
+                    footerLabel(record.editTitle, systemImage: "square.and.pencil")
+                        .foregroundStyle(.white)
+                        .glassEffect(.regular.tint(.accentColor).interactive(), in: .capsule)
+                }
+            }
+            .buttonStyle(.plain)
+        }
+        .shortNotice(notice)
+    }
+
+    private func footerLabel(_ title: String, systemImage: String) -> some View {
+        Label(title, systemImage: systemImage)
+            .font(.body.weight(.semibold))
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+            .frame(maxWidth: .infinity, minHeight: 52)
+            .contentShape(.capsule)
+    }
+}
+
+private extension CarrierRecord {
+    var editTitle: String {
+        kind == .draft ? CarrierCopy.Sender.reuseContinueDraft : CarrierCopy.Sender.reuseEditAgain
+    }
+}
+
+/// Text to read, scroll and select from; `Text` only selects as a whole and is slow when long.
+private struct RecordText: UIViewRepresentable {
+    let text: String
+
+    func makeUIView(context: Context) -> UITextView {
+        let view = UITextView()
+        view.isEditable = false
+        view.backgroundColor = .clear
+        view.textColor = .label
+        view.textContainerInset = UIEdgeInsets(top: 18, left: 12, bottom: 18, right: 12)
+        view.adjustsFontForContentSizeCategory = true
+        let body = UIFont.preferredFont(forTextStyle: .body)
+        view.font = body.fontDescriptor.withDesign(.rounded).map { UIFont(descriptor: $0, size: 0) } ?? body
+        return view
+    }
+
+    func updateUIView(_ view: UITextView, context: Context) {
+        if view.text != text { view.text = text }
     }
 }
 
@@ -2992,19 +3183,6 @@ private struct ComposerTextView: UIViewRepresentable {
 
                 self.parent.isFocused = isFocused
             }
-        }
-    }
-}
-
-private extension CarrierRecord.Kind {
-    var localizedDisplayText: String {
-        switch self {
-        case .draft:
-            "草稿"
-        case .outgoing:
-            "已发送"
-        case .incoming:
-            "已接收"
         }
     }
 }

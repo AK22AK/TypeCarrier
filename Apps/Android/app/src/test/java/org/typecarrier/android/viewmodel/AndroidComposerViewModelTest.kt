@@ -135,6 +135,35 @@ class AndroidComposerViewModelTest {
     }
 
     @Test
+    fun deliveredNoticeAndRecordNameTheAppUnlessLocked() = runBlocking {
+        val states = listOf(
+            CarrierDeliveryTarget.State.Editable to "微信",
+            CarrierDeliveryTarget.State.Unknown to "微信",
+            CarrierDeliveryTarget.State.NotEditable to "微信",
+            CarrierDeliveryTarget.State.SecureField to "微信",
+            CarrierDeliveryTarget.State.Locked to null,
+        )
+        val repository = FakeAndroidCarrierRepository().apply { hasTrustToken = true }
+        val viewModel = makeViewModel(repository = repository)
+        viewModel.selectMac(repository.mac)
+        viewModel.connect().join()
+        val notices = mutableListOf<AndroidOperationNotice>()
+        val collecting = launch(Dispatchers.Unconfined) { viewModel.operationNotices.collect { notices += it } }
+
+        for ((state, _) in states) {
+            repository.mutableReceiverTargets.value = mapOf(repository.mac.id to CarrierDeliveryTarget(state, "微信"))
+            viewModel.updateText(state.name)
+            // Confirmed, as the person does when told that the text may not land.
+            viewModel.send(targetConfirmed = true).join()
+        }
+        collecting.cancel()
+
+        assertEquals(states.map { it.second }, notices.map { it.app })
+        val records = viewModel.uiState.value.outgoingHistory.associate { it.text to it.targetAppName }
+        assertEquals(states.associate { it.first.name to it.second }, records)
+    }
+
+    @Test
     fun failedSendShowsNoSuccessNotice() = runBlocking {
         val repository = FakeAndroidCarrierRepository().apply { hasTrustToken = true }
         val viewModel = makeViewModel(repository = repository)
@@ -1575,14 +1604,11 @@ class AndroidComposerViewModelTest {
     }
 
     @Test
-    fun sendingAgainWithoutAConnectionKeepsTheTextAndShowsANoticeOnceHomeIsBack() = runBlocking {
+    fun sendingWithoutAConnectionKeepsTheTextAndShowsANoticeOnceHomeIsBack() = runBlocking {
         var now = 0L
         val viewModel = makeViewModel(repository = FakeAndroidCarrierRepository(emptyList()), nowMillis = { now })
-        val record = AndroidCarrierRecord(
-            id = "r", kind = AndroidRecordKind.Draft, status = AndroidRecordStatus.Draft,
-            text = "hello", createdAt = "", updatedAt = "", detail = "",
-        )
-        viewModel.send(record).join()
+        viewModel.updateText("hello")
+        viewModel.send().join()
 
         val state = viewModel.uiState.value
         assertEquals("hello", state.text)
@@ -1597,7 +1623,7 @@ class AndroidComposerViewModelTest {
         collecting.cancel()
 
         // Much later it would be about something the person has moved on from.
-        viewModel.send(record).join()
+        viewModel.send().join()
         now = 10_000
         val late = launch(Dispatchers.Unconfined) { viewModel.operationNotices.collect { notices += it } }
         assertEquals(1, notices.size)
@@ -1629,6 +1655,102 @@ class AndroidComposerViewModelTest {
         disconnected.connect().join()
         assertNotNull(disconnected.uiState.value.connectionFailureMessage)
         assertFalse(disconnected.uiState.value.showsSendFailure)
+    }
+
+    private fun record(text: String, kind: AndroidRecordKind = AndroidRecordKind.Outgoing) = AndroidCarrierRecord(
+        id = text, kind = kind,
+        status = if (kind == AndroidRecordKind.Draft) AndroidRecordStatus.Draft else AndroidRecordStatus.Received,
+        text = text, createdAt = "2026-06-01T01:00:00Z", updatedAt = "2026-06-01T01:00:00Z",
+    )
+
+    @Test
+    fun loadingARecordAsksWheneverTheEditorHasOtherText() = runBlocking {
+        val viewModel = makeViewModel()
+        assertTrue(viewModel.loadIntoEditor(record("sent")))
+        assertEquals("sent", viewModel.uiState.value.text)
+
+        // Also when that text was only loaded and not changed.
+        assertFalse(viewModel.loadIntoEditor(record("other")))
+        assertEquals("sent", viewModel.uiState.value.text)
+        assertEquals("sent", viewModel.uiState.value.recordToLoad?.editorText)
+
+        viewModel.cancelLoading()
+        assertNull(viewModel.uiState.value.recordToLoad)
+        assertTrue(viewModel.loadIntoEditor(record("sent")))
+    }
+
+    @Test
+    fun aDraftLeavesTheListWhenLoadedAndGoesBackUntouched() = runBlocking {
+        val viewModel = makeViewModel()
+        viewModel.updateText("one")
+        viewModel.saveDraft().join()
+        viewModel.updateText("two")
+        viewModel.saveDraft().join()
+        val (two, one) = viewModel.uiState.value.drafts
+
+        assertTrue(viewModel.loadIntoEditor(one))
+        assertEquals(listOf(two), viewModel.uiState.value.drafts)
+
+        assertFalse(viewModel.loadIntoEditor(two))
+        assertTrue(viewModel.saveDraftAndLoad(two))
+        assertEquals("two", viewModel.uiState.value.text)
+        assertEquals(listOf(one), viewModel.uiState.value.drafts)
+    }
+
+    @Test
+    fun appendingAndReplacingCanBeUndone() = runBlocking {
+        val viewModel = makeViewModel()
+        viewModel.updateText("mine")
+        assertTrue(viewModel.appendToEditor(record("sent")))
+        assertEquals("mine\nsent", viewModel.uiState.value.text)
+        viewModel.undoTextChange()
+        assertEquals("mine", viewModel.uiState.value.text)
+
+        assertTrue(viewModel.replaceEditorText(record("sent")))
+        assertEquals("sent", viewModel.uiState.value.text)
+        assertEquals(0, viewModel.uiState.value.draftCount)
+        viewModel.undoTextChange()
+        assertEquals("mine", viewModel.uiState.value.text)
+    }
+
+    @Test
+    fun fullDraftsKeepTheEditorButStillAllowASwap() = runBlocking {
+        val viewModel = makeViewModel()
+        repeat(99) {
+            viewModel.updateText("draft $it")
+            viewModel.saveDraft().join()
+        }
+        viewModel.updateText("mine")
+        assertFalse(viewModel.saveDraftAndLoad(record("sent")))
+        assertEquals("mine", viewModel.uiState.value.text)
+        assertTrue(viewModel.uiState.value.showsDraftsFull)
+
+        assertTrue(viewModel.saveDraftAndLoad(viewModel.uiState.value.drafts.last()))
+        assertEquals("draft 0", viewModel.uiState.value.text)
+        assertEquals(99, viewModel.uiState.value.draftCount)
+    }
+
+    @Test
+    fun aReceiptDoesNotClearTextLoadedDuringTheSendAndTheRecordKnowsItsTarget() = runBlocking {
+        val repository = FakeAndroidCarrierRepository().apply { hasTrustToken = true }
+        val viewModel = makeViewModel(repository = repository)
+        viewModel.selectMac(repository.mac)
+        viewModel.connect().join()
+        repository.mutableReceiverTargets.value =
+            mapOf(repository.mac.id to CarrierDeliveryTarget(CarrierDeliveryTarget.State.Editable, "Notes", "notes"))
+        repository.sendGate = CompletableDeferred()
+        viewModel.updateText("first")
+        val sending = viewModel.send(targetConfirmed = true)
+        while (viewModel.uiState.value.sendState != AndroidSendState.Sending) delay(1)
+
+        assertTrue(viewModel.loadIntoEditor(record("second")))
+        repository.sendGate?.complete(Unit)
+        sending.join()
+
+        assertEquals("second", viewModel.uiState.value.text)
+        val sent = viewModel.uiState.value.outgoingHistory.first { it.text == "first" }
+        assertEquals(repository.mac.name, sent.targetDeviceName)
+        assertEquals("Notes", sent.targetAppName)
     }
 
     private fun makeViewModel(
@@ -1702,6 +1824,8 @@ private class FakeAndroidCarrierRepository(
     var hasTrustToken = false
     var trustedServices: List<MacService>? = null
     var sendFailure: Throwable? = null
+    /** Holds a send until completed. */
+    var sendGate: CompletableDeferred<Unit>? = null
     var connectFailure: Throwable? = null
     /** The first this-many sends find the connection already closed, before writing anything. */
     var closedSendsBeforeSuccess = 0
@@ -1791,6 +1915,7 @@ private class FakeAndroidCarrierRepository(
         if (sendAttempts <= closedSendsBeforeSuccess) {
             throw CarrierConnectionClosedException()
         }
+        sendGate?.await()
         sendFailure?.let { throw it }
         return CarrierDeliveryReceipt(
             payloadID = "payload",
