@@ -45,6 +45,25 @@ final class CarrierV2ClientSearchTimeoutTests: XCTestCase {
         XCTAssertEqual(makeClient().disconnectedReceiverIDs, [])
     }
 
+    func testCachedAddressThatDoesNotAnswerIsForgotten() async throws {
+        let defaults = UserDefaults(suiteName: defaultsSuiteName)!
+        let trustStore = CarrierV2TrustStore(storage: CarrierV2MemoryStorage())
+        try trustStore.pair(CarrierV2PairedDevice(
+            deviceID: "mac-1", deviceName: "Mac", platform: .macOS,
+            publicKey: Data(repeating: 1, count: 32), lastConnectedAt: Date()
+        ))
+        // Reserved for documentation (RFC 5737). A local proxy may still answer, so the timeout
+        // is over before any answer can come.
+        defaults.set(["mac-1": "192.0.2.1:17642"], forKey: CarrierV2Client.endpointCacheKey)
+        let client = CarrierV2Client(displayName: "Test iPhone", deviceID: "test-phone", trustStore: trustStore, defaults: defaults, cachedEndpointTimeout: .zero)
+        client.start()
+
+        await wait(.milliseconds(300))
+
+        XCTAssertNil((defaults.dictionary(forKey: CarrierV2Client.endpointCacheKey) as? [String: String])?["mac-1"])
+        client.stop()
+    }
+
     func testSearchStopsAfterTimeoutWithNothingConnected() async {
         let client = makeClient()
         client.start()
