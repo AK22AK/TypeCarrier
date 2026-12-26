@@ -239,6 +239,8 @@ import org.typecarrier.android.viewmodel.AndroidOperationNotice
 import org.typecarrier.android.viewmodel.AndroidRecordLoad
 import org.typecarrier.android.viewmodel.AndroidSendState
 import org.typecarrier.android.viewmodel.AndroidTargetConfirmation
+import org.typecarrier.android.viewmodel.wontLandReason
+import org.typecarrier.android.viewmodel.deliveryTarget
 import org.typecarrier.android.viewmodel.AndroidSendReadiness
 import org.typecarrier.android.viewmodel.sendReadiness
 import org.typecarrier.android.viewmodel.screenStaysOn
@@ -505,7 +507,9 @@ fun TypeCarrierApp(viewModel: AndroidComposerViewModel) {
 
 /**
  * Same as iOS: which connected receiver this send goes to, as a small card in the middle of the
- * screen. Only the device name is emphasized: on a line of its own, in bold. The buttons are alike.
+ * screen. Only the device name is emphasized: on a line of its own, in bold, with its front app
+ * below. The buttons are alike. The app and the reason a send would not land follow the receiver
+ * while the card is open: the text goes to whatever is in front once it arrives.
  */
 @Composable
 private fun SendTargetConfirmationDialog(
@@ -516,6 +520,7 @@ private fun SendTargetConfirmationDialog(
 ) {
     val current = state.connectedMacs.firstOrNull { it.id == state.selectedMac?.id }
     val others = state.connectedMacs.filter { it.id != current?.id }
+    val wontLandReason = state.wontLandReason
     val marker = "\u0000"
     val parts = (
         if (request.pressesReturn) {
@@ -541,14 +546,15 @@ private fun SendTargetConfirmationDialog(
                     style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                     modifier = Modifier.padding(vertical = 6.dp),
                 )
+                ConfirmationAppLine(state.deliveryTarget, wontLandReason, Modifier.padding(bottom = 6.dp))
                 // What follows the device (“并回车”) gets a line of its own too.
                 parts.drop(1).joinToString("").trim().takeIf { it.isNotEmpty() }?.let { tail ->
                     Text(tail, style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center)
                 }
-                request.wontLandReason?.wontLandMessage()?.let { WontLandReasonLine(it) }
+                wontLandReason?.wontLandMessage()?.let { WontLandReasonLine(it) }
                 Spacer(Modifier.height(16.dp))
                 current?.let { mac ->
-                    val sendTitle = if (request.wontLandReason == null) {
+                    val sendTitle = if (wontLandReason == null) {
                         CarrierCopy.Sender.sendConfirmTargetSend
                     } else {
                         CarrierCopy.Sender.sendConfirmTargetSendAnyway
@@ -1864,7 +1870,9 @@ private fun Footer(
         }
         // 14dp above the buttons: they are 40dp tall but the row is 48dp (the minimum touch
         // target), so their tops sit 4dp lower.
-        shortNotice?.let { ShortNotice(it.text, it.highlight, Modifier.align(Alignment.TopCenter).floatingAbove(10.dp)) }
+        shortNotice?.let {
+            ShortNotice(it.text, it.highlight, it.app, Modifier.align(Alignment.TopCenter).floatingAbove(10.dp))
+        }
     }
 }
 
@@ -1881,7 +1889,7 @@ private fun rememberShortNotice(notices: Flow<AndroidOperationNotice>): MutableS
         }
     }
     LaunchedEffect(notices) {
-        notices.collect { shown.value = ShortNoticeRequest(it.text, it.highlight) }
+        notices.collect { shown.value = ShortNoticeRequest(it.text, it.highlight, it.app) }
     }
     return shown
 }
@@ -1893,11 +1901,14 @@ private fun Modifier.floatingAbove(gap: Dp): Modifier = layout { measurable, con
 }
 
 /** A new instance per tap, so tapping again restarts the timer even with the same text. */
-private class ShortNoticeRequest(val text: String, val highlight: String? = null)
+private class ShortNoticeRequest(val text: String, val highlight: String? = null, val app: String? = null)
 
-/** A one-line notice above the footer: the same light capsule as the send-with-Return bubble. */
+/**
+ * A short notice above the footer: the same light capsule as the send-with-Return bubble, or a
+ * rounded card of two lines when it names an app.
+ */
 @Composable
-private fun ShortNotice(text: String, highlight: String? = null, modifier: Modifier = Modifier) {
+private fun ShortNotice(text: String, highlight: String? = null, app: String? = null, modifier: Modifier = Modifier) {
     // The part to stress (the receiving device) is bold, in the ok level's soft green, like iOS.
     val styled = buildAnnotatedString {
         append(text)
@@ -1907,21 +1918,42 @@ private fun ShortNotice(text: String, highlight: String? = null, modifier: Modif
         }
     }
     Surface(
-        shape = RoundedCornerShape(50),
+        shape = if (app == null) RoundedCornerShape(50) else RoundedCornerShape(24.dp),
         color = MaterialTheme.colorScheme.surfaceContainer,
         contentColor = MaterialTheme.colorScheme.onSurface,
         shadowElevation = 6.dp,
         border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = modifier,
     ) {
-        Text(
-            styled,
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1,
-            overflow = TextOverflow.MiddleEllipsis,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
-        )
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(7.dp),
+            modifier = Modifier
+                .padding(horizontal = if (app == null) 16.dp else 24.dp, vertical = if (app == null) 9.dp else 13.dp)
+                .semantics(mergeDescendants = true) {},
+        ) {
+            Text(
+                styled,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.MiddleEllipsis,
+            )
+            // On a line of its own under the device, as in the send confirmation.
+            app?.let {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TargetAppBadge(it, size = 20.dp)
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = StatusLevel.Ok.color,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -2324,7 +2356,7 @@ private fun HistoryScreen(
 
             val shortNotice by rememberShortNotice(operationNotices)
             shortNotice?.let {
-                ShortNotice(it.text, it.highlight, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 24.dp))
+                ShortNotice(it.text, it.highlight, it.app, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 24.dp))
             }
 
             HistorySearchBar(
@@ -2851,7 +2883,7 @@ private fun RecordDetailScreen(
                     RecordActionButton(record.editTitle, AppIcons.Edit, isMain = true, onClick = onEdit, modifier = Modifier.weight(1f))
                 }
                 val shortNotice by rememberShortNotice(operationNotices)
-                shortNotice?.let { ShortNotice(it.text, it.highlight, Modifier.align(Alignment.TopCenter).floatingAbove(14.dp)) }
+                shortNotice?.let { ShortNotice(it.text, it.highlight, it.app, Modifier.align(Alignment.TopCenter).floatingAbove(14.dp)) }
             }
         }
     }

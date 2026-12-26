@@ -121,6 +121,16 @@ data class CarrierDeliveryTarget(
     val appName: String? = null,
     val bundleIdentifier: String? = null,
 ) {
+    /**
+     * The app to name once a text was delivered, or null when it surely did not land in one: the
+     * phone only knows that the receiver has the text, so it must not claim more. Same as iOS.
+     */
+    val deliveredAppName: String?
+        get() = when (state) {
+            State.Locked, State.SecureField, State.NotEditable -> null
+            State.Editable, State.Unknown -> appName?.takeIf { it.isNotEmpty() }
+        }
+
     @Serializable
     enum class State {
         @SerialName("locked")

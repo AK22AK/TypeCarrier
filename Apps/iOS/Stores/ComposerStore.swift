@@ -32,6 +32,8 @@ final class ComposerStore: ObservableObject {
         /// The part of `text` to stress (the device a send was delivered to): bold, in the ok
         /// level's soft green. The capsule itself stays plain.
         var highlight: String?
+        /// The app the text went to, shown after `text` as its badge and name.
+        var app: String?
     }
 
     enum ConnectionStatus: Equatable {
@@ -99,7 +101,7 @@ final class ComposerStore: ObservableObject {
     }
 
     /// Why a send to the selected receiver would not land, when input sensing knows for sure.
-    private var wontLandReason: DeliveryTarget.State? {
+    var wontLandReason: DeliveryTarget.State? {
         guard sendReadiness == .wontLand else { return nil }
         return deliveryTarget?.state
     }
@@ -153,6 +155,7 @@ final class ComposerStore: ObservableObject {
     private var pendingRecordID: UUID?
     /// The receiver the pending send went to, named in the delivered notice.
     private var pendingTargetName: String?
+    private var pendingTargetID: String?
     private var pendingSendPreservesActiveInputSession = false
     /// Off once another text took the editor while a send was under way: the receipt must not clear it.
     private var pendingSendClearsEditor = true
@@ -342,7 +345,7 @@ final class ComposerStore: ObservableObject {
 
     var connectedReceivers: [CarrierPeer] {
         #if DEBUG
-        if debugScenario == .confirmTarget || debugScenario == .targetLongName { return ComposerDebugScenario.sampleReceivers }
+        if debugScenario?.showsConfirmation == true || debugScenario == .targetLongName { return ComposerDebugScenario.sampleReceivers }
         if debugScenario == .targetMultiDevice { return ComposerDebugScenario.multiDeviceReceivers }
         #endif
         return carrierService.connectedPeers.filter { $0.role == .receiver }
@@ -944,8 +947,7 @@ final class ComposerStore: ObservableObject {
            wontLandReason != nil || sendTargetConfirmation.needsConfirmation(receiverIDs: receiverIDs, targetID: target.id) {
             targetConfirmationRequest = TargetConfirmationRequest(
                 postPasteAction: postPasteAction,
-                preservesActiveInputSession: preservesActiveInputSession,
-                wontLandReason: wontLandReason
+                preservesActiveInputSession: preservesActiveInputSession
             )
             if let wontLandReason {
                 carrierService.recordDiagnosticMarker("send.heldForTarget", message: "Asked before sending: target is \(wontLandReason.rawValue).")
@@ -986,6 +988,7 @@ final class ComposerStore: ObservableObject {
 
         pendingRecordID = record.id
         pendingTargetName = target.displayName
+        pendingTargetID = target.id
         pendingSendPreservesActiveInputSession = preservesActiveInputSession
         pendingSendClearsEditor = true
         sendState = .sending
@@ -1358,10 +1361,14 @@ final class ComposerStore: ObservableObject {
         if let pendingTargetName {
             operationNotice = OperationNotice(
                 text: CarrierCopy.Sender.noticeDelivered(device: pendingTargetName),
-                highlight: pendingTargetName
+                highlight: pendingTargetName,
+                // The app in front now, not when the send began: the receiver pastes right after
+                // its receipt, and reports app changes on the same connection.
+                app: pendingTargetID.flatMap { receiverTargets[$0]?.deliveredAppName }
             )
         }
         pendingTargetName = nil
+        pendingTargetID = nil
 
         if pendingSendClearsEditor, let pasteStatus, EditorTextReplacementPolicy.shouldClearEditorAfterDeliveryReceipt(pasteStatus) {
             let rebuildsEditorWhenEmptying = !pendingSendPreservesActiveInputSession
@@ -1494,6 +1501,10 @@ enum ComposerDebugScenario: String {
     case notFound, connecting, connected, reconnecting, sendFailed
     /// Two receivers connected and the send-and-Return confirmation open, for screenshots.
     case confirmTarget
+    /// The same with the focus outside a text field, and with the screen locked and sensing off.
+    case confirmTargetNotEditable, confirmTargetLocked
+    /// The delivered notice with the app, with long names, and with the device only.
+    case delivered, deliveredLongName, deliveredDeviceOnly
     /// The receiver's front app and focus, one per state, for screenshots.
     case targetEditable, targetUnknown, targetNotEditable, targetSecure, targetLocked, targetLongName
     /// The front app only, input sensing off (the default).
@@ -1517,6 +1528,10 @@ enum ComposerDebugScenario: String {
         case .nearbyMany, .connectedNearbyMany: return all
         default: return []
         }
+    }
+
+    var showsConfirmation: Bool {
+        [.confirmTarget, .confirmTargetNotEditable, .confirmTargetLocked].contains(self)
     }
 
     static let sampleDevice = "MacBook Pro"
@@ -1558,11 +1573,11 @@ enum ComposerDebugScenario: String {
 
     var sampleTarget: DeliveryTarget? {
         switch self {
-        case .targetEditable: DeliveryTarget(state: .editable, appName: "微信", bundleIdentifier: "com.tencent.xinWeChat")
+        case .targetEditable, .confirmTarget, .delivered: DeliveryTarget(state: .editable, appName: "微信", bundleIdentifier: "com.tencent.xinWeChat")
         case .targetUnknown: DeliveryTarget(state: .unknown, appName: "Claude", bundleIdentifier: "com.anthropic.claudefordesktop")
-        case .targetNotEditable: DeliveryTarget(state: .notEditable, appName: "访达", bundleIdentifier: "com.apple.finder")
+        case .targetNotEditable, .confirmTargetNotEditable: DeliveryTarget(state: .notEditable, appName: "访达", bundleIdentifier: "com.apple.finder")
         case .targetSecure: DeliveryTarget(state: .secureField, appName: "Safari 浏览器", bundleIdentifier: "com.apple.Safari")
-        case .targetLocked: DeliveryTarget(state: .locked, appName: "loginwindow", bundleIdentifier: "com.apple.loginwindow")
+        case .targetLocked, .confirmTargetLocked: DeliveryTarget(state: .locked, appName: "loginwindow", bundleIdentifier: "com.apple.loginwindow")
         case .targetLongName: DeliveryTarget(state: .notEditable, appName: "Visual Studio Code", bundleIdentifier: "com.microsoft.VSCode")
         case .targetAppOnly, .connectedNearbyOne, .connectedNearbyMany: DeliveryTarget(state: .unknown, appName: "Claude", bundleIdentifier: "com.anthropic.claudefordesktop")
         case .targetMultiDevice: Self.multiDeviceTargets["v2:debug-studio"]
@@ -1592,7 +1607,7 @@ extension ComposerStore {
         guard let debugScenario else { return }
         syncRecords()
         if debugScenario == .targetMultiDevice { receiverTargets = ComposerDebugScenario.multiDeviceTargets }
-        inputSensingEnabled = debugScenario.sampleTarget != nil && debugScenario != .targetAppOnly
+        inputSensingEnabled = debugScenario.sampleTarget != nil && debugScenario != .targetAppOnly && debugScenario != .confirmTargetLocked
         if debugScenario.sampleTarget != nil { text = "示例：要发到 Mac 上的一段文字" }
         if debugScenario == .targetMultiDevice {
             targetSelection.reconcile(connected: ComposerDebugScenario.multiDeviceReceivers)
@@ -1606,8 +1621,22 @@ extension ComposerStore {
             sendState = .failed(CarrierCopy.Sender.sendNoReceipt)
             sendFailureMessage = CarrierCopy.Sender.sendNoReceipt
         }
-        if debugScenario == .confirmTarget {
-            text = "示例：要发到 Mac 上的一段文字"
+        if [.delivered, .deliveredLongName, .deliveredDeviceOnly].contains(debugScenario) {
+            let isLong = debugScenario == .deliveredLongName
+            let device = isLong ? "设计组的 MacBook Pro 16 英寸" : ComposerDebugScenario.sampleDevice
+            // Again and again, since a notice only stays for a moment.
+            Task { [weak self] in
+                while let self {
+                    try? await Task.sleep(for: .seconds(1.5))
+                    self.operationNotice = OperationNotice(
+                        text: CarrierCopy.Sender.noticeDelivered(device: device),
+                        highlight: device,
+                        app: debugScenario == .deliveredDeviceOnly ? nil : isLong ? "Visual Studio Code" : "微信"
+                    )
+                }
+            }
+        }
+        if debugScenario.showsConfirmation {
             targetSelection.reconcile(connected: ComposerDebugScenario.sampleReceivers)
             // After the first frame, or the dialog would not be presented.
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
@@ -1622,21 +1651,15 @@ struct TargetConfirmationRequest: Identifiable, Equatable {
     let id = UUID()
     let postPasteAction: CarrierPostPasteAction?
     let preservesActiveInputSession: Bool
-    /// Set when input sensing knows the selected receiver cannot take the text: the card says why
-    /// and its first button sends anyway.
-    var wontLandReason: DeliveryTarget.State? = nil
 
-    var wontLandMessage: String? {
-        switch wontLandReason {
+    /// Why the selected receiver surely cannot take the text; nil when it may.
+    static func wontLandMessage(_ reason: DeliveryTarget.State?) -> String? {
+        switch reason {
         case .locked: CarrierCopy.Sender.sendHoldLocked
         case .secureField: CarrierCopy.Sender.sendHoldSecureField
         case .notEditable: CarrierCopy.Sender.sendHoldNotEditable
         case .editable, .unknown, nil: nil
         }
-    }
-
-    var sendTitle: String {
-        wontLandReason == nil ? CarrierCopy.Sender.sendConfirmTargetSend : CarrierCopy.Sender.sendConfirmTargetSendAnyway
     }
 
     func title(device: String) -> String {

@@ -25,6 +25,15 @@ public struct DeliveryTarget: Codable, Equatable, Sendable {
         self.appName = appName
         self.bundleIdentifier = bundleIdentifier
     }
+
+    /// The app to name once a text was delivered, or nil when it surely did not land in one: the
+    /// phone only knows that the receiver has the text, so it must not claim more.
+    public var deliveredAppName: String? {
+        switch state {
+        case .locked, .secureField, .notEditable: nil
+        case .editable, .unknown: appName.flatMap { $0.isEmpty ? nil : $0 }
+        }
+    }
 }
 
 /// What the receiver read about the focused element, before any judgement.

@@ -130,14 +130,7 @@ data class AndroidComposerUiState(
 /** [editorText] is the text in the editor when asked. */
 data class AndroidRecordLoad(val record: AndroidCarrierRecord, val editorText: String)
 
-/**
- * [wontLandReason] is set when input sensing knows the selected receiver cannot take the text: the
- * dialog says why and its first button sends anyway (as on iOS).
- */
-data class AndroidTargetConfirmation(
-    val pressesReturn: Boolean,
-    val wontLandReason: CarrierDeliveryTarget.State? = null,
-)
+data class AndroidTargetConfirmation(val pressesReturn: Boolean)
 
 /** Whether the text would land, marked on the send button while input sensing is on. */
 enum class AndroidSendReadiness { WillLand, Unsure, WontLand }
@@ -160,8 +153,9 @@ enum class AndroidConnectionFailureKind {
 /**
  * A one-line notice for an operation that just succeeded. [highlight] is the part of [text] to
  * stress (the device a send was delivered to): bold, in the ok level's soft green, like iOS.
+ * [app] is the app the text went to, shown after [text] as its badge and name.
  */
-data class AndroidOperationNotice(val text: String, val highlight: String? = null)
+data class AndroidOperationNotice(val text: String, val highlight: String? = null, val app: String? = null)
 
 sealed interface AndroidSendState {
     data object Idle : AndroidSendState
@@ -236,6 +230,13 @@ val AndroidComposerUiState.sendReadiness: AndroidSendReadiness?
             -> AndroidSendReadiness.WontLand
         }
     }
+
+/**
+ * Why a send to the selected receiver would not land, when input sensing knows for sure: the
+ * confirmation says why and its first button sends anyway (as on iOS).
+ */
+val AndroidComposerUiState.wontLandReason: CarrierDeliveryTarget.State?
+    get() = deliveryTarget?.state?.takeIf { sendReadiness == AndroidSendReadiness.WontLand }
 
 /** The screen is kept on only while its toggle is both shown on the home screen and switched on. */
 val AndroidComposerUiState.screenStaysOn: Boolean
@@ -1525,12 +1526,12 @@ class AndroidComposerViewModel(
         if (liveTarget != null) {
             val receiverIDs = state.connectedMacs.map { it.id }
             // Several receivers, or one that surely cannot take the text: the person decides first.
-            val wontLandReason = state.deliveryTarget?.state?.takeIf { state.sendReadiness == AndroidSendReadiness.WontLand }
+            val wontLandReason = state.wontLandReason
             if (!targetConfirmed &&
                 (wontLandReason != null || sendTargetConfirmation.needsConfirmation(receiverIDs, liveTarget.id, nowMillis()))
             ) {
                 recordDiagnostic("send.targetConfirmationShown", "target=${liveTarget.name} wontLand=$wontLandReason")
-                _uiState.update { it.copy(targetConfirmation = AndroidTargetConfirmation(pressesReturn, wontLandReason)) }
+                _uiState.update { it.copy(targetConfirmation = AndroidTargetConfirmation(pressesReturn)) }
                 return@launch
             }
             sendTargetConfirmation.confirm(liveTarget.id, receiverIDs, nowMillis())
@@ -1600,7 +1601,13 @@ class AndroidComposerViewModel(
                 when {
                     receipt == null -> AndroidOperationNotice(CarrierCopy.Sender.deliverySent)
                     target == null -> AndroidOperationNotice(CarrierCopy.Sender.deliveryReceived)
-                    else -> AndroidOperationNotice(CarrierCopy.Sender.noticeDelivered(target.name), highlight = target.name)
+                    // The app in front now, not when the send began: the receiver pastes right
+                    // after its receipt, and reports app changes on the same connection.
+                    else -> AndroidOperationNotice(
+                        CarrierCopy.Sender.noticeDelivered(target.name),
+                        highlight = target.name,
+                        app = repository.receiverTargets.value[target.id]?.deliveredAppName,
+                    )
                 },
             )
             recordDiagnostic("send.succeeded", detail)

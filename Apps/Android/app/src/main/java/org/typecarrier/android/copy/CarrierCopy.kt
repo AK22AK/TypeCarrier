@@ -192,13 +192,13 @@ object CarrierCopy {
         const val sendTargetRequired: String = "请选择发送目标。"
 
         /**
-         * 连着多台接收端时，发送前确认目标的弹窗标题；{device} 是当前目标。界面把 {device} 单独放一行并加粗，前后的文字各占一行，所以不加问号或“吗”。下面一个按钮 send.confirmTargetSend 发给它，其余每台已连接的设备一个 send.confirmTargetSwitch。
+         * 连着多台接收端时，发送前确认目标的弹窗标题；{device} 是当前目标。界面把 {device} 单独放一行并加粗，下一行是它的前台应用（图标加名字，锁屏时是 target.locked，没上报时没有这一行），前后的文字各占一行，所以不加问号或“吗”。下面一个按钮 send.confirmTargetSend 发给它，其余每台已连接的设备一个 send.confirmTargetSwitch。
          * Key: sender.send.confirmTarget
          */
         fun sendConfirmTarget(device: String): String = "是否确认发送到 ${device}"
 
         /**
-         * 同 send.confirmTarget，用于发送并回车；“并回车”在设备名下面单独一行，回车发错设备的代价更大。
+         * 同 send.confirmTarget，用于发送并回车；“并回车”在设备名和应用下面单独一行，回车发错设备的代价更大。
          * Key: sender.send.confirmTargetWithReturn
          */
         fun sendConfirmTargetWithReturn(device: String): String = "是否确认发送到 ${device} 并回车"
@@ -312,7 +312,7 @@ object CarrierCopy {
         const val screenKeepOnDisabled: String = "屏幕恢复自动熄灭"
 
         /**
-         * 发送成功、收到接收端回执时的短提示，带上这次发到的设备名；设备名加粗、用柔和的绿色突出，胶囊本身不加底色。发送按钮只显示“发送”和“发送中”，成功只靠这句提示，不在按钮里留状态。
+         * 发送成功、收到接收端回执时的短提示，带上这次发到的设备名；下面另起一行写应用图标和应用名（收到回执时的前台应用；锁屏、密码框、不在输入框或没上报时没有这一行）。两个名字加粗、用柔和的绿色突出，胶囊本身不加底色。发送按钮只显示“发送”和“发送中”，成功只靠这句提示，不在按钮里留状态。
          * Key: sender.notice.delivered
          */
         fun noticeDelivered(device: String): String = "已送达 ${device}"
