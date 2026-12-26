@@ -2,155 +2,145 @@ import XCTest
 @testable import TypeCarrierCore
 
 final class ReceiverTargetSelectionTests: XCTestCase {
-    private let z = CarrierPeer(id: "Z", displayName: "Mac", role: .receiver)
     private let a = CarrierPeer(id: "A", displayName: "Mac", role: .receiver)
     private let b = CarrierPeer(id: "B", displayName: "Mac", role: .receiver)
+    private let c = CarrierPeer(id: "C", displayName: "Mac", role: .receiver)
 
-    func testFirstConnectedWinsAndNewConnectionsDoNotStealSelection() {
+    func testNewReceiversGoLastAndDoNotTakeTheTarget() {
         var selection = ReceiverTargetSelection()
-        selection.reconcile(connected: [z])
-        XCTAssertEqual(selection.selectedID, z.id)
-        selection.reconcile(connected: [z, a])
-        XCTAssertEqual(selection.selectedID, z.id)
-        selection.select(a)
-        selection.reconcile(connected: [z, a, b])
-        XCTAssertEqual(selection.selectedID, a.id)
+        selection.reconcile(connected: [b])
+        selection.reconcile(connected: [a, b])
+        XCTAssertEqual(selection.order.ids, ["B", "A"])
+        XCTAssertEqual(selection.selectedID, "B")
     }
 
-    func testDisconnectFallsBackToEarliestSurvivorAndReconnectDoesNotSteal() {
+    func testPickedReceiverIsTheTargetAgainAfterReconnectingLast() {
         var selection = ReceiverTargetSelection()
-        selection.reconcile(connected: [z, a, b])
-        selection.select(b)
-        selection.reconcile(connected: [z, a])
-        XCTAssertEqual(selection.selectedID, z.id)
-        selection.reconcile(connected: [a])
-        XCTAssertEqual(selection.selectedID, a.id)
         selection.reconcile(connected: [a, b])
-        XCTAssertEqual(selection.selectedID, a.id)
-        selection.reconcile(connected: [a])
-        XCTAssertEqual(selection.selectedID, a.id)
+        selection.select(b, connected: [a, b])
+        // The app went to the background: all drop, and the other one is back first.
         selection.reconcile(connected: [])
         XCTAssertNil(selection.selectedID)
-        selection.reconcile(connected: [z, a])
-        XCTAssertEqual(selection.selectedID, z.id)
+        selection.reconcile(connected: [a])
+        XCTAssertEqual(selection.selectedID, "A")
+        selection.reconcile(connected: [a, b])
+        XCTAssertEqual(selection.selectedID, "B")
+        // It drops alone and comes back.
+        selection.reconcile(connected: [a])
+        selection.reconcile(connected: [a, b])
+        XCTAssertEqual(selection.selectedID, "B")
+    }
+
+    func testPickMovesAheadOfConnectedReceiversOnly() {
+        var selection = ReceiverTargetSelection(order: ReceiverOrder(["A", "B", "C"]))
+        selection.select(c, connected: [b, c])
+        XCTAssertEqual(selection.order.ids, ["A", "C", "B"])
+        XCTAssertEqual(selection.selectedID, "C")
+        selection.reconcile(connected: [a, b, c])
+        XCTAssertEqual(selection.selectedID, "A")
+        selection.select(c, connected: [a, b, c])
+        XCTAssertEqual(selection.order.ids, ["C", "A", "B"])
+    }
+
+    func testPickingTheFirstConnectedReceiverChangesNothing() {
+        var selection = ReceiverTargetSelection(order: ReceiverOrder(["A", "B", "C"]))
+        selection.select(b, connected: [b, c])
+        XCTAssertEqual(selection.order.ids, ["A", "B", "C"])
+        selection.select(c, connected: [c])
+        XCTAssertEqual(selection.order.ids, ["A", "B", "C"])
+    }
+
+    func testForgottenReceiverIsNewWhenPairedAgain() {
+        var selection = ReceiverTargetSelection(order: ReceiverOrder(["A", "B"]))
+        selection.forget("A")
+        selection.reconcile(connected: [a, b])
+        XCTAssertEqual(selection.order.ids, ["B", "A"])
+        XCTAssertEqual(selection.selectedID, "B")
     }
 
     func testSelectionChangesDoNotMutateCapturedInFlightTarget() {
         var selection = ReceiverTargetSelection()
         selection.reconcile(connected: [a, b])
         let capturedTarget = selection.target(in: [a, b])
-        selection.select(b)
+        selection.select(b, connected: [a, b])
         selection.reconcile(connected: [b])
         XCTAssertEqual(capturedTarget, a)
         XCTAssertEqual(selection.target(in: [b]), b)
     }
 
-    func testNewSessionPrefersMostRecentlyUsedReceiver() {
-        let lastUsed = [a.id: Date(timeIntervalSince1970: 200), z.id: Date(timeIntervalSince1970: 100)]
-        var selection = ReceiverTargetSelection()
-        selection.reconcile(connected: [z, a], lastUsed: lastUsed)
-        XCTAssertEqual(selection.selectedID, a.id)
-    }
-
-    func testMoreRecentlyUsedLaterConnectionTakesOverUntilSettled() {
-        let lastUsed = [a.id: Date(timeIntervalSince1970: 200), z.id: Date(timeIntervalSince1970: 100)]
-        var selection = ReceiverTargetSelection()
-        selection.reconcile(connected: [z], lastUsed: lastUsed)
-        XCTAssertEqual(selection.selectedID, z.id)
-        selection.reconcile(connected: [z, b], lastUsed: lastUsed)
-        XCTAssertEqual(selection.selectedID, z.id, "never used receiver does not take over")
-        selection.reconcile(connected: [z, b, a], lastUsed: lastUsed)
-        XCTAssertEqual(selection.selectedID, a.id)
-    }
-
-    func testSendingSettlesTheTarget() {
-        let lastUsed = [a.id: Date(timeIntervalSince1970: 200)]
-        var selection = ReceiverTargetSelection()
-        selection.reconcile(connected: [z], lastUsed: lastUsed)
-        selection.markSent()
-        selection.reconcile(connected: [z, a], lastUsed: lastUsed)
-        XCTAssertEqual(selection.selectedID, z.id)
-    }
-
-    func testPickingSettlesTheTarget() {
-        let lastUsed = [a.id: Date(timeIntervalSince1970: 200)]
-        var selection = ReceiverTargetSelection()
-        selection.reconcile(connected: [z, b], lastUsed: lastUsed)
-        selection.select(b)
-        selection.reconcile(connected: [z, b, a], lastUsed: lastUsed)
-        XCTAssertEqual(selection.selectedID, b.id)
-    }
-
-    func testDroppedTargetFallsBackToMostRecentlyUsedSurvivor() {
-        let lastUsed = [b.id: Date(timeIntervalSince1970: 200)]
-        var selection = ReceiverTargetSelection()
-        selection.reconcile(connected: [z, a, b], lastUsed: lastUsed)
-        selection.select(a)
-        selection.reconcile(connected: [z, b], lastUsed: lastUsed)
-        XCTAssertEqual(selection.selectedID, b.id)
-    }
-
-    func testUsageHistoryPersistsAndKeepsMostRecentEntries() throws {
-        let suite = "ReceiverUsageHistoryTests"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let history = ReceiverUsageHistory(defaults: defaults)
-        for index in 0..<(ReceiverUsageHistory.maxEntries + 3) {
-            history.record("mac-\(index)", at: Date(timeIntervalSince1970: Double(index)))
-        }
-        let reloaded = ReceiverUsageHistory(defaults: defaults).lastUsed
-        XCTAssertEqual(reloaded.count, ReceiverUsageHistory.maxEntries)
-        XCTAssertNil(reloaded["mac-0"])
-        XCTAssertEqual(reloaded["mac-34"], Date(timeIntervalSince1970: 34))
-    }
-
     func testOnlyReceiverCanBecomeTarget() {
         let sender = CarrierPeer(id: "sender", displayName: "Phone", role: .sender)
         var selection = ReceiverTargetSelection()
-        selection.reconcile(connected: [sender, z])
-        selection.select(sender)
-        XCTAssertEqual(selection.selectedID, z.id)
+        selection.reconcile(connected: [sender, a])
+        selection.select(sender, connected: [sender, a])
+        XCTAssertEqual(selection.selectedID, "A")
+        XCTAssertEqual(selection.order.ids, ["A"])
         selection.reconcile(connected: [sender])
         XCTAssertNil(selection.selectedID)
+    }
+
+    func testOrderPersistsAndStartsFromTheEarlierUsageTimes() throws {
+        let suite = "ReceiverOrderStoreTests"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defaults.removePersistentDomain(forName: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = ReceiverOrderStore(defaults: defaults)
+        XCTAssertEqual(store.load().ids, [])
+        defaults.set(["A": 100.0, "B": 200.0], forKey: ReceiverOrderStore.legacyLastUsedKey)
+        XCTAssertEqual(store.load().ids, ["B", "A"])
+        store.save(ReceiverOrder(["A", "B"]))
+        XCTAssertEqual(ReceiverOrderStore(defaults: defaults).load().ids, ["A", "B"])
     }
 }
 
 final class SendTargetConfirmationTests: XCTestCase {
     private let start = Date(timeIntervalSince1970: 1_000)
 
-    func testSingleReceiverNeverAsks() {
+    func testSingleReceiverDoesNotAskOnTheFirstSend() {
         let confirmation = SendTargetConfirmation(idleInterval: 60)
-        XCTAssertFalse(confirmation.needsConfirmation(receiverIDs: ["A"], targetID: "A", now: start))
+        XCTAssertNil(confirmation.reasonToAsk(receiverIDs: ["A"], targetID: "A", now: start))
     }
 
     func testFirstSendWithSeveralReceiversAsksThenNotAgainUntilIdle() {
         var confirmation = SendTargetConfirmation(idleInterval: 60)
-        XCTAssertTrue(confirmation.needsConfirmation(receiverIDs: ["A", "B"], targetID: "A", now: start))
+        XCTAssertEqual(confirmation.reasonToAsk(receiverIDs: ["A", "B"], targetID: "A", now: start), .firstSend)
         confirmation.confirm(targetID: "A", receiverIDs: ["A", "B"], now: start)
-        XCTAssertFalse(confirmation.needsConfirmation(receiverIDs: ["A", "B"], targetID: "A", now: start + 59))
+        XCTAssertNil(confirmation.reasonToAsk(receiverIDs: ["A", "B"], targetID: "A", now: start + 59))
         confirmation.confirm(targetID: "A", receiverIDs: ["A", "B"], now: start + 59)
-        XCTAssertFalse(confirmation.needsConfirmation(receiverIDs: ["A", "B"], targetID: "A", now: start + 118))
-        XCTAssertTrue(confirmation.needsConfirmation(receiverIDs: ["A", "B"], targetID: "A", now: start + 119))
+        XCTAssertNil(confirmation.reasonToAsk(receiverIDs: ["A", "B"], targetID: "A", now: start + 118))
+        XCTAssertEqual(confirmation.reasonToAsk(receiverIDs: ["A", "B"], targetID: "A", now: start + 119), .idle)
     }
 
     func testTargetChangedOnItsOwnAsks() {
         var confirmation = SendTargetConfirmation(idleInterval: 60)
         confirmation.confirm(targetID: "A", receiverIDs: ["A", "B", "C"], now: start)
-        XCTAssertTrue(confirmation.needsConfirmation(receiverIDs: ["B", "C"], targetID: "B", now: start + 1))
+        XCTAssertEqual(confirmation.reasonToAsk(receiverIDs: ["B", "C"], targetID: "B", now: start + 1), .targetChanged)
     }
 
     func testNewlyConnectedReceiverAsks() {
         var confirmation = SendTargetConfirmation(idleInterval: 60)
         confirmation.confirm(targetID: "A", receiverIDs: ["A"], now: start)
-        XCTAssertTrue(confirmation.needsConfirmation(receiverIDs: ["A", "B"], targetID: "A", now: start + 1))
+        XCTAssertEqual(confirmation.reasonToAsk(receiverIDs: ["A", "B"], targetID: "A", now: start + 1), .newReceiver)
         confirmation.confirm(targetID: "A", receiverIDs: ["A", "B", "C"], now: start + 1)
-        XCTAssertFalse(confirmation.needsConfirmation(receiverIDs: ["A", "C"], targetID: "A", now: start + 2))
+        XCTAssertNil(confirmation.reasonToAsk(receiverIDs: ["A", "C"], targetID: "A", now: start + 2))
     }
 
     func testPickedTargetConnectingLaterDoesNotAsk() {
         var confirmation = SendTargetConfirmation(idleInterval: 60)
         confirmation.confirm(targetID: "B", receiverIDs: ["A"], now: start)
-        XCTAssertFalse(confirmation.needsConfirmation(receiverIDs: ["A", "B"], targetID: "B", now: start + 1))
+        XCTAssertNil(confirmation.reasonToAsk(receiverIDs: ["A", "B"], targetID: "B", now: start + 1))
+    }
+
+    func testSingleReceiverStandingInForTheConfirmedOneAsks() {
+        var confirmation = SendTargetConfirmation(idleInterval: 60)
+        confirmation.confirm(targetID: "A", receiverIDs: ["A", "B"], now: start)
+        XCTAssertEqual(confirmation.reasonToAsk(receiverIDs: ["B"], targetID: "B", now: start + 1), .targetChanged)
+        XCTAssertNil(confirmation.reasonToAsk(receiverIDs: ["A"], targetID: "A", now: start + 120))
+    }
+
+    func testConfirmedTargetBackAfterADropDoesNotAsk() {
+        var confirmation = SendTargetConfirmation(idleInterval: 60)
+        confirmation.confirm(targetID: "A", receiverIDs: ["A", "B"], now: start)
+        XCTAssertNil(confirmation.reasonToAsk(receiverIDs: ["B", "A"], targetID: "A", now: start + 10))
     }
 }

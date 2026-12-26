@@ -148,7 +148,7 @@ final class ComposerStore: ObservableObject {
     @Published var targetConfirmationRequest: TargetConfirmationRequest?
     private var sendTargetConfirmation = SendTargetConfirmation()
     private let userDefaults: UserDefaults
-    private let receiverUsage: ReceiverUsageHistory
+    private let receiverOrderStore: ReceiverOrderStore
     private let nearbyPreferences: NearbyReceiverPreferences
     private let displayNamePreference: DeviceNamePreference
     private let deliveryConfirmationWait: DeliveryConfirmationWait
@@ -193,7 +193,8 @@ final class ComposerStore: ObservableObject {
         self.backgroundDisconnectGraceSeconds = backgroundDisconnectGraceSeconds
         deliveryConfirmationWait = DeliveryConfirmationWait(timeout: deliveryConfirmationTimeout)
         self.userDefaults = userDefaults
-        receiverUsage = ReceiverUsageHistory(defaults: userDefaults)
+        let orderStore = ReceiverOrderStore(defaults: userDefaults)
+        receiverOrderStore = orderStore
         nearbyPreferences = NearbyReceiverPreferences(defaults: userDefaults)
         self.systemDeviceName = systemDeviceName
         // Without the user-assigned-device-name entitlement iOS reports only the model ("iPhone").
@@ -201,7 +202,7 @@ final class ComposerStore: ObservableObject {
         let deviceID = userDefaults.string(forKey: "senderStableDeviceID") ?? UUID().uuidString
         senderDeviceID = deviceID
         userDefaults.set(deviceID, forKey: "senderStableDeviceID")
-        targetSelection = ReceiverTargetSelection()
+        targetSelection = ReceiverTargetSelection(order: orderStore.load())
         customSenderDisplayName = storedCustomSenderDisplayName
         foregroundRecovery = ForegroundConnectionRecovery(
             backgroundDisconnectGraceSeconds: backgroundDisconnectGraceSeconds
@@ -396,11 +397,10 @@ final class ComposerStore: ObservableObject {
 
     func selectReceiver(_ peer: CarrierPeer) {
         guard connectedReceivers.contains(where: { $0.id == peer.id }) else { return }
-        targetSelection.select(peer)
+        updateTargets(reason: "picked") { $0.select(peer, connected: connectedReceivers) }
         #if DEBUG
         if debugScenario == .targetMultiDevice { return }
         #endif
-        receiverUsage.record(peer.id)
         sendTargetConfirmation.confirm(targetID: peer.id, receiverIDs: connectedReceivers.map(\.id))
     }
 
@@ -420,7 +420,27 @@ final class ComposerStore: ObservableObject {
     }
 
     private func reconcileTargets() {
-        targetSelection.reconcile(connected: connectedReceivers, lastUsed: receiverUsage.lastUsed)
+        updateTargets(reason: "reconciled") { $0.reconcile(connected: connectedReceivers) }
+    }
+
+    /// Every change of the target goes through here: a changed order is kept, a changed target logged.
+    private func updateTargets(reason: String, _ change: (inout ReceiverTargetSelection) -> Void) {
+        let previous = targetSelection
+        var next = previous
+        change(&next)
+        guard next != previous else { return }
+        targetSelection = next
+        #if DEBUG
+        // Debug scenarios fake their receivers; they do not belong in the person's order.
+        if debugScenario != nil { return }
+        #endif
+        if next.order != previous.order { receiverOrderStore.save(next.order) }
+        if next.selectedID != previous.selectedID {
+            carrierService.recordDiagnosticMarker(
+                "target.changed",
+                message: "reason=\(reason) from=\(previous.selectedID ?? "none") to=\(next.selectedID ?? "none") order=\(next.order.ids.joined(separator: ","))"
+            )
+        }
     }
 
     var connectionFailureMessage: String? {
@@ -665,6 +685,11 @@ final class ComposerStore: ObservableObject {
                 self?.nearbyPreferences.receiversPaired(receivers.map(\.deviceID))
             }
             .store(in: &carrierServiceCancellables)
+        carrierService.unpairedReceiverIDs
+            .sink { [weak self] deviceID in
+                self?.updateTargets(reason: "unpaired") { $0.forget(CarrierV2Client.peerID(forDeviceID: deviceID)) }
+            }
+            .store(in: &carrierServiceCancellables)
         carrierService.$connectedPeers
             .sink { [weak self] peers in
                 // Consume each published snapshot directly so rapid disconnect/reconnect
@@ -674,7 +699,7 @@ final class ComposerStore: ObservableObject {
                 // Debug scenarios fake their receivers; the real (empty) list would clear the pick.
                 if self.debugScenario != nil { return }
                 #endif
-                self.targetSelection.reconcile(connected: peers, lastUsed: self.receiverUsage.lastUsed)
+                self.updateTargets(reason: "connections") { $0.reconcile(connected: peers) }
                 // A receiver that left takes its target with it; a reconnect reports it again.
                 let connectedIDs = Set(peers.map(\.id))
                 if self.receiverTargets.keys.contains(where: { !connectedIDs.contains($0) }) {
@@ -941,10 +966,10 @@ final class ComposerStore: ObservableObject {
             return
         }
         let receiverIDs = connectedReceivers.map(\.id)
-        // Several receivers, or one that surely cannot take the text: the person decides first.
+        // Not surely the receiver they mean, or one that surely cannot take the text: the person decides first.
         let wontLandReason = wontLandReason
-        if !targetConfirmed,
-           wontLandReason != nil || sendTargetConfirmation.needsConfirmation(receiverIDs: receiverIDs, targetID: target.id) {
+        let reasonToAsk = sendTargetConfirmation.reasonToAsk(receiverIDs: receiverIDs, targetID: target.id)
+        if !targetConfirmed, wontLandReason != nil || reasonToAsk != nil {
             targetConfirmationRequest = TargetConfirmationRequest(
                 postPasteAction: postPasteAction,
                 preservesActiveInputSession: preservesActiveInputSession
@@ -952,10 +977,12 @@ final class ComposerStore: ObservableObject {
             if let wontLandReason {
                 carrierService.recordDiagnosticMarker("send.heldForTarget", message: "Asked before sending: target is \(wontLandReason.rawValue).")
             }
+            if let reasonToAsk {
+                carrierService.recordDiagnosticMarker("send.targetConfirmationShown", message: "Asked which receiver: reason=\(reasonToAsk.rawValue) target=\(target.id).")
+            }
             return
         }
         sendTargetConfirmation.confirm(targetID: target.id, receiverIDs: receiverIDs)
-        targetSelection.markSent()
         let textToSend = text
         let payload = CarrierPayload(text: textToSend, postPasteAction: postPasteAction)
         let now = Date()
@@ -1000,7 +1027,6 @@ final class ComposerStore: ObservableObject {
                 payload,
                 sender: CarrierDeviceIdentity(displayName: senderDisplayName, deviceID: senderDeviceID)
             ), to: target.id)
-            receiverUsage.record(target.id)
             updateRecord(
                 id: record.id,
                 status: .sent,
@@ -1610,7 +1636,7 @@ extension ComposerStore {
         if debugScenario.sampleTarget != nil { text = "示例：要发到 Mac 上的一段文字" }
         if debugScenario == .targetMultiDevice {
             targetSelection.reconcile(connected: ComposerDebugScenario.multiDeviceReceivers)
-            if let first = ComposerDebugScenario.multiDeviceReceivers.first { targetSelection.select(first) }
+            if let first = ComposerDebugScenario.multiDeviceReceivers.first { targetSelection.select(first, connected: ComposerDebugScenario.multiDeviceReceivers) }
         }
         if debugScenario == .targetLongName {
             // Two receivers, so the device picker's chevron shows next to a long name.

@@ -927,12 +927,12 @@ class AndroidComposerViewModelTest {
     }
 
     @Test
-    fun mostRecentlyUsedConnectedMacBecomesTheTargetAfterRestart() {
+    fun firstConnectedMacInTheOrderBecomesTheTargetAfterRestart() {
         val firstMac = MacService(name = "First Mac", host = "127.0.0.3", port = 17641, macID = "mac-1")
         val secondMac = MacService(name = "Other Mac", host = "127.0.0.2", port = 17641, macID = "mac-2")
         val repository = FakeAndroidCarrierRepository(emptyList()).apply {
             hasTrustToken = true
-            receiverLastUsedAt = mapOf("mac-1" to 100L, "mac-2" to 200L)
+            receiverOrder = listOf("mac-2", "mac-1")
         }
         val viewModel = makeViewModel(repository = repository)
 
@@ -943,23 +943,46 @@ class AndroidComposerViewModelTest {
     }
 
     @Test
-    fun pickedTargetIsNotTakenOverByAMoreRecentlyUsedMac() {
+    fun pickedMacIsTheTargetAgainAfterReconnectingLast() = runBlocking {
         val firstMac = MacService(name = "First Mac", host = "127.0.0.3", port = 17641, macID = "mac-1")
         val secondMac = MacService(name = "Other Mac", host = "127.0.0.2", port = 17641, macID = "mac-2")
-        val repository = FakeAndroidCarrierRepository(emptyList()).apply {
-            hasTrustToken = true
-            receiverLastUsedAt = mapOf("mac-2" to 200L)
-        }
+        val repository = FakeAndroidCarrierRepository(emptyList()).apply { hasTrustToken = true }
         val viewModel = makeViewModel(repository = repository)
-        repository.publishServices(listOf(firstMac))
-        assertEquals(firstMac.id, viewModel.uiState.value.selectedMac?.id)
-
-        viewModel.selectMac(firstMac)
         repository.publishServices(listOf(firstMac, secondMac))
+        viewModel.selectMac(secondMac)
+        assertEquals(listOf("mac-2", "mac-1"), repository.receiverOrder)
+        viewModel.updateText("hello")
+        viewModel.send().join()
+        assertEquals(1, repository.sendAttempts)
 
-        assertEquals(2, viewModel.uiState.value.connectedMacs.size)
+        repository.publishConnectedServices(emptyList())
+        repository.publishConnectedServices(listOf(firstMac))
+        repository.publishConnectedServices(listOf(firstMac, secondMac))
+
+        assertEquals(secondMac.id, viewModel.uiState.value.selectedMac?.id)
+        viewModel.updateText("again")
+        viewModel.send().join()
+        assertNull(viewModel.uiState.value.targetConfirmation)
+        assertEquals(secondMac.id, repository.lastSendTarget?.id)
+    }
+
+    @Test
+    fun onlyConnectedMacStandingInForTheConfirmedOneAsks() = runBlocking {
+        val firstMac = MacService(name = "First Mac", host = "127.0.0.3", port = 17641, macID = "mac-1")
+        val secondMac = MacService(name = "Other Mac", host = "127.0.0.2", port = 17641, macID = "mac-2")
+        val repository = FakeAndroidCarrierRepository(emptyList()).apply { hasTrustToken = true }
+        val viewModel = makeViewModel(repository = repository)
+        repository.publishServices(listOf(firstMac, secondMac))
+        viewModel.selectMac(secondMac)
+        viewModel.disconnect(secondMac)
         assertEquals(firstMac.id, viewModel.uiState.value.selectedMac?.id)
-        assertTrue(repository.receiverLastUsedAt.getValue("mac-1") > 200L)
+
+        viewModel.updateText("hello")
+        viewModel.send().join()
+
+        assertEquals(0, repository.sendAttempts)
+        assertEquals(AndroidTargetConfirmation(pressesReturn = false), viewModel.uiState.value.targetConfirmation)
+        assertEquals(listOf("mac-2", "mac-1"), repository.receiverOrder)
     }
 
     @Test
@@ -1001,19 +1024,6 @@ class AndroidComposerViewModelTest {
 
         assertEquals(liveMac.id, viewModel.uiState.value.selectedMac?.id)
         assertEquals(AndroidConnectionStatus.Connected, viewModel.uiState.value.connectionStatus)
-    }
-
-    @Test
-    fun sendingRecordsTheTargetAsMostRecentlyUsed() = runBlocking {
-        val repository = FakeAndroidCarrierRepository(emptyList()).apply { hasTrustToken = true }
-        val viewModel = makeViewModel(repository = repository)
-        repository.publishServices(listOf(repository.mac))
-        repository.receiverLastUsedAt = emptyMap()
-
-        viewModel.updateText("hello")
-        viewModel.send().join()
-
-        assertTrue(repository.mac.disconnectKey in repository.receiverLastUsedAt)
     }
 
     @Test
@@ -1819,7 +1829,7 @@ private class FakeAndroidCarrierRepository(
     override var showsKeepScreenOnToggle: Boolean = false
     override var keepsScreenOn: Boolean = false
     override var disconnectedMacIDs: Set<String> = emptySet()
-    override var receiverLastUsedAt: Map<String, Long> = emptyMap()
+    override var receiverOrder: List<String> = emptyList()
     override var nearbyReceivers: NearbyReceivers = NearbyReceivers()
     var hasTrustToken = false
     var trustedServices: List<MacService>? = null

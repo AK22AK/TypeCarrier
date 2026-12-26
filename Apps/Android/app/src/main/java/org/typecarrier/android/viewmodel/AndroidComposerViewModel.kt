@@ -36,7 +36,7 @@ import org.typecarrier.android.domain.EditorAutosaveSchedule
 import org.typecarrier.android.domain.EditorRecordLoad
 import org.typecarrier.android.domain.EditorTextReplacementPolicy
 import org.typecarrier.android.domain.NearbyReceivers
-import org.typecarrier.android.domain.ReceiverTargetPreference
+import org.typecarrier.android.domain.ReceiverOrder
 import org.typecarrier.android.domain.SendTargetConfirmation
 import org.typecarrier.android.domain.TextEditHistory
 import org.typecarrier.android.protocol.CarrierDeliveryReceipt
@@ -323,11 +323,6 @@ class AndroidComposerViewModel(
     private var connectedMac: MacService? = null
     private var autoConnectAttemptedServiceIDs: Set<String> = emptySet()
     private var autoSelectedServiceID: String? = null
-    /**
-     * The person picked a target or sent in this session. Until then a more recently used computer
-     * that connects later takes over the target (see [ReceiverTargetPreference]).
-     */
-    private var targetSettled = false
     /** Paired computers being connected in the background (see connectOtherPairedMacs), by service ID. */
     private val backgroundDials = mutableSetOf<String>()
     /** Background connects already tried while the computer stayed listed; tried again when it reappears or drops. */
@@ -457,25 +452,22 @@ class AndroidComposerViewModel(
 
     private val connectionsJob: Job = scope.launch {
         repository.connectedServices.collect { connected ->
+            rememberInOrder(connected)
             val previous = connectedMac
             var dropped: MacService? = null
             val lost = lastConnectedIDs - connected.map { it.id }.toSet()
             lastConnectedIDs = connected.map { it.id }.toSet()
             _uiState.update { current ->
                 val holdsStatus = current.isBusy || repairInProgress
-                // Like iOS: with no connected target, the most recently used connected computer
-                // becomes it (the first to connect when none was used), even after the person
-                // picked one (unless they disconnected it themselves); until the person picks or
-                // sends, one used more recently that connects later takes over.
+                // Like iOS: the target is the first connected computer in the person's order, so
+                // one that dropped is the target again once it is back (see ReceiverOrder). Not
+                // while the person has disconnected the target themselves.
                 val chosen = current.selectedMac?.takeIf { selected ->
                     userDisconnected || connected.any { it.id == selected.id }
                 }
-                val lastUsed = repository.receiverLastUsedAt
-                val preferred = ReceiverTargetPreference.mostRecentlyUsed(connected, lastUsed) { it.disconnectKey }
-                val takesOver = chosen != null && preferred != null && !targetSettled &&
-                    connected.any { it.id == chosen.id } &&
-                    ReceiverTargetPreference.usedAt(preferred, lastUsed) { it.disconnectKey } >
-                    ReceiverTargetPreference.usedAt(chosen, lastUsed) { it.disconnectKey }
+                val preferred = firstInOrder(connected)
+                val takesOver = chosen != null && preferred != null && preferred.id != chosen.id &&
+                    connected.any { it.id == chosen.id }
                 val adopted = preferred?.takeIf { !holdsStatus && (chosen == null || takesOver) }
                 if (adopted != null) autoSelectedServiceID = null
                 connectedMac = connected.firstOrNull { it.id == (adopted ?: current.selectedMac)?.id }
@@ -744,8 +736,16 @@ class AndroidComposerViewModel(
         userDisconnected = false
         connectedMac = repository.connectedServices.value.firstOrNull { it.id == service.id }
         autoSelectedServiceID = null
-        targetSettled = true
-        recordReceiverUse(service)
+        // Pairing also comes through here: a new computer goes last, as on iOS.
+        if (repository.isPaired(service)) {
+            setReceiverOrder(
+                ReceiverOrder.picking(
+                    repository.receiverOrder,
+                    service.disconnectKey,
+                    repository.connectedServices.value.map { it.disconnectKey },
+                ),
+            )
+        }
         sendTargetConfirmation.confirm(service.id, _uiState.value.connectedMacs.map { it.id }, nowMillis())
         _uiState.update {
             it.copy(
@@ -840,12 +840,43 @@ class AndroidComposerViewModel(
     private fun isUserDisconnected(service: MacService): Boolean =
         service.disconnectKey in repository.disconnectedMacIDs
 
-    private fun recordReceiverUse(service: MacService) {
-        repository.receiverLastUsedAt = ReceiverTargetPreference.recorded(
-            repository.receiverLastUsedAt,
-            service.disconnectKey,
-            System.currentTimeMillis(),
-        )
+    private fun firstInOrder(connected: List<MacService>): MacService? =
+        ReceiverOrder.first(connected, repository.receiverOrder) { it.disconnectKey }
+
+    private fun rememberInOrder(connected: List<MacService>) =
+        setReceiverOrder(ReceiverOrder.adding(repository.receiverOrder, connected.map { it.disconnectKey }))
+
+    private fun setReceiverOrder(order: List<String>) {
+        if (order != repository.receiverOrder) repository.receiverOrder = order
+    }
+
+    /**
+     * The target does not change while connecting, repairing or sending; once that is over, a
+     * computer earlier in the person's order that connected meanwhile becomes the target.
+     */
+    private fun adoptFirstInOrder() {
+        val state = _uiState.value
+        val current = connectedMac ?: return
+        if (state.isBusy || repairInProgress || userDisconnected) return
+        val connected = repository.connectedServices.value
+        if (connected.none { it.id == current.id }) return
+        val first = firstInOrder(connected)?.takeIf { it.id != current.id } ?: return
+        connectedMac = first
+        autoSelectedServiceID = null
+        _uiState.update {
+            it.copy(
+                selectedMac = first,
+                connectionStatus = AndroidConnectionStatus.Connected,
+                headerStatusText = first.name,
+            ).withDerivedValues(repository)
+        }
+    }
+
+    /** Every change of the target, for tracing why a send asked or where it went. */
+    private val targetChangesJob: Job = scope.launch {
+        _uiState.map { it.selectedMac }.distinctUntilChanged { old, new -> old?.id == new?.id }.collect { target ->
+            recordDiagnostic("target.changed", "to=${target?.name ?: "none"} order=${repository.receiverOrder.joinToString(",")}")
+        }
     }
 
     private fun setUserDisconnected(service: MacService, disconnected: Boolean) {
@@ -866,7 +897,7 @@ class AndroidComposerViewModel(
         live.filter { it.matchesReceiver(service) }.forEach(repository::closeConnection)
         val stillConnected = live.filterNot { it.matchesReceiver(service) }
         lastConnectedIDs = stillConnected.map { it.id }.toSet()
-        val next = ReceiverTargetPreference.mostRecentlyUsed(stillConnected, repository.receiverLastUsedAt) { it.disconnectKey }
+        val next = firstInOrder(stillConnected)
         if (wasSelected) {
             connectedMac = next
             autoSelectedServiceID = null
@@ -1225,6 +1256,8 @@ class AndroidComposerViewModel(
                         trustedMacs = repository.trustedMacs,
                     ).withDerivedValues(repository)
                 }
+                rememberInOrder(repository.connectedServices.value)
+                adoptFirstInOrder()
             }
             is EstablishOutcome.Failed -> {
                 // Like iOS: when the target cannot be reached, another computer that is still
@@ -1232,10 +1265,7 @@ class AndroidComposerViewModel(
                 // (its reason must stay on screen), nor during a send, which must fail rather
                 // than go to a computer the person did not choose.
                 val failedID = _uiState.value.selectedMac?.id
-                val survivor = ReceiverTargetPreference.mostRecentlyUsed(
-                    repository.connectedServices.value.filterNot { it.id == failedID },
-                    repository.receiverLastUsedAt,
-                ) { it.disconnectKey }?.takeIf {
+                val survivor = firstInOrder(repository.connectedServices.value.filterNot { it.id == failedID })?.takeIf {
                     outcome.kind != AndroidConnectionFailureKind.Refused && (clearsBusy || !_uiState.value.isBusy)
                 }
                 if (survivor != null) {
@@ -1525,12 +1555,11 @@ class AndroidComposerViewModel(
         )
         if (liveTarget != null) {
             val receiverIDs = state.connectedMacs.map { it.id }
-            // Several receivers, or one that surely cannot take the text: the person decides first.
+            // Not surely the receiver they mean, or one that surely cannot take the text: the person decides first.
             val wontLandReason = state.wontLandReason
-            if (!targetConfirmed &&
-                (wontLandReason != null || sendTargetConfirmation.needsConfirmation(receiverIDs, liveTarget.id, nowMillis()))
-            ) {
-                recordDiagnostic("send.targetConfirmationShown", "target=${liveTarget.name} wontLand=$wontLandReason")
+            val reasonToAsk = sendTargetConfirmation.reasonToAsk(receiverIDs, liveTarget.id, nowMillis())
+            if (!targetConfirmed && (wontLandReason != null || reasonToAsk != null)) {
+                recordDiagnostic("send.targetConfirmationShown", "target=${liveTarget.name} reason=$reasonToAsk wontLand=$wontLandReason")
                 _uiState.update { it.copy(targetConfirmation = AndroidTargetConfirmation(pressesReturn)) }
                 return@launch
             }
@@ -1561,7 +1590,6 @@ class AndroidComposerViewModel(
         _uiState.update { it.copy(isBusy = true, sendState = AndroidSendState.Sending).withDerivedValues(repository) }
 
         val target = state.selectedMac ?: connectedMac
-        targetSettled = true
         runCatching {
             sendOnLiveConnection(
                 target = target ?: throw CarrierUserFacingException(CarrierCopy.Sender.sendTargetRequired),
@@ -1575,7 +1603,6 @@ class AndroidComposerViewModel(
             )
         }.onSuccess { receipt ->
             receipt?.detail?.let { recordDiagnostic("send.receiptDetail", it) }
-            target?.let(::recordReceiverUse)
             val detail = if (receipt == null) CarrierCopy.Sender.deliverySent else CarrierCopy.Sender.deliveryReceived
             updateRecord(
                 record.copy(
@@ -1640,6 +1667,7 @@ class AndroidComposerViewModel(
                 repository.closeConnection(target)
             }
         }
+        adoptFirstInOrder()
     }
 
     fun saveDraft(): Job = scope.launch {

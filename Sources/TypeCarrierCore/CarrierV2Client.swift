@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import Network
 
@@ -57,6 +58,9 @@ public final class CarrierV2Client: ObservableObject {
     @Published public private(set) var searchTimedOut = false
 
     public var diagnosticLogFileURL: URL? { diagnosticLogStore?.fileURL }
+
+    /// Device IDs of receivers whose pairing was just removed, by the person or by the receiver.
+    public let unpairedReceiverIDs = PassthroughSubject<String, Never>()
 
     private let displayName: String
     private let deviceID: String
@@ -371,6 +375,7 @@ public final class CarrierV2Client: ObservableObject {
         removeCachedEndpoint(for: deviceID)
         refreshAvailableReceivers()
         refreshState()
+        unpairedReceiverIDs.send(deviceID)
     }
 
     private func handlePairing(_ event: CarrierV2Link.Event, link: CarrierV2Link, receiverName: String, isManual: Bool) {

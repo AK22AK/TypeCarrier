@@ -94,8 +94,8 @@ interface AndroidCarrierRepository : Closeable {
     var keepsScreenOn: Boolean
     /** Paired computers the person disconnected ([disconnectKey]); not connected again until they ask. */
     var disconnectedMacIDs: Set<String>
-    /** When each receiver ([disconnectKey]) was last picked or sent to, in epoch millis. */
-    var receiverLastUsedAt: Map<String, Long>
+    /** The person's order of receivers ([disconnectKey]), first is preferred (see [ReceiverOrder]). */
+    var receiverOrder: List<String>
     /** What the person decided about unpaired computers nearby ([disconnectKey]). */
     var nearbyReceivers: NearbyReceivers
         get() = NearbyReceivers()
@@ -207,14 +207,16 @@ class AndroidCarrierRepositoryImpl(
             prefs.edit().putStringSet("disconnected_mac_ids", value).apply()
         }
 
-    override var receiverLastUsedAt: Map<String, Long>
-        get() = prefs.getStringSet("receiver_last_used_at", emptySet()).orEmpty().mapNotNull { entry ->
-            val separator = entry.lastIndexOf('\t')
-            if (separator <= 0) return@mapNotNull null
-            entry.substring(separator + 1).toLongOrNull()?.let { entry.substring(0, separator) to it }
-        }.toMap()
+    override var receiverOrder: List<String>
+        get() = prefs.getString("receiver_order", null)?.split('\n')?.filter { it.isNotEmpty() }
+            // Earlier versions kept when each receiver was last used; its order is the starting order.
+            ?: prefs.getStringSet("receiver_last_used_at", emptySet()).orEmpty().mapNotNull { entry ->
+                val separator = entry.lastIndexOf('\t')
+                if (separator <= 0) return@mapNotNull null
+                entry.substring(separator + 1).toLongOrNull()?.let { entry.substring(0, separator) to it }
+            }.sortedByDescending { it.second }.map { it.first }
         set(value) {
-            prefs.edit().putStringSet("receiver_last_used_at", value.map { "${it.key}\t${it.value}" }.toSet()).apply()
+            prefs.edit().putString("receiver_order", value.joinToString("\n")).remove("receiver_last_used_at").apply()
         }
 
     override var nearbyReceivers: NearbyReceivers
@@ -320,7 +322,13 @@ class AndroidCarrierRepositoryImpl(
 
     override fun forgetTrustedMac(service: MacService) {
         disconnectedMacIDs = disconnectedMacIDs - service.disconnectKey
-        pairedMac(service)?.let { trustStore.unpair(it.macID) }
+        pairedMac(service)?.let { removePairing(it.macID) }
+    }
+
+    /** Paired again, it is a new receiver and goes last in the order. */
+    private fun removePairing(macID: String) {
+        trustStore.unpair(macID)
+        receiverOrder = receiverOrder - macID
     }
 
     override suspend fun connect(service: MacService, connectTimeoutMillis: Int): AndroidConnectResult {
@@ -370,7 +378,7 @@ class AndroidCarrierRepositoryImpl(
                 // The Mac removed this phone, or it was reset and now has a different key.
                 val pairingRemoved = paired != null &&
                     (outcome.reason == CoreCloseReason.NOT_PAIRED || outcome.reason == CoreCloseReason.HANDSHAKE_FAILED)
-                if (pairingRemoved) trustStore.unpair(paired!!.macID)
+                if (pairingRemoved) removePairing(paired!!.macID)
                 AndroidConnectResult.Rejected(outcome.reason, pairingRemoved)
             }
         }

@@ -64,6 +64,15 @@ final class CarrierV2ClientSearchTimeoutTests: XCTestCase {
         client.stop()
     }
 
+    func testUnpairingReportsTheReceiver() {
+        let client = makeClient()
+        var unpaired: [String] = []
+        let subscription = client.unpairedReceiverIDs.sink { unpaired.append($0) }
+        client.unpair(deviceID: "mac-1")
+        XCTAssertEqual(unpaired, ["mac-1"])
+        subscription.cancel()
+    }
+
     func testSearchStopsAfterTimeoutWithNothingConnected() async {
         let client = makeClient()
         client.start()
