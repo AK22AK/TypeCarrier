@@ -207,7 +207,7 @@ public enum CarrierCopy {
         /// Key: sender.screen.keepOnDisabled
         public static let screenKeepOnDisabled = "屏幕恢复自动熄灭"
 
-        /// 发送成功、收到接收端回执时的短提示，带上这次发到的设备名；下面另起一行写应用图标和应用名（收到回执时的前台应用；锁屏、密码框、不在输入框或没上报时没有这一行）。两个名字加粗、用柔和的绿色突出，胶囊本身不加底色。发送按钮只显示“发送”和“发送中”，成功只靠这句提示，不在按钮里留状态。
+        /// 发送成功、收到接收端回执时的短提示，带上这次发到的设备名；下面另起一行写应用图标和应用名（收到回执时的前台应用，不在输入框或在密码框里也写；锁屏或没上报时没有这一行）。两个名字加粗、用柔和的绿色突出，胶囊本身不加底色。发送按钮只显示“发送”和“发送中”，成功只靠这句提示，不在按钮里留状态。
         /// Key: sender.notice.delivered
         public static func noticeDelivered(device: String) -> String { "已送达 \(device)" }
 

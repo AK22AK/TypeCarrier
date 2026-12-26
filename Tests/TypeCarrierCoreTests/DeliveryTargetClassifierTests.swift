@@ -43,14 +43,14 @@ final class DeliveryTargetClassifierTests: XCTestCase {
         XCTAssertEqual(state(.init(role: "AXWebArea", valueSettable: true, isInWebContent: true)), .editable)
     }
 
-    func testDeliveredAppIsNamedUnlessTheTextSurelyDidNotLand() {
+    func testDeliveredAppIsNamedUnlessLockedOrNotReported() {
         func app(_ state: DeliveryTarget.State, _ name: String? = "微信") -> String? {
             DeliveryTarget(state: state, appName: name, bundleIdentifier: nil).deliveredAppName
         }
         XCTAssertEqual(app(.editable), "微信")
         XCTAssertEqual(app(.unknown), "微信")
-        XCTAssertNil(app(.notEditable))
-        XCTAssertNil(app(.secureField))
+        XCTAssertEqual(app(.notEditable), "微信")
+        XCTAssertEqual(app(.secureField), "微信")
         XCTAssertNil(app(.locked))
         XCTAssertNil(app(.unknown, nil))
         XCTAssertNil(app(.unknown, ""))

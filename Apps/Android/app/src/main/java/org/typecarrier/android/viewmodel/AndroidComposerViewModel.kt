@@ -1539,7 +1539,7 @@ class AndroidComposerViewModel(
 
         val textToSend = state.text
         val payloadID = UUID.randomUUID().toString().uppercase()
-        val frontApp = state.deliveryTarget?.takeIf { it.state != CarrierDeliveryTarget.State.Locked }
+        val frontApp = state.deliveryTarget?.takeIf { it.deliveredAppName != null }
         val now = Instant.now().toString()
         val record = AndroidCarrierRecord(
             id = UUID.randomUUID().toString(),
@@ -1551,7 +1551,6 @@ class AndroidComposerViewModel(
             updatedAt = now,
             detail = CarrierCopy.Sender.deliveryQueued,
             targetDeviceName = liveTarget?.name,
-            // On a locked Mac nothing is in front to paste into.
             targetAppName = frontApp?.appName,
             targetBundleIdentifier = frontApp?.bundleIdentifier,
         )

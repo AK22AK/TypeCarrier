@@ -26,12 +26,13 @@ public struct DeliveryTarget: Codable, Equatable, Sendable {
         self.bundleIdentifier = bundleIdentifier
     }
 
-    /// The app to name once a text was delivered, or nil when it surely did not land in one: the
-    /// phone only knows that the receiver has the text, so it must not claim more.
+    /// The app a sent text went to, for the delivered notice and the history. It is named even when
+    /// the focus was not in a text field: the person was told before sending. Nil when the receiver
+    /// is locked, with nothing in front to paste into, or reports no app.
     public var deliveredAppName: String? {
         switch state {
-        case .locked, .secureField, .notEditable: nil
-        case .editable, .unknown: appName.flatMap { $0.isEmpty ? nil : $0 }
+        case .locked: nil
+        case .editable, .unknown, .notEditable, .secureField: appName.flatMap { $0.isEmpty ? nil : $0 }
         }
     }
 }

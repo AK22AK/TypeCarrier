@@ -968,9 +968,8 @@ final class ComposerStore: ObservableObject {
             updatedAt: now,
             detail: CarrierCopy.Sender.deliveryQueued,
             targetDeviceName: target.displayName,
-            // On a locked Mac nothing is in front to paste into.
-            targetAppName: deliveryTarget?.state == .locked ? nil : deliveryTarget?.appName,
-            targetBundleIdentifier: deliveryTarget?.state == .locked ? nil : deliveryTarget?.bundleIdentifier
+            targetAppName: deliveryTarget?.deliveredAppName,
+            targetBundleIdentifier: deliveryTarget?.deliveredAppName == nil ? nil : deliveryTarget?.bundleIdentifier
         )
 
         guard let recordStore else {

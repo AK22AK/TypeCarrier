@@ -135,12 +135,12 @@ class AndroidComposerViewModelTest {
     }
 
     @Test
-    fun deliveredNoticeNamesTheAppUnlessTheTextSurelyDidNotLand() = runBlocking {
+    fun deliveredNoticeAndRecordNameTheAppUnlessLocked() = runBlocking {
         val states = listOf(
             CarrierDeliveryTarget.State.Editable to "微信",
             CarrierDeliveryTarget.State.Unknown to "微信",
-            CarrierDeliveryTarget.State.NotEditable to null,
-            CarrierDeliveryTarget.State.SecureField to null,
+            CarrierDeliveryTarget.State.NotEditable to "微信",
+            CarrierDeliveryTarget.State.SecureField to "微信",
             CarrierDeliveryTarget.State.Locked to null,
         )
         val repository = FakeAndroidCarrierRepository().apply { hasTrustToken = true }
@@ -152,12 +152,15 @@ class AndroidComposerViewModelTest {
 
         for ((state, _) in states) {
             repository.mutableReceiverTargets.value = mapOf(repository.mac.id to CarrierDeliveryTarget(state, "微信"))
-            viewModel.updateText("hello")
-            viewModel.send().join()
+            viewModel.updateText(state.name)
+            // Confirmed, as the person does when told that the text may not land.
+            viewModel.send(targetConfirmed = true).join()
         }
         collecting.cancel()
 
         assertEquals(states.map { it.second }, notices.map { it.app })
+        val records = viewModel.uiState.value.outgoingHistory.associate { it.text to it.targetAppName }
+        assertEquals(states.associate { it.first.name to it.second }, records)
     }
 
     @Test
