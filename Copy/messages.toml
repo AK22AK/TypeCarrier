@@ -170,6 +170,10 @@ text = "改为 {device}"
 note = "输入状态感知打开、发送目标确定接不住文本（红色感叹号）时，确认弹窗里代替 send.confirmTargetSend 的按钮：照样发给当前目标。远程桌面这类应用会被判为不在输入框，实际能收，所以总要留这个按钮。"
 text = "仍然发送"
 
+[sender.send.confirmTargetCancel]
+note = "发送目标确认弹窗里最后一个按钮：不发送、保留文字，和点弹窗外面一样。"
+text = "取消"
+
 [sender.send.holdLocked]
 note = "确认弹窗标题下面一行，柔和红色，前面一个感叹号：输入状态感知打开、点发送时目标 Mac 已锁屏。标题已写出设备名，这里不再写。"
 text = "已锁屏"

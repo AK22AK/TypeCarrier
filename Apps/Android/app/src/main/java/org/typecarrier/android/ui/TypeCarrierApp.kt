@@ -527,6 +527,8 @@ private fun SendTargetConfirmationDialog(
                     Spacer(Modifier.height(8.dp))
                     ConfirmationChoice(CarrierCopy.Sender.sendConfirmTargetSwitch(mac.name)) { onPick(mac) }
                 }
+                Spacer(Modifier.height(8.dp))
+                ConfirmationChoice(CarrierCopy.Sender.sendConfirmTargetCancel, onClick = onDismiss)
             }
         }
     }

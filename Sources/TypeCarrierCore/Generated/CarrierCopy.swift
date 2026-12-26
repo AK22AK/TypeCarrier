@@ -147,6 +147,10 @@ public enum CarrierCopy {
         /// Key: sender.send.confirmTargetSendAnyway
         public static let sendConfirmTargetSendAnyway = "仍然发送"
 
+        /// 发送目标确认弹窗里最后一个按钮：不发送、保留文字，和点弹窗外面一样。
+        /// Key: sender.send.confirmTargetCancel
+        public static let sendConfirmTargetCancel = "取消"
+
         /// 确认弹窗标题下面一行，柔和红色，前面一个感叹号：输入状态感知打开、点发送时目标 Mac 已锁屏。标题已写出设备名，这里不再写。
         /// Key: sender.send.holdLocked
         public static let sendHoldLocked = "已锁屏"

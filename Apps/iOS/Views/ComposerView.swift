@@ -115,17 +115,14 @@ struct ComposerView: View {
             await requestInitialEditorFocusIfNeeded()
         }
         .overlay {
-            if let request = store.targetConfirmationRequest {
-                SendTargetConfirmationCard(
-                    request: request,
-                    current: store.selectedTarget,
-                    others: store.connectedReceivers.filter { $0.id != store.selectedTarget?.id },
-                    label: receiverLabel,
-                    onPick: { store.confirmSend(to: $0, request: request) },
-                    onCancel: { store.targetConfirmationRequest = nil }
-                )
-                .transition(.opacity.combined(with: .scale(scale: 0.96)))
-            }
+            SendTargetConfirmationOverlay(
+                request: store.targetConfirmationRequest,
+                current: store.selectedTarget,
+                others: store.connectedReceivers.filter { $0.id != store.selectedTarget?.id },
+                label: receiverLabel,
+                onPick: { store.confirmSend(to: $0, request: $1) },
+                onCancel: { store.targetConfirmationRequest = nil }
+            )
         }
         .animation(.easeOut(duration: 0.18), value: store.targetConfirmationRequest)
         .alert(
@@ -1184,44 +1181,51 @@ struct ComposerView: View {
 /// A small card in the middle of the screen (not of the space above the keyboard), moved up only
 /// when the keyboard would cover it; sized like a system popover. Only the device name is emphasized: on a line of its own, in bold. The buttons
 /// are alike; their text decides.
-private struct SendTargetConfirmationCard: View {
-    let request: TargetConfirmationRequest
+///
+/// Always in the view tree, showing nothing without a request. The transitions belong to the dimming
+/// and the card, never to the whole: a scale around the whole hides the safe area from it while it
+/// runs, so the card would sit in the wrong place and jump when it ends.
+private struct SendTargetConfirmationOverlay: View {
+    let request: TargetConfirmationRequest?
     let current: CarrierPeer?
     let others: [CarrierPeer]
     let label: (CarrierPeer) -> String
-    let onPick: (CarrierPeer) -> Void
+    let onPick: (CarrierPeer, TargetConfirmationRequest) -> Void
     let onCancel: () -> Void
 
-    @State private var cardHeight: CGFloat = 0
-
     var body: some View {
-        ZStack {
-            Color.black.opacity(0.25)
+        GeometryReader { proxy in
+            ZStack {
+                ZStack {
+                    // Keeps this layer full size, so the dimming only fades.
+                    Color.clear.allowsHitTesting(false)
+                    if request != nil {
+                        Color.black.opacity(0.25)
+                            .onTapGesture(perform: onCancel)
+                            .accessibilityHidden(true)
+                            .transition(.opacity)
+                    }
+                }
                 .ignoresSafeArea()
-                .onTapGesture(perform: onCancel)
-                .accessibilityLabel("取消")
-                .accessibilityAddTraits(.isButton)
 
-            // In the middle of the screen; moved up only as far as needed to clear the keyboard.
-            GeometryReader { proxy in
-                let screenMiddle = (proxy.size.height + proxy.safeAreaInsets.top + proxy.safeAreaInsets.bottom) / 2
-                    - proxy.safeAreaInsets.top
-                let lowestMiddle = proxy.size.height - cardHeight / 2 - 12
-                // Wider than a system popover so long device names have room, with 24pt to each edge.
-                card(width: min(proxy.size.width - 48, 340))
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { cardHeight = $0 }
-                    .position(x: proxy.size.width / 2, y: min(screenMiddle, lowestMiddle))
+                ConfirmationCardPlacement(safeArea: proxy.safeAreaInsets) {
+                    if let request {
+                        // Wider than a system popover so long device names have room, with 24pt to each edge.
+                        card(request, width: min(proxy.size.width - 48, 340))
+                            .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                    }
+                }
             }
         }
     }
 
-    private func card(width: CGFloat) -> some View {
+    private func card(_ request: TargetConfirmationRequest, width: CGFloat) -> some View {
         // Text widths inside the card: its 20pt padding, and in a button also the button's 16pt.
         let titleWidth = width - 40
         let choiceWidth = titleWidth - 32
         return VStack(spacing: 16) {
             VStack(spacing: 10) {
-                title(width: titleWidth)
+                title(request, width: titleWidth)
                 if let message = request.wontLandMessage {
                     Label(message, systemImage: SendReadiness.wontLandSymbol)
                         .font(.subheadline)
@@ -1230,11 +1234,12 @@ private struct SendTargetConfirmationCard: View {
             }
             VStack(spacing: 8) {
                 if let current {
-                    choice(request.sendTitle, width: choiceWidth) { onPick(current) }
+                    choice(request.sendTitle, width: choiceWidth) { onPick(current, request) }
                 }
                 ForEach(others) { peer in
-                    choice(CarrierCopy.Sender.sendConfirmTargetSwitch(device: label(peer)), width: choiceWidth) { onPick(peer) }
+                    choice(CarrierCopy.Sender.sendConfirmTargetSwitch(device: label(peer)), width: choiceWidth) { onPick(peer, request) }
                 }
+                choice(CarrierCopy.Sender.sendConfirmTargetCancel, width: choiceWidth, action: onCancel)
             }
         }
         .padding(.horizontal, 20)
@@ -1259,7 +1264,7 @@ private struct SendTargetConfirmationCard: View {
 
     /// The copy is one sentence with the device in it; the device goes on a line of its own, and
     /// so does what follows it (“并回车”).
-    private func title(width: CGFloat) -> some View {
+    private func title(_ request: TargetConfirmationRequest, width: CGFloat) -> some View {
         let device = current.map(label) ?? ""
         let marker = "\u{0}"
         let parts = request.title(device: marker).components(separatedBy: marker)
@@ -1282,6 +1287,28 @@ private struct SendTargetConfirmationCard: View {
     /// Title 3 in bold, as UIKit draws it, so it can be measured.
     private static var deviceFont: UIFont {
         .systemFont(ofSize: UIFont.preferredFont(forTextStyle: .title3).pointSize, weight: .bold)
+    }
+}
+
+/// Puts the card in the middle of the screen, moved up only as far as needed to clear the keyboard.
+/// A layout, so the card's height is known before it is first drawn.
+private struct ConfirmationCardPlacement: Layout {
+    let safeArea: EdgeInsets
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        proposal.replacingUnspecifiedDimensions()
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let screenMiddle = (bounds.height + safeArea.top + safeArea.bottom) / 2 - safeArea.top
+        for subview in subviews {
+            let lowestMiddle = bounds.height - subview.sizeThatFits(.unspecified).height / 2 - 12
+            subview.place(
+                at: CGPoint(x: bounds.midX, y: bounds.minY + min(screenMiddle, lowestMiddle)),
+                anchor: .center,
+                proposal: .unspecified
+            )
+        }
     }
 }
 
