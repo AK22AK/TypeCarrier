@@ -43,6 +43,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -124,9 +125,6 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MenuDefaults
-import androidx.compose.material3.SwipeToDismissBox
-import androidx.compose.material3.SwipeToDismissBoxValue
-import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalIconButton
@@ -136,7 +134,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -155,6 +152,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -238,6 +236,7 @@ import org.typecarrier.android.viewmodel.canRetryFromHeader
 import org.typecarrier.android.viewmodel.AndroidSelfCheckFinding
 import org.typecarrier.android.viewmodel.AndroidSelfCheckSeverity
 import org.typecarrier.android.viewmodel.AndroidOperationNotice
+import org.typecarrier.android.viewmodel.AndroidRecordLoad
 import org.typecarrier.android.viewmodel.AndroidSendState
 import org.typecarrier.android.viewmodel.AndroidTargetConfirmation
 import org.typecarrier.android.viewmodel.AndroidSendReadiness
@@ -270,6 +269,15 @@ fun TypeCarrierApp(viewModel: AndroidComposerViewModel) {
     val clipboard = LocalClipboardManager.current
     val navController = rememberNavController()
     var shouldApplyLaunchFocus by remember { mutableStateOf(true) }
+    // A record was put into the editor: the home screen comes back with the keyboard open.
+    var focusesEditorOnReturn by remember { mutableStateOf(false) }
+    val showEditor = {
+        focusesEditorOnReturn = true
+        navController.popBackStack(AppRoutes.Home, inclusive = false)
+        Unit
+    }
+    /** Puts a draft or a sent text into the editor to work on it there. */
+    val edit = { record: AndroidCarrierRecord -> if (viewModel.loadIntoEditor(record)) showEditor() }
     // Read once: the first connection turns the setting on for later launches, not this one.
     val launchesIntoInputMode = remember { viewModel.uiState.value.launchesIntoInputMode }
 
@@ -333,8 +341,11 @@ fun TypeCarrierApp(viewModel: AndroidComposerViewModel) {
             composable(AppRoutes.Home) {
                 HomeScreen(
                 state = state,
-                    shouldAutoFocusEditor = launchesIntoInputMode && shouldApplyLaunchFocus,
-                    onEditorAutoFocusConsumed = { shouldApplyLaunchFocus = false },
+                    shouldAutoFocusEditor = focusesEditorOnReturn || (launchesIntoInputMode && shouldApplyLaunchFocus),
+                    onEditorAutoFocusConsumed = {
+                        shouldApplyLaunchFocus = false
+                        focusesEditorOnReturn = false
+                    },
                 onRefresh = viewModel::retryFromHeader,
                     onOpenDevices = { navController.navigate(AppRoutes.Devices) },
                     onOpenHistory = { navController.navigate(AppRoutes.History) },
@@ -368,7 +379,9 @@ fun TypeCarrierApp(viewModel: AndroidComposerViewModel) {
                 onOpenRecord = {
                         navController.navigate(AppRoutes.detail(it.id))
                 },
+                onEdit = edit,
                 onDelete = viewModel::delete,
+                operationNotices = viewModel.operationNotices,
                 onClearDrafts = viewModel::deleteAllDrafts,
                 onClearHistory = viewModel::deleteAllOutgoingHistory,
                 )
@@ -431,7 +444,12 @@ fun TypeCarrierApp(viewModel: AndroidComposerViewModel) {
                 arguments = listOf(navArgument("recordId") { type = NavType.StringType }),
             ) { backStackEntry ->
                 val recordID = backStackEntry.arguments?.getString("recordId")
-                val record = state.records.firstOrNull { it.id == recordID }
+                // The live record: a receipt may arrive while it is open. The last one stays while the
+                // page closes after it left the list.
+                val live = state.records.firstOrNull { it.id == recordID }
+                var lastShown by remember(recordID) { mutableStateOf(live) }
+                SideEffect { if (live != null) lastShown = live }
+                val record = live ?: lastShown
                 if (record == null) {
                     LaunchedEffect(recordID) {
                         navController.popBackStack()
@@ -440,25 +458,39 @@ fun TypeCarrierApp(viewModel: AndroidComposerViewModel) {
                     RecordDetailScreen(
                         record = record,
                         onBack = { navController.popBackStack() },
-                        onLoadIntoEditor = {
-                            viewModel.updateText(forRecord = record, text = it)
-                            viewModel.loadIntoEditor(record.copy(text = it))
-                            navController.popBackStack(AppRoutes.Home, inclusive = false)
+                        onEdit = { edit(record) },
+                        onCopy = {
+                            clipboard.setText(AnnotatedString(record.text))
+                            viewModel.noticeCopied()
                         },
-                        onSendAgain = {
-                            viewModel.updateText(forRecord = record, text = it)
-                            viewModel.send(record.copy(text = it))
-                            navController.popBackStack(AppRoutes.Home, inclusive = false)
-                        },
-                        onCopy = { clipboard.setText(AnnotatedString(it)) },
                         onDelete = {
-                            viewModel.delete(record)
                             navController.popBackStack()
+                            viewModel.delete(record)
                         },
+                        operationNotices = viewModel.operationNotices,
                     )
                 }
             }
         }
+    }
+
+    state.recordToLoad?.let { load ->
+        EditorNotEmptyDialog(
+            load = load,
+            onSaveAndReplace = { if (viewModel.saveDraftAndLoad(load.record)) showEditor() },
+            onAppend = { if (viewModel.appendToEditor(load.record)) showEditor() },
+            onReplace = { if (viewModel.replaceEditorText(load.record)) showEditor() },
+            onDismiss = viewModel::cancelLoading,
+        )
+    }
+
+    if (state.showsDraftsFull) {
+        AlertDialog(
+            onDismissRequest = viewModel::dismissDraftsFull,
+            confirmButton = { TextButton(onClick = viewModel::dismissDraftsFull) { Text("好") } },
+            title = { Text("草稿箱已满") },
+            text = { Text("请先处理或删除一些草稿，再保存新的草稿。") },
+        )
     }
 
     state.targetConfirmation?.let { request ->
@@ -534,13 +566,58 @@ private fun SendTargetConfirmationDialog(
     }
 }
 
+/**
+ * Same as iOS: the editor already holds other text when a record is put into it. Shows that text in
+ * at most two lines and lets the person choose what happens to it.
+ */
 @Composable
-private fun ConfirmationChoice(text: String, onClick: () -> Unit) {
+private fun EditorNotEmptyDialog(
+    load: AndroidRecordLoad,
+    onSaveAndReplace: () -> Unit,
+    onAppend: () -> Unit,
+    onReplace: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(
+            shape = RoundedCornerShape(28.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            modifier = Modifier.padding(horizontal = 24.dp).widthIn(max = 340.dp).fillMaxWidth(),
+        ) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 22.dp, bottom = 20.dp),
+            ) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 8.dp),
+                ) {
+                    Text(CarrierCopy.Sender.reuseTitle, style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        // Line breaks would use up the two lines.
+                        remember(load) { load.editorText.take(300).trim().replace(Regex("\\s+"), " ") },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                ConfirmationChoice(CarrierCopy.Sender.reuseSaveAndReplace, onClick = onSaveAndReplace)
+                ConfirmationChoice(CarrierCopy.Sender.reuseAppend, onClick = onAppend)
+                ConfirmationChoice(CarrierCopy.Sender.reuseReplace, color = StatusLevel.Error.color, onClick = onReplace)
+                ConfirmationChoice("取消", onClick = onDismiss)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConfirmationChoice(text: String, color: Color = MaterialTheme.colorScheme.onSurface, onClick: () -> Unit) {
     FilledTonalButton(
         onClick = onClick,
         colors = ButtonDefaults.filledTonalButtonColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-            contentColor = MaterialTheme.colorScheme.onSurface,
+            contentColor = color,
         ),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
         modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
@@ -1572,6 +1649,11 @@ private fun EditorPanel(
     var lastReportedText by remember(state.text) { mutableStateOf(state.text) }
     LaunchedEffect(shouldAutoFocus) {
         if (shouldAutoFocus) {
+            // Go on writing after the text, wherever the cursor was in the one before.
+            val end = TextRange(state.text.length)
+            fieldValueState = TextFieldValue(state.text, end)
+            savedSelectionStart = end.start
+            savedSelectionEnd = end.end
             focusRequester.requestFocus()
             onAutoFocusConsumed()
         }
@@ -1743,19 +1825,8 @@ private fun Footer(
 ) {
     // A short notice floats above the footer for a moment, moving with it when the keyboard
     // opens, like the iOS one. The system Toast can't be placed, so it would cover the keyboard.
-    var shortNotice by remember { mutableStateOf<ShortNoticeRequest?>(null) }
-    LaunchedEffect(shortNotice) {
-        if (shortNotice != null) {
-            delay(SHORT_NOTICE_MILLIS)
-            shortNotice = null
-        }
-    }
     // Sent and draft saved are confirmed here; the send button only ever reads 发送 or 发送中.
-    LaunchedEffect(operationNotices) {
-        operationNotices.collect { notice ->
-            shortNotice = ShortNoticeRequest(notice.text, notice.highlight)
-        }
-    }
+    var shortNotice by rememberShortNotice(operationNotices)
 
     Box(modifier = Modifier.fillMaxWidth()) {
         // Draft sits on its own at the start, apart from Send; the screen toggle sits beside Send.
@@ -1791,26 +1862,35 @@ private fun Footer(
                 onSend = onSend,
             )
         }
-        shortNotice?.let { request ->
-            ShortNotice(
-                text = request.text,
-                highlight = request.highlight,
-                // Centred 14dp above the buttons, without taking layout space. The buttons are 40dp
-                // tall but the row is 48dp (the minimum touch target), so their tops sit 4dp lower.
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .layout { measurable, constraints ->
-                        val placeable = measurable.measure(constraints.copy(minWidth = 0, minHeight = 0))
-                        layout(0, 0) {
-                            placeable.place(-placeable.width / 2, -placeable.height - 10.dp.roundToPx())
-                        }
-                    },
-            )
-        }
+        // 14dp above the buttons: they are 40dp tall but the row is 48dp (the minimum touch
+        // target), so their tops sit 4dp lower.
+        shortNotice?.let { ShortNotice(it.text, it.highlight, Modifier.align(Alignment.TopCenter).floatingAbove(10.dp)) }
     }
 }
 
 private const val SHORT_NOTICE_MILLIS = 2_000L
+
+/** The notice to show now: the latest of [notices], or one set by the page itself, for a moment. */
+@Composable
+private fun rememberShortNotice(notices: Flow<AndroidOperationNotice>): MutableState<ShortNoticeRequest?> {
+    val shown = remember { mutableStateOf<ShortNoticeRequest?>(null) }
+    LaunchedEffect(shown.value) {
+        if (shown.value != null) {
+            delay(SHORT_NOTICE_MILLIS)
+            shown.value = null
+        }
+    }
+    LaunchedEffect(notices) {
+        notices.collect { shown.value = ShortNoticeRequest(it.text, it.highlight) }
+    }
+    return shown
+}
+
+/** Centred [gap] above the top edge it is aligned to, without taking layout space. */
+private fun Modifier.floatingAbove(gap: Dp): Modifier = layout { measurable, constraints ->
+    val placeable = measurable.measure(constraints.copy(minWidth = 0, minHeight = 0))
+    layout(0, 0) { placeable.place(-placeable.width / 2, -placeable.height - gap.roundToPx()) }
+}
 
 /** A new instance per tap, so tapping again restarts the timer even with the same text. */
 private class ShortNoticeRequest(val text: String, val highlight: String? = null)
@@ -2103,7 +2183,9 @@ private fun HistoryScreen(
     state: AndroidComposerUiState,
     onBack: () -> Unit,
     onOpenRecord: (AndroidCarrierRecord) -> Unit,
+    onEdit: (AndroidCarrierRecord) -> Unit,
     onDelete: (AndroidCarrierRecord) -> Unit,
+    operationNotices: Flow<AndroidOperationNotice>,
     onClearDrafts: () -> Unit,
     onClearHistory: () -> Unit,
 ) {
@@ -2204,6 +2286,7 @@ private fun HistoryScreen(
                     sections = results,
                     listState = resultsState,
                     onOpenRecord = onOpenRecord,
+                    onEdit = onEdit,
                     onDelete = onDelete,
                 )
             } else if (sections.isEmpty()) {
@@ -2211,6 +2294,7 @@ private fun HistoryScreen(
                     EmptyState(icon = AppIcons.History, title = "暂无记录")
                 }
             } else {
+                val openRow = rememberOpenRow(listState)
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
@@ -2223,7 +2307,9 @@ private fun HistoryScreen(
                                 record = record,
                                 place = RowPlace(isFirst = index == 0, isLast = index == section.itemCount - 2),
                                 search = search,
+                                openRow = openRow,
                                 onOpen = { onOpenRecord(record) },
+                                onEdit = { onEdit(record) },
                                 onDelete = { onDelete(record) },
                             )
                         }
@@ -2234,6 +2320,11 @@ private fun HistoryScreen(
                         }
                     }
                 }
+            }
+
+            val shortNotice by rememberShortNotice(operationNotices)
+            shortNotice?.let {
+                ShortNotice(it.text, it.highlight, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 24.dp))
             }
 
             HistorySearchBar(
@@ -2368,8 +2459,10 @@ private fun HistorySearchResults(
     sections: List<HistorySection>,
     listState: LazyListState,
     onOpenRecord: (AndroidCarrierRecord) -> Unit,
+    onEdit: (AndroidCarrierRecord) -> Unit,
     onDelete: (AndroidCarrierRecord) -> Unit,
 ) {
+    val openRow = rememberOpenRow(listState)
     val focusManager = LocalFocusManager.current
     // Scrolling the results hides the keyboard, as on iOS.
     LaunchedEffect(listState.isScrollInProgress) {
@@ -2393,7 +2486,9 @@ private fun HistorySearchResults(
                     record = record,
                     place = RowPlace(isFirst = index == 0, isLast = index == records.lastIndex),
                     search = search,
+                    openRow = openRow,
                     onOpen = { onOpenRecord(record) },
+                    onEdit = { onEdit(record) },
                     onDelete = { onDelete(record) },
                 )
             }
@@ -2518,37 +2613,45 @@ private data class RowPlace(val isFirst: Boolean, val isLast: Boolean) {
         }
 }
 
-/** Same as iOS: swipe toward the start to delete; the row itself only opens the detail. */
+/** The one row whose swipe actions show, by record ID; scrolling closes it. */
 @Composable
-private fun RecordRow(record: AndroidCarrierRecord, place: RowPlace, search: RecordSearch, onOpen: () -> Unit, onDelete: () -> Unit) {
-    val dismissState = rememberSwipeToDismissBoxState()
-    val isSwiping by remember {
-        derivedStateOf { dismissState.dismissDirection != SwipeToDismissBoxValue.Settled }
+private fun rememberOpenRow(listState: LazyListState): MutableState<String?> {
+    val openRow = remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(listState.isScrollInProgress) {
+        if (listState.isScrollInProgress) openRow.value = null
     }
-    SwipeToDismissBox(
-        state = dismissState,
-        enableDismissFromStartToEnd = false,
-        onDismiss = { value -> if (value == SwipeToDismissBoxValue.EndToStart) onDelete() },
-        modifier = Modifier.clip(place.shape),
-        backgroundContent = {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    // Only while swiping: at rest it would show through at the rounded corners.
-                    .background(if (isSwiping) StatusLevel.Error.color else Color.Transparent)
-                    .padding(horizontal = 22.dp),
-                contentAlignment = Alignment.CenterEnd,
-            ) {
-                Text("删除", color = Color.White, style = MaterialTheme.typography.labelLarge)
-            }
+    return openRow
+}
+
+/** Same as iOS: tapping opens the detail; swiping toward the start offers the detail's main action and delete. */
+@Composable
+private fun RecordRow(
+    record: AndroidCarrierRecord,
+    place: RowPlace,
+    search: RecordSearch,
+    openRow: MutableState<String?>,
+    onOpen: () -> Unit,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    SwipeActionsRow(
+        action = SwipeAction(record.editTitle, AppIcons.Edit, MaterialTheme.colorScheme.primary, onEdit),
+        last = SwipeAction("删除", AppIcons.Delete, StatusLevel.Error.color, onDelete),
+        isOpen = openRow.value == record.id,
+        onOpenChange = { isOpen ->
+            if (isOpen) openRow.value = record.id else if (openRow.value == record.id) openRow.value = null
         },
+        modifier = Modifier.clip(place.shape),
     ) {
-        RecordRowContent(record = record, place = place, search = search, onOpen = onOpen, onDelete = onDelete)
+        RecordRowContent(record = record, place = place, search = search, onOpen = onOpen, onEdit = onEdit, onDelete = onDelete)
     }
 }
 
+private val AndroidCarrierRecord.editTitle: String
+    get() = if (kind == AndroidRecordKind.Draft) CarrierCopy.Sender.reuseContinueDraft else CarrierCopy.Sender.reuseEditAgain
+
 @Composable
-private fun RecordRowContent(record: AndroidCarrierRecord, place: RowPlace, search: RecordSearch, onOpen: () -> Unit, onDelete: () -> Unit) {
+private fun RecordRowContent(record: AndroidCarrierRecord, place: RowPlace, search: RecordSearch, onOpen: () -> Unit, onEdit: () -> Unit, onDelete: () -> Unit) {
     // While searching, the matches are highlighted and the row starts near the first one.
     val highlight = MaterialTheme.colorScheme.primaryContainer
     val text = remember(record.text, search, highlight) {
@@ -2563,7 +2666,10 @@ private fun RecordRowContent(record: AndroidCarrierRecord, place: RowPlace, sear
             .fillMaxWidth()
             .clickable(onClick = onOpen)
             .semantics {
-                customActions = listOf(CustomAccessibilityAction("删除") { onDelete(); true })
+                customActions = listOf(
+                    CustomAccessibilityAction(record.editTitle) { onEdit(); true },
+                    CustomAccessibilityAction("删除") { onDelete(); true },
+                )
             },
         color = MaterialTheme.colorScheme.surface,
     ) {
@@ -2667,59 +2773,144 @@ private fun SettingsListItem(
     )
 }
 
+/**
+ * A draft or a sent record, read only: editing and sending happen only in the home editor, so a sent
+ * record keeps what was really sent. Same layout as iOS.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun RecordDetailScreen(
     record: AndroidCarrierRecord,
     onBack: () -> Unit,
-    onLoadIntoEditor: (String) -> Unit,
-    onSendAgain: (String) -> Unit,
-    onCopy: (String) -> Unit,
+    onEdit: () -> Unit,
+    onCopy: () -> Unit,
     onDelete: () -> Unit,
+    operationNotices: Flow<AndroidOperationNotice>,
 ) {
-    var editedText by remember(record.id) { mutableStateOf(record.text) }
-
-    ScreenScaffold(title = if (record.kind == AndroidRecordKind.Draft) "草稿" else "已发送文本", onBack = onBack) {
-        SectionCard {
-            OutlinedTextField(
-                value = editedText,
-                onValueChange = { editedText = it },
-                label = { Text("文本") },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(240.dp),
+    var menuOpen by remember { mutableStateOf(false) }
+    Scaffold(
+        topBar = {
+            TypeCarrierTopAppBar(
+                title = record.status.localizedText(),
+                subtitle = "${RecordTimeText.full(record.listDate)} · ${record.text.codePointCount(0, record.text.length)} 字",
+                onBack = onBack,
+                actions = {
+                    Box {
+                        IconButton(onClick = { menuOpen = true }) {
+                            Icon(AppIcons.More, contentDescription = "记录操作")
+                        }
+                        TypeCarrierMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }, align = MenuAlign.End) {
+                            DropdownMenuItem(
+                                text = { Text("删除") },
+                                leadingIcon = { Icon(AppIcons.Delete, contentDescription = null) },
+                                colors = MenuDefaults.itemColors(
+                                    textColor = MaterialTheme.colorScheme.error,
+                                    leadingIconColor = MaterialTheme.colorScheme.error,
+                                ),
+                                onClick = {
+                                    menuOpen = false
+                                    onDelete()
+                                },
+                            )
+                        }
+                    }
+                },
             )
+        },
+        containerColor = MaterialTheme.colorScheme.background,
+        modifier = Modifier.fillMaxSize(),
+    ) { innerPadding ->
+        Column(
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .padding(horizontal = 20.dp)
+                .padding(top = 8.dp, bottom = 18.dp),
+        ) {
+            if (record.status == AndroidRecordStatus.Failed) {
+                record.detail?.let { StatusNote(it, StatusLevel.Warning) }
+            }
+            if (record.kind == AndroidRecordKind.Outgoing) RecordTargetCard(record)
+            Surface(
+                shape = RoundedCornerShape(26.dp),
+                color = MaterialTheme.colorScheme.surface,
+                modifier = Modifier.fillMaxWidth().weight(1f),
+            ) {
+                SelectionContainer(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                    Text(
+                        record.text,
+                        style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 16.dp),
+                    )
+                }
+            }
+            Box(modifier = Modifier.fillMaxWidth()) {
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    RecordActionButton("复制", AppIcons.Copy, isMain = false, onClick = onCopy, modifier = Modifier.weight(1f))
+                    RecordActionButton(record.editTitle, AppIcons.Edit, isMain = true, onClick = onEdit, modifier = Modifier.weight(1f))
+                }
+                val shortNotice by rememberShortNotice(operationNotices)
+                shortNotice?.let { ShortNotice(it.text, it.highlight, Modifier.align(Alignment.TopCenter).floatingAbove(14.dp)) }
+            }
         }
+    }
+}
 
-        SectionCard {
-            SettingsListItem("类型", record.kind.localizedText())
-            HorizontalDivider()
-            SettingsListItem("状态", record.status.localizedText())
-            HorizontalDivider()
-            SettingsListItem("更新时间", record.updatedAt.toDisplayTime())
-            record.detail?.let {
-                HorizontalDivider()
-                SettingsListItem("详情", it)
+/** Where it went: the device, and the app in front there when it was sent. */
+@Composable
+private fun RecordTargetCard(record: AndroidCarrierRecord) {
+    Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = 2.dp)) {
+            RecordTargetLine(CarrierCopy.Sender.recordSentTo, record.targetDeviceName ?: CarrierCopy.Sender.recordTargetUnknown)
+            // A text that did not arrive was not pasted anywhere.
+            record.targetAppName?.takeIf { record.status != AndroidRecordStatus.Failed }?.let { app ->
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                RecordTargetLine(CarrierCopy.Sender.targetPasteInto, app) { TargetAppBadge(app, 20.dp) }
             }
         }
+    }
+}
 
-        SectionCard {
-            Button(onClick = { onLoadIntoEditor(editedText) }, modifier = Modifier.fillMaxWidth()) {
-                Icon(AppIcons.LoadIntoEditor, contentDescription = null)
-                Text("载入编辑器")
-            }
-            Button(onClick = { onSendAgain(editedText) }, enabled = CarrierPayloadPolicy.canSend(editedText), modifier = Modifier.fillMaxWidth()) {
-                Icon(AppIcons.Send, contentDescription = null)
-                Text("再次发送")
-            }
-            OutlinedButton(onClick = { onCopy(editedText) }, modifier = Modifier.fillMaxWidth()) {
-                Icon(AppIcons.Copy, contentDescription = null)
-                Text("复制")
-            }
-            OutlinedButton(onClick = onDelete, modifier = Modifier.fillMaxWidth()) {
-                Icon(AppIcons.Delete, contentDescription = null)
-                Text("删除")
-            }
-        }
+@Composable
+private fun RecordTargetLine(label: String, value: String, mark: @Composable () -> Unit = {}) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 42.dp),
+    ) {
+        Text(label, style = MaterialTheme.typography.bodyMedium)
+        Spacer(modifier = Modifier.weight(1f))
+        mark()
+        Text(
+            value,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.MiddleEllipsis,
+        )
+    }
+}
+
+/** Two of these share a row at the same size; the main one has the accent color. */
+@Composable
+private fun RecordActionButton(title: String, icon: ImageVector, isMain: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    Button(
+        onClick = onClick,
+        colors = if (isMain) {
+            ButtonDefaults.buttonColors()
+        } else {
+            ButtonDefaults.buttonColors(
+                containerColor = MaterialTheme.colorScheme.surface,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+            )
+        },
+        contentPadding = PaddingValues(horizontal = 12.dp),
+        modifier = modifier.height(52.dp),
+    ) {
+        Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp))
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold, maxLines = 1)
     }
 }
 
@@ -3281,13 +3472,6 @@ private fun sendButtonText(sendState: AndroidSendState): String =
     when (sendState) {
         AndroidSendState.Sending -> "发送中"
         else -> "发送"
-    }
-
-private fun AndroidRecordKind.localizedText(): String =
-    when (this) {
-        AndroidRecordKind.Draft -> "草稿"
-        AndroidRecordKind.Outgoing -> "已发送"
-        AndroidRecordKind.Incoming -> "已接收"
     }
 
 /** The list's status mark level, or null when the record needs none (delivered, draft). */

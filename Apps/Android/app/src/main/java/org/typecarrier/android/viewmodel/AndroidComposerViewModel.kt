@@ -12,9 +12,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.channels.BufferOverflow
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -22,7 +22,6 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -34,6 +33,7 @@ import org.typecarrier.android.domain.AndroidRecordKind
 import org.typecarrier.android.domain.AndroidRecordStatus
 import org.typecarrier.android.domain.CarrierPayloadPolicy
 import org.typecarrier.android.domain.EditorAutosaveSchedule
+import org.typecarrier.android.domain.EditorRecordLoad
 import org.typecarrier.android.domain.EditorTextReplacementPolicy
 import org.typecarrier.android.domain.NearbyReceivers
 import org.typecarrier.android.domain.ReceiverTargetPreference
@@ -121,7 +121,14 @@ data class AndroidComposerUiState(
     val pairedSearchEnded: Boolean = false,
     /** A send waiting for the person to confirm which receiver it goes to (see SendTargetConfirmation). */
     val targetConfirmation: AndroidTargetConfirmation? = null,
+    /** A record waiting for the person to choose what happens to the text already in the editor. */
+    val recordToLoad: AndroidRecordLoad? = null,
+    /** A draft could not be saved because there are already as many as allowed. */
+    val showsDraftsFull: Boolean = false,
 )
+
+/** [editorText] is the text in the editor when asked. */
+data class AndroidRecordLoad(val record: AndroidCarrierRecord, val editorText: String)
 
 /**
  * [wontLandReason] is set when input sensing knows the selected receiver cannot take the text: the
@@ -308,6 +315,10 @@ class AndroidComposerViewModel(
     private var searchHolds = 0
 
     private val textHistory = TextEditHistory()
+    /** The draft or sent record the editor text was loaded from. */
+    private var editorOrigin: AndroidCarrierRecord? = null
+    /** False once another text was loaded during a send: its receipt must not clear that text. */
+    private var pendingSendClearsEditor = true
     private var connectedMac: MacService? = null
     private var autoConnectAttemptedServiceIDs: Set<String> = emptySet()
     private var autoSelectedServiceID: String? = null
@@ -371,18 +382,18 @@ class AndroidComposerViewModel(
     )
     val uiState: StateFlow<AndroidComposerUiState> = _uiState
 
-    private val operationNoticeQueue = Channel<Pair<Long, AndroidOperationNotice>>(4, BufferOverflow.DROP_OLDEST)
+    private val latestNotice = MutableSharedFlow<Pair<Long, AndroidOperationNotice>>(replay = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     /**
      * One-line notices for an operation that just succeeded (sent, draft saved), shown above the
-     * footer for a moment. The send button itself only ever reads 发送 or 发送中. Queued, because
-     * sending again from a record happens just before the home screen is back to show them.
+     * footer for a moment. The send button itself only ever reads 发送 or 发送中. The latest one is
+     * replayed, because loading a record happens just before the home screen is back to show it.
      */
-    val operationNotices: Flow<AndroidOperationNotice> = operationNoticeQueue.receiveAsFlow()
+    val operationNotices: Flow<AndroidOperationNotice> = latestNotice
         .filter { (at, _) -> nowMillis() - at < NOTICE_WAIT_MILLIS }
         .map { it.second }
 
     private fun notify(notice: AndroidOperationNotice) {
-        operationNoticeQueue.trySend(nowMillis() to notice)
+        latestNotice.tryEmit(nowMillis() to notice)
     }
 
     /** A paired computer is never new or hidden, also after its pairing is removed. */
@@ -1144,6 +1155,11 @@ class AndroidComposerViewModel(
             return
         }
         recordDiagnostic("editor.copy", "Copied editor text.")
+        noticeCopied()
+    }
+
+    fun noticeCopied() {
+        notify(AndroidOperationNotice(CarrierCopy.Sender.noticeCopied))
     }
 
     /**
@@ -1522,6 +1538,7 @@ class AndroidComposerViewModel(
 
         val textToSend = state.text
         val payloadID = UUID.randomUUID().toString().uppercase()
+        val frontApp = state.deliveryTarget?.takeIf { it.state != CarrierDeliveryTarget.State.Locked }
         val now = Instant.now().toString()
         val record = AndroidCarrierRecord(
             id = UUID.randomUUID().toString(),
@@ -1532,10 +1549,15 @@ class AndroidComposerViewModel(
             createdAt = now,
             updatedAt = now,
             detail = CarrierCopy.Sender.deliveryQueued,
+            targetDeviceName = liveTarget?.name,
+            // On a locked Mac nothing is in front to paste into.
+            targetAppName = frontApp?.appName,
+            targetBundleIdentifier = frontApp?.bundleIdentifier,
         )
 
         recordStore.upsert(record)
         syncRecords()
+        pendingSendClearsEditor = true
         _uiState.update { it.copy(isBusy = true, sendState = AndroidSendState.Sending).withDerivedValues(repository) }
 
         val target = state.selectedMac ?: connectedMac
@@ -1562,9 +1584,13 @@ class AndroidComposerViewModel(
                     updatedAt = Instant.now().toString(),
                 ),
             )
+            val clearsEditor = pendingSendClearsEditor &&
+                (receipt == null || EditorTextReplacementPolicy.shouldClearEditorAfterDeliveryReceipt(receipt.pasteStatus))
+            if (clearsEditor) editorOrigin = null
+            if (pendingSendClearsEditor) textHistory.reset()
             _uiState.update {
                 it.copy(
-                    text = if (receipt == null || EditorTextReplacementPolicy.shouldClearEditorAfterDeliveryReceipt(receipt.pasteStatus)) "" else it.text,
+                    text = if (clearsEditor) "" else it.text,
                     isBusy = false,
                     sendState = AndroidSendState.Idle,
                     connectionFailureMessage = null,
@@ -1577,7 +1603,6 @@ class AndroidComposerViewModel(
                     else -> AndroidOperationNotice(CarrierCopy.Sender.noticeDelivered(target.name), highlight = target.name)
                 },
             )
-            textHistory.reset()
             recordDiagnostic("send.succeeded", detail)
         }.onFailure { error ->
             val message = when (error) {
@@ -1619,22 +1644,12 @@ class AndroidComposerViewModel(
         }
 
         if (state.draftCount >= maximumDraftCount) {
-            failSend("请先处理或删除一些草稿，再保存新的草稿。")
+            _uiState.update { it.copy(showsDraftsFull = true) }
             return@launch
         }
 
-        val now = Instant.now().toString()
-        recordStore.upsert(
-            AndroidCarrierRecord(
-                id = UUID.randomUUID().toString(),
-                kind = AndroidRecordKind.Draft,
-                status = AndroidRecordStatus.Draft,
-                text = state.text,
-                createdAt = now,
-                updatedAt = now,
-                detail = "已保存草稿",
-            ),
-        )
+        recordStore.upsert(EditorRecordLoad.draft(state.text, origin = null))
+        editorOrigin = null
         val nextText = if (EditorTextReplacementPolicy.shouldClearEditorAfterDraftSave(succeeded = true)) "" else state.text
         textHistory.reset()
         _uiState.update {
@@ -1645,26 +1660,76 @@ class AndroidComposerViewModel(
         recordDiagnostic("draft.saved", "Saved draft.")
     }
 
-    fun loadIntoEditor(record: AndroidCarrierRecord) {
-        textHistory.reset()
-        _uiState.update {
-            it.copy(text = record.text, sendState = AndroidSendState.Idle).withDerivedValues(repository)
+    /**
+     * Puts a draft or a sent record into the editor. Returns whether it is there now; otherwise
+     * `recordToLoad` waits for the person to choose, or a message says why not.
+     */
+    fun loadIntoEditor(record: AndroidCarrierRecord): Boolean {
+        val state = _uiState.value
+        if (EditorRecordLoad.asksFirst(state.text, loading = record.text, isSending = state.sendState == AndroidSendState.Sending)) {
+            _uiState.update { it.copy(recordToLoad = AndroidRecordLoad(record, state.text)) }
+            return false
         }
+        return replaceEditor(record)
     }
 
-    fun send(record: AndroidCarrierRecord): Job {
-        loadIntoEditor(record)
-        return send()
+    fun cancelLoading() {
+        _uiState.update { it.copy(recordToLoad = null) }
     }
 
-    fun updateText(forRecord: AndroidCarrierRecord, text: String) {
-        updateRecord(
-            forRecord.copy(
-                text = text,
-                updatedAt = Instant.now().toString(),
-                detail = if (forRecord.kind == AndroidRecordKind.Draft) "已更新草稿" else "已编辑历史文本",
-            ),
-        )
+    fun dismissDraftsFull() {
+        _uiState.update { it.copy(showsDraftsFull = false) }
+    }
+
+    /** Saves the editor text as a draft, then loads the record. */
+    fun saveDraftAndLoad(record: AndroidCarrierRecord): Boolean {
+        cancelLoading()
+        if (!replaceEditor(record, keeping = EditorRecordLoad.draft(_uiState.value.text, origin = editorOrigin))) return false
+        notify(AndroidOperationNotice(CarrierCopy.Sender.noticeDraftSaved))
+        return true
+    }
+
+    /** Loads the record and drops the editor text. Undo brings that text back. */
+    fun replaceEditorText(record: AndroidCarrierRecord): Boolean {
+        cancelLoading()
+        return replaceEditor(record, canUndo = true)
+    }
+
+    /** Adds the record after the editor text. */
+    fun appendToEditor(record: AndroidCarrierRecord): Boolean {
+        cancelLoading()
+        if (!exchangeDraft(taking = record, keeping = null)) return false
+        // An ordinary edit, so it can be undone.
+        updateText(EditorRecordLoad.appending(record.text, _uiState.value.text))
+        editorOrigin = null
+        saveEditorTextNow()
+        return true
+    }
+
+    private fun replaceEditor(record: AndroidCarrierRecord, keeping: AndroidCarrierRecord? = null, canUndo: Boolean = false): Boolean {
+        if (!exchangeDraft(taking = record, keeping = keeping)) return false
+        if (canUndo) textHistory.recordChange(from = _uiState.value.text, to = record.text) else textHistory.reset()
+        editorOrigin = record
+        val isSending = _uiState.value.sendState == AndroidSendState.Sending
+        if (isSending) pendingSendClearsEditor = false
+        _uiState.update {
+            it.copy(text = record.text, sendState = if (isSending) it.sendState else AndroidSendState.Idle).withDerivedValues(repository)
+        }
+        // The draft is no longer on disk, so its text must be.
+        saveEditorTextNow()
+        return true
+    }
+
+    /** Takes a loaded draft out of the drafts and puts [keeping] in. Changes nothing when it fails. */
+    private fun exchangeDraft(taking: AndroidCarrierRecord, keeping: AndroidCarrierRecord?): Boolean {
+        val removing = taking.id.takeIf { taking.kind == AndroidRecordKind.Draft }
+        val exchanged = runCatching { recordStore.exchangeDraft(removing, keeping, maximumDraftCount) }.getOrElse {
+            notify(AndroidOperationNotice(CarrierCopy.Sender.noticeDraftSaveFailed))
+            recordDiagnostic("draft.exchangeFailed", "${it.javaClass.simpleName}: ${it.localizedMessage}")
+            return false
+        }
+        if (exchanged) syncRecords() else _uiState.update { it.copy(showsDraftsFull = true) }
+        return exchanged
     }
 
     fun delete(record: AndroidCarrierRecord) {

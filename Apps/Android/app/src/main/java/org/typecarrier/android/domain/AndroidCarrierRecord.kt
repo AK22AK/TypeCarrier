@@ -14,6 +14,11 @@ data class AndroidCarrierRecord(
     val updatedAt: String,
     val detail: String? = null,
     val sourceDeviceName: String? = null,
+    /** The device this record was sent to. */
+    val targetDeviceName: String? = null,
+    /** The app in front on the receiver, as last reported when the record was sent. */
+    val targetAppName: String? = null,
+    val targetBundleIdentifier: String? = null,
 )
 
 @Serializable
