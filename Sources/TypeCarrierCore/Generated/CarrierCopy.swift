@@ -119,7 +119,7 @@ public enum CarrierCopy {
         /// Key: sender.send.tooLong
         public static let sendTooLong = "文本过长，请删减后发送。"
 
-        /// 点发送时没有任何已连接的接收端（主要是在历史详情里点“再次发送”）。底部短提示，约 2 秒，不占状态行下的说明；文字留在输入框里。
+        /// 点发送时没有任何已连接的接收端（例如确认发送目标时连接刚好断开）。底部短提示，约 2 秒，不占状态行下的说明；文字留在输入框里。
         /// Key: sender.send.noConnection
         public static let sendNoConnection = "未连接接收端"
 
@@ -187,9 +187,17 @@ public enum CarrierCopy {
         /// Key: sender.record.sending
         public static let recordSending = "发送中"
 
-        /// 记录列表和详情里的状态标签：发送失败，或等不到回执（可能已送达，也可能没有）。可以再次发送。
+        /// 记录列表和详情里的状态标签：发送失败，或等不到回执（可能已送达，也可能没有）。可以重新编辑后再发。
         /// Key: sender.record.failed
         public static let recordFailed = "未送达"
+
+        /// 历史详情里一行的标签，右侧是发到的设备名。下一行是 target.pasteInto 和发送时那台设备的前台应用。
+        /// Key: sender.record.sentTo
+        public static let recordSentTo = "发送到"
+
+        /// 历史详情“发送到”的内容：旧版本发出的记录没有存设备名。
+        /// Key: sender.record.targetUnknown
+        public static let recordTargetUnknown = "未记录"
 
         /// 点首页发送按钮旁的屏幕常亮开关、把它打开时的短提示。只在应用停留在屏幕上时有效。
         /// Key: sender.screen.keepOnEnabled
@@ -203,9 +211,41 @@ public enum CarrierCopy {
         /// Key: sender.notice.delivered
         public static func noticeDelivered(device: String) -> String { "已送达 \(device)" }
 
-        /// 保存草稿成功、输入框清空时的短提示，免得以为内容丢了。
+        /// 保存草稿成功、输入框清空或换成另一条记录时的短提示，免得以为内容丢了。
         /// Key: sender.notice.draftSaved
         public static let noticeDraftSaved = "已存为草稿"
+
+        /// 从草稿或历史取回文字、要先把输入框里的内容存成草稿时写入失败。输入框和草稿都保持原样。原始错误只写诊断日志。
+        /// Key: sender.notice.draftSaveFailed
+        public static let noticeDraftSaveFailed = "存草稿失败，请重试"
+
+        /// 复制输入框、草稿或历史详情的全文后的短提示。
+        /// Key: sender.notice.copied
+        public static let noticeCopied = "已复制"
+
+        /// 草稿详情的主按钮和左滑快捷操作：放进首页输入框接着写。
+        /// Key: sender.reuse.continueDraft
+        public static let reuseContinueDraft = "继续编辑"
+
+        /// 历史详情的主按钮和左滑快捷操作：把原文放进首页输入框，改不改都由用户自己点发送。不叫“再次发送”，免得以为点了就发出去。
+        /// Key: sender.reuse.editAgain
+        public static let reuseEditAgain = "重新编辑"
+
+        /// 点 reuse.continueDraft 或 reuse.editAgain 时，输入框里已经有别的内容，弹窗的标题。下面用小字显示输入框里的内容，最多两行。
+        /// Key: sender.reuse.title
+        public static let reuseTitle = "输入框里已有内容"
+
+        /// 同 reuse.title 弹窗：把输入框里的内容存成草稿，再换成选中的这条。
+        /// Key: sender.reuse.saveAndReplace
+        public static let reuseSaveAndReplace = "存为草稿并替换"
+
+        /// 同 reuse.title 弹窗：把选中的这条另起一行，接在输入框内容后面。
+        /// Key: sender.reuse.append
+        public static let reuseAppend = "追加到末尾"
+
+        /// 同 reuse.title 弹窗：不保存输入框里的内容，直接换成选中的这条。红色；可以用首页的撤销找回。
+        /// Key: sender.reuse.replace
+        public static let reuseReplace = "直接替换"
     }
 
     public enum Receiver {

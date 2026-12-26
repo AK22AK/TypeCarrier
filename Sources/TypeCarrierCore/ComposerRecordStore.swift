@@ -121,6 +121,20 @@ public final class ComposerRecordStore {
         }
     }
 
+    /// Takes a draft out and puts another in with one write, so neither can be lost on the way.
+    /// A swap also works when the drafts are full.
+    public func exchangeDraft(removing id: UUID?, adding draft: CarrierRecord?) throws {
+        var next = drafts.filter { $0.id != id && $0.id != draft?.id }
+        if let draft {
+            next.append(draft)
+            guard next.count <= max(Self.maximumDraftCount, drafts.count) else { throw ComposerRecordStoreError.draftLimitReached }
+        }
+        guard next != drafts else { return }
+        next.sort(by: CarrierRecord.newestFirst)
+        try writer(encoder.encode(next), draftsURL)
+        drafts = next
+    }
+
     public func delete(id: UUID) throws {
         if drafts.contains(where: { $0.id == id }) {
             let next = drafts.filter { $0.id != id }

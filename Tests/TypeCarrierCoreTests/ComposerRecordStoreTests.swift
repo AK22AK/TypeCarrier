@@ -54,6 +54,34 @@ final class ComposerRecordStoreTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: legacy), source)
     }
 
+    func testExchangingDraftsSwapsWhenFullButDoesNotGrow() throws {
+        let directory = try temporaryDirectory()
+        let store = try ComposerRecordStore(directory: directory, now: now)
+        for index in 0..<99 { try store.upsert(record(.draft, index: index), now: now) }
+        let taken = store.drafts[0]
+        let added = record(.draft, index: 100)
+
+        XCTAssertThrowsError(try store.exchangeDraft(removing: nil, adding: added))
+        XCTAssertEqual(store.drafts.count, 99)
+
+        try store.exchangeDraft(removing: taken.id, adding: added)
+        XCTAssertEqual(store.drafts.count, 99)
+        XCTAssertFalse(store.drafts.contains { $0.id == taken.id })
+        XCTAssertTrue(store.drafts.contains { $0.id == added.id })
+
+        try store.exchangeDraft(removing: added.id, adding: nil)
+        XCTAssertEqual(try ComposerRecordStore(directory: directory, now: now).drafts.count, 98)
+    }
+
+    func testFailedDraftExchangeKeepsBoth() throws {
+        let directory = try temporaryDirectory()
+        let taken = record(.draft)
+        try ComposerRecordStore(directory: directory, now: now).upsert(taken, now: now)
+        let store = try ComposerRecordStore(directory: directory, now: now, calendar: calendar) { _, _ in throw TestError.writeFailed }
+        XCTAssertThrowsError(try store.exchangeDraft(removing: taken.id, adding: record(.draft, index: 1)))
+        XCTAssertEqual(store.drafts.map(\.id), [taken.id])
+    }
+
     func testDraftLimitAndHistoryClearingAreIndependent() throws {
         let directory = try temporaryDirectory()
         let store = try ComposerRecordStore(directory: directory, now: now)
