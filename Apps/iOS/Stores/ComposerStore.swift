@@ -146,6 +146,7 @@ final class ComposerStore: ObservableObject {
     private var sendTargetConfirmation = SendTargetConfirmation()
     private let userDefaults: UserDefaults
     private let receiverUsage: ReceiverUsageHistory
+    private let nearbyPreferences: NearbyReceiverPreferences
     private let displayNamePreference: DeviceNamePreference
     private let deliveryConfirmationWait: DeliveryConfirmationWait
     private var pendingRecordID: UUID?
@@ -183,6 +184,7 @@ final class ComposerStore: ObservableObject {
         deliveryConfirmationWait = DeliveryConfirmationWait(timeout: deliveryConfirmationTimeout)
         self.userDefaults = userDefaults
         receiverUsage = ReceiverUsageHistory(defaults: userDefaults)
+        nearbyPreferences = NearbyReceiverPreferences(defaults: userDefaults)
         self.systemDeviceName = systemDeviceName
         // Without the user-assigned-device-name entitlement iOS reports only the model ("iPhone").
         systemDeviceNameIsGeneric = systemDeviceName.trimmingCharacters(in: .whitespacesAndNewlines) == systemDeviceModel
@@ -396,7 +398,7 @@ final class ComposerStore: ObservableObject {
     func confirmSend(to peer: CarrierPeer, request: TargetConfirmationRequest) {
         targetConfirmationRequest = nil
         guard connectedReceivers.contains(where: { $0.id == peer.id }) else {
-            failSend(CarrierCopy.Sender.sendNoConnection)
+            noticeNotConnected()
             return
         }
         selectReceiver(peer)
@@ -413,7 +415,7 @@ final class ComposerStore: ObservableObject {
 
     var connectionFailureMessage: String? {
         #if DEBUG
-        if let debugScenario { return debugScenario == .notFound ? CarrierCopy.Sender.searchTimedOutTitle : nil }
+        if let debugScenario { return debugScenario.status == .notFound ? CarrierCopy.Sender.searchTimedOutTitle : nil }
         #endif
         if carrierService.searchTimedOut, !nearbyUnpairedMacs.isEmpty {
             return nil
@@ -426,7 +428,7 @@ final class ComposerStore: ObservableObject {
 
     var connectionRecoverySuggestion: String? {
         #if DEBUG
-        if let debugScenario { return debugScenario == .notFound ? CarrierCopy.Sender.searchTimedOut : nil }
+        if let debugScenario { return debugScenario.status == .notFound ? CarrierCopy.Sender.searchTimedOut : nil }
         #endif
         if carrierService.searchTimedOut {
             return CarrierCopy.Sender.searchTimedOut
@@ -434,9 +436,71 @@ final class ComposerStore: ObservableObject {
         return diagnostics.connectionRecoverySuggestion
     }
 
-    /// Macs seen nearby that this phone has not paired with, kept from the last search.
+    /// Macs seen nearby that this phone has not paired with, kept from the last search, without
+    /// those the person chose not to see.
     var nearbyUnpairedMacs: [CarrierV2DiscoveredReceiver] {
-        carrierService.availableReceivers
+        nearbyPreferences.visible(discoveredUnpairedMacs)
+    }
+
+    /// The ones the person has not been told about yet, announced with a dot while connected.
+    var newNearbyMacs: [CarrierV2DiscoveredReceiver] {
+        nearbyPreferences.new(in: discoveredUnpairedMacs)
+    }
+
+    private var discoveredUnpairedMacs: [CarrierV2DiscoveredReceiver] {
+        #if DEBUG
+        if let debugScenario { return debugScenario.nearbyMacs }
+        #endif
+        return carrierService.availableReceivers
+    }
+
+    var hiddenNearbyMacs: [NearbyReceiverPreferences.HiddenReceiver] {
+        nearbyPreferences.hidden.filter { hidden in
+            !carrierService.pairedReceivers.contains { $0.deviceID == hidden.id }
+        }
+    }
+
+    var hasPairedReceiver: Bool {
+        #if DEBUG
+        if let debugScenario { return debugScenario != .notFoundNeverPaired }
+        #endif
+        return !carrierService.pairedReceivers.isEmpty
+    }
+
+    var showsNewReceiverDot: Bool {
+        connectionStatus == .connected && !newNearbyMacs.isEmpty
+    }
+
+    /// What the home capsule offers instead of a plain status while nothing is connected.
+    enum PairingOffer: Equatable {
+        /// Computers nearby that can be paired.
+        case nearby([CarrierV2DiscoveredReceiver])
+        /// Nothing found, and this phone has never paired: the way to the connections page.
+        case connectionsPage
+    }
+
+    /// Same rule on Android: a phone that has paired computers looks for those first, and offers
+    /// others only once that search is over.
+    var pairingOffer: PairingOffer? {
+        let status = connectionStatus
+        guard status != .connected, status != .connecting, !(status == .searching && hasPairedReceiver) else { return nil }
+        let nearby = nearbyUnpairedMacs
+        if !nearby.isEmpty { return .nearby(nearby) }
+        return status == .notFound && !hasPairedReceiver ? .connectionsPage : nil
+    }
+
+    /// The person saw these: no more dot for them, but they stay listed.
+    func acknowledgeNearbyMacs() {
+        if nearbyPreferences.acknowledge(newNearbyMacs.map(\.id)) { objectWillChange.send() }
+    }
+
+    func hideNearbyMac(_ receiver: CarrierV2DiscoveredReceiver) {
+        nearbyPreferences.hide(receiver)
+        objectWillChange.send()
+    }
+
+    func unhideNearbyMac(id: String) {
+        if nearbyPreferences.unhide(id) { objectWillChange.send() }
     }
 
     var sendButtonText: String {
@@ -584,6 +648,11 @@ final class ComposerStore: ObservableObject {
                 Task { @MainActor [weak self] in
                     self?.handleConnectionStateChanged(state)
                 }
+            }
+            .store(in: &carrierServiceCancellables)
+        carrierService.$pairedReceivers
+            .sink { [weak self] receivers in
+                self?.nearbyPreferences.receiversPaired(receivers.map(\.deviceID))
             }
             .store(in: &carrierServiceCancellables)
         carrierService.$connectedPeers
@@ -858,7 +927,7 @@ final class ComposerStore: ObservableObject {
         guard sendState != .sending else { return }
         reconcileTargets()
         guard let target = selectedTarget else {
-            failSend(CarrierCopy.Sender.sendNoConnection)
+            noticeNotConnected()
             return
         }
         let receiverIDs = connectedReceivers.map(\.id)
@@ -943,6 +1012,13 @@ final class ComposerStore: ObservableObject {
     func send(record: CarrierRecord) {
         replaceEditorText(record.text, resetsHistory: true)
         send()
+    }
+
+    /// Nothing was sent and the capsule already shows there is no connection, so this is only a
+    /// short notice; the text stays in the editor.
+    private func noticeNotConnected() {
+        sendState = .idle
+        operationNotice = OperationNotice(text: CarrierCopy.Sender.sendNoConnection)
     }
 
     private func failSend(_ message: String) {
@@ -1355,6 +1431,24 @@ enum ComposerDebugScenario: String {
     case targetAppOnly
     /// Three receivers, each with its own front app; switching the device switches the app.
     case targetMultiDevice
+    /// Not connected with one or several unpaired Macs nearby, and nothing found on a phone that
+    /// never paired.
+    case nearbyOne, nearbyMany, notFoundNeverPaired
+    /// Connected, with one or several unpaired Macs nearby.
+    case connectedNearbyOne, connectedNearbyMany
+
+    var nearbyMacs: [CarrierV2DiscoveredReceiver] {
+        let all = [
+            CarrierV2DiscoveredReceiver(id: "debug-nearby-1", name: "客厅的 iMac"),
+            CarrierV2DiscoveredReceiver(id: "debug-nearby-2", name: "设计组的 MacBook Pro 16 英寸"),
+            CarrierV2DiscoveredReceiver(id: "debug-nearby-3", name: "会议室里的那台 Mac mini"),
+        ]
+        switch self {
+        case .nearbyOne, .connectedNearbyOne, .targetLongName: return [all[0]]
+        case .nearbyMany, .connectedNearbyMany: return all
+        default: return []
+        }
+    }
 
     static let sampleDevice = "MacBook Pro"
     static let sampleReceivers = [
@@ -1376,7 +1470,8 @@ enum ComposerDebugScenario: String {
 
     var status: ComposerStore.ConnectionStatus {
         switch self {
-        case .notFound: .notFound
+        case .notFound, .notFoundNeverPaired: .notFound
+        case .nearbyOne, .nearbyMany: .idle
         case .connecting, .reconnecting: .connecting
         default: .connected
         }
@@ -1384,7 +1479,8 @@ enum ComposerDebugScenario: String {
 
     var headerText: String {
         switch self {
-        case .notFound: CarrierCopy.Sender.searchTimedOutTitle
+        case .notFound, .notFoundNeverPaired: CarrierCopy.Sender.searchTimedOutTitle
+        case .nearbyOne, .nearbyMany: "未连接"
         case .reconnecting: CarrierCopy.Sender.connectReconnecting(device: Self.sampleDevice)
         case .targetLongName: "设计组的 MacBook Pro 16 英寸"
         default: Self.sampleDevice
@@ -1399,7 +1495,7 @@ enum ComposerDebugScenario: String {
         case .targetSecure: DeliveryTarget(state: .secureField, appName: "Safari 浏览器", bundleIdentifier: "com.apple.Safari")
         case .targetLocked: DeliveryTarget(state: .locked, appName: "loginwindow", bundleIdentifier: "com.apple.loginwindow")
         case .targetLongName: DeliveryTarget(state: .notEditable, appName: "Visual Studio Code", bundleIdentifier: "com.microsoft.VSCode")
-        case .targetAppOnly: DeliveryTarget(state: .unknown, appName: "Claude", bundleIdentifier: "com.anthropic.claudefordesktop")
+        case .targetAppOnly, .connectedNearbyOne, .connectedNearbyMany: DeliveryTarget(state: .unknown, appName: "Claude", bundleIdentifier: "com.anthropic.claudefordesktop")
         case .targetMultiDevice: Self.multiDeviceTargets["v2:debug-studio"]
         default: nil
         }

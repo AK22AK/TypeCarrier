@@ -52,6 +52,44 @@ text = "无法读取本机配对密钥，请重启 TypeCarrier。"
 note = "已连接的接收端断开后正在自动重连，并且超过了静默重连的宽限时间（重连很快完成时不显示，保持已连接的样子）。"
 text = "正在重新连接 {device}"
 
+# ---------------------------------------------------------------- 发送端：附近的新设备
+
+[sender.nearby.many]
+note = "没有连接、附近有多台未配对的设备时，首页胶囊的文字（只有一台时直接显示设备名）；也用于设备气泡里提醒多台还没看过的新设备。"
+text = "发现 {count} 台新设备"
+
+[sender.nearby.one]
+note = "已连接时，设备气泡里提醒一台还没看过的新设备。"
+text = "发现新设备 {device}"
+
+[sender.nearby.knownMany]
+note = "已连接时，设备气泡里列出看过、但还没配对的多台设备（只有一台时直接显示设备名）。不再提醒，只是入口。"
+text = "{count} 台可配对的设备"
+
+[sender.nearby.pair]
+note = "首页胶囊和设备气泡里，进入连接页配对的动作。"
+text = "配对"
+
+[sender.nearby.openPairing]
+note = "没找到设备、这台手机也从没配对过时，首页胶囊右侧进入连接页的动作。"
+text = "去配对"
+
+[sender.nearby.acknowledge]
+note = "设备气泡里消除新设备的小点提醒；设备仍然能看见、能配对。"
+text = "知道了"
+
+[sender.nearby.hide]
+note = "连接页“可配对的设备”里，每台设备“⋯”菜单的唯一一项：之后哪里都不再显示这台设备，可以在 nearby.hiddenTitle 里恢复。"
+text = "不再显示"
+
+[sender.nearby.hiddenTitle]
+note = "连接页里收起的一行，点开列出不再显示的设备。没有时整行不出现。"
+text = "不再显示的设备"
+
+[sender.nearby.unhide]
+note = "“不再显示的设备”里每台设备的动作。"
+text = "恢复显示"
+
 # ---------------------------------------------------------------- 发送端：配对
 
 [sender.pairing.invalid]
@@ -105,8 +143,8 @@ note = "文本超过协议允许的长度。"
 text = "文本过长，请删减后发送。"
 
 [sender.send.noConnection]
-note = "点发送时没有任何已连接的接收端。"
-text = "未连接接收端。"
+note = "点发送时没有任何已连接的接收端（主要是在历史详情里点“再次发送”）。底部短提示，约 2 秒，不占状态行下的说明；文字留在输入框里。"
+text = "未连接接收端"
 
 [sender.send.targetRequired]
 note = "连着多台接收端，但没有选定发送目标。"

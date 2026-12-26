@@ -11,15 +11,18 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -32,6 +35,7 @@ import org.typecarrier.android.domain.AndroidRecordStatus
 import org.typecarrier.android.domain.CarrierPayloadPolicy
 import org.typecarrier.android.domain.EditorAutosaveSchedule
 import org.typecarrier.android.domain.EditorTextReplacementPolicy
+import org.typecarrier.android.domain.NearbyReceivers
 import org.typecarrier.android.domain.ReceiverTargetPreference
 import org.typecarrier.android.domain.SendTargetConfirmation
 import org.typecarrier.android.domain.TextEditHistory
@@ -59,6 +63,8 @@ data class AndroidComposerUiState(
     val connectionStatus: AndroidConnectionStatus = AndroidConnectionStatus.Searching,
     val headerStatusText: String = CarrierCopy.Sender.searchSearching,
     val connectionFailureMessage: String? = null,
+    /** The last failed send, also after typing on; see [showsSendFailure]. */
+    val sendFailureMessage: String? = null,
     /** Why the last connection failed, which decides the short title in the header. */
     val connectionFailureKind: AndroidConnectionFailureKind? = null,
     val canSend: Boolean = false,
@@ -106,6 +112,13 @@ data class AndroidComposerUiState(
     val diagnostics: List<AndroidDiagnosticEvent> = emptyList(),
     /** True after discovery ran out without a connection and was stopped until the person retries. */
     val searchTimedOut: Boolean = false,
+    /** What the person decided about unpaired computers nearby. */
+    val nearbyReceivers: NearbyReceivers = NearbyReceivers(),
+    /**
+     * This search ran its full time without a paired computer connecting. It goes on while other
+     * computers are listed, which are offered from then on; see [pairingOffer].
+     */
+    val pairedSearchEnded: Boolean = false,
     /** A send waiting for the person to confirm which receiver it goes to (see SendTargetConfirmation). */
     val targetConfirmation: AndroidTargetConfirmation? = null,
 )
@@ -148,6 +161,56 @@ sealed interface AndroidSendState {
     data object Sending : AndroidSendState
     data class Failed(val message: String) : AndroidSendState
 }
+
+private val AndroidComposerUiState.discoveredUnpairedMacs: List<MacService>
+    get() = services.filter { service -> trustedMacs.none { it.matchesReceiver(service) } }
+
+/** Computers nearby this phone has not paired with, without those the person chose not to see. */
+val AndroidComposerUiState.nearbyUnpairedMacs: List<MacService>
+    get() = nearbyReceivers.visible(discoveredUnpairedMacs) { it.disconnectKey }
+
+/** The ones the person has not been told about yet. */
+val AndroidComposerUiState.newNearbyMacs: List<MacService>
+    get() = nearbyReceivers.new(discoveredUnpairedMacs) { it.disconnectKey }
+
+/** Hidden computers by receiver ID and name, in name order. */
+val AndroidComposerUiState.hiddenNearbyMacs: List<Pair<String, String>>
+    get() = nearbyReceivers.hidden.toList()
+        .filter { (id, _) -> trustedMacs.none { it.disconnectKey == id } }
+        .sortedWith(compareBy({ it.second }, { it.first }))
+
+/** Announced on the connection box while connected; without a connection the box offers them instead. */
+val AndroidComposerUiState.announcesNewReceivers: Boolean
+    get() = connectionStatus == AndroidConnectionStatus.Connected && newNearbyMacs.isNotEmpty()
+
+/** What the home capsule offers instead of a plain status while nothing is connected. */
+sealed interface AndroidPairingOffer {
+    /** Computers nearby that can be paired. */
+    data class Nearby(val macs: List<MacService>) : AndroidPairingOffer
+    /** Nothing found, and this phone has never paired: the way to the connections page. */
+    data object ConnectionsPage : AndroidPairingOffer
+}
+
+/**
+ * Same rule as iOS: a phone that has paired computers looks for those first, and offers others
+ * only once that search is over.
+ */
+val AndroidComposerUiState.pairingOffer: AndroidPairingOffer?
+    get() {
+        if (connectionStatus == AndroidConnectionStatus.Connected || connectionStatus == AndroidConnectionStatus.Connecting) return null
+        val hasPaired = trustedMacs.isNotEmpty()
+        if (connectionStatus == AndroidConnectionStatus.Searching && hasPaired && !pairedSearchEnded) return null
+        val nearby = nearbyUnpairedMacs
+        return when {
+            nearby.isNotEmpty() -> AndroidPairingOffer.Nearby(nearby)
+            searchTimedOut && !hasPaired -> AndroidPairingOffer.ConnectionsPage
+            else -> null
+        }
+    }
+
+/** [connectionFailureMessage] is the result of a send, not the reason there is no connection. */
+val AndroidComposerUiState.showsSendFailure: Boolean
+    get() = connectionFailureMessage != null && sendFailureMessage == connectionFailureMessage
 
 /** The selected receiver's front app or locked screen, while it is connected and has reported one. */
 val AndroidComposerUiState.deliveryTarget: CarrierDeliveryTarget?
@@ -231,6 +294,9 @@ class AndroidComposerViewModel(
         const val SEARCH_TIMED_OUT_TITLE = CarrierCopy.Sender.searchTimedOutTitle
         const val SEARCH_TIMED_OUT_MESSAGE = CarrierCopy.Sender.searchTimedOut
 
+        /** A notice waits this long for the home screen to show it, then is dropped as stale. */
+        private const val NOTICE_WAIT_MILLIS = 2_000L
+
         /** The short header title for a failed connection. */
         fun connectionFailureTitle(kind: AndroidConnectionFailureKind?): String = when (kind) {
             AndroidConnectionFailureKind.NotFound -> CarrierCopy.Sender.searchTimedOutTitle
@@ -298,18 +364,33 @@ class AndroidComposerViewModel(
             diagnostics = diagnosticLogStore.recent(),
             trustedMacs = repository.trustedMacs,
             disconnectedMacIDs = repository.disconnectedMacIDs,
+            nearbyReceivers = repository.nearbyReceivers,
             // Whatever was in the editor when the app was killed or crashed.
             text = editorAutosaveStore?.savedText.orEmpty(),
         ).let { if (it.text.isEmpty()) it else it.withDerivedValues(repository) },
     )
     val uiState: StateFlow<AndroidComposerUiState> = _uiState
 
-    private val _operationNotices = MutableSharedFlow<AndroidOperationNotice>(extraBufferCapacity = 4)
+    private val operationNoticeQueue = Channel<Pair<Long, AndroidOperationNotice>>(4, BufferOverflow.DROP_OLDEST)
     /**
      * One-line notices for an operation that just succeeded (sent, draft saved), shown above the
-     * footer for a moment. The send button itself only ever reads 发送 or 发送中.
+     * footer for a moment. The send button itself only ever reads 发送 or 发送中. Queued, because
+     * sending again from a record happens just before the home screen is back to show them.
      */
-    val operationNotices: SharedFlow<AndroidOperationNotice> = _operationNotices
+    val operationNotices: Flow<AndroidOperationNotice> = operationNoticeQueue.receiveAsFlow()
+        .filter { (at, _) -> nowMillis() - at < NOTICE_WAIT_MILLIS }
+        .map { it.second }
+
+    private fun notify(notice: AndroidOperationNotice) {
+        operationNoticeQueue.trySend(nowMillis() to notice)
+    }
+
+    /** A paired computer is never new or hidden, also after its pairing is removed. */
+    private val pairedReceiversJob: Job = scope.launch {
+        _uiState.map { state -> state.trustedMacs.map { it.disconnectKey } }.distinctUntilChanged().collect { ids ->
+            updateNearbyReceivers { it.paired(ids) }
+        }
+    }
 
     private var editorAutosaveJob: Job? = null
     /** Every change to the editor text, from typing or not, schedules a save. */
@@ -345,6 +426,8 @@ class AndroidComposerViewModel(
                         connectedMac != null || current.searchTimedOut || current.isBusy || repairInProgress -> current.headerStatusText
                         selected != null -> selected.name
                         services.isEmpty() -> "未发现设备"
+                        // Still looking for this phone's own computers, or only hidden ones around.
+                        candidateTargets(services).isEmpty() -> CarrierCopy.Sender.searchSearching
                         else -> "发现 ${services.size} 台设备"
                     },
                 ).withDerivedValues(repository)
@@ -495,6 +578,7 @@ class AndroidComposerViewModel(
                 headerStatusText = connectedMac?.name ?: CarrierCopy.Sender.searchSearching,
                 connectionFailureMessage = null,
                 searchTimedOut = false,
+                pairedSearchEnded = false,
             ).withDerivedValues(repository)
         }
         recordDiagnostic("discovery.refresh", "Restarted Mac discovery.")
@@ -576,9 +660,10 @@ class AndroidComposerViewModel(
 
     private fun handleSearchTimeout(timeoutMillis: Long) {
         val state = _uiState.value
-        if (connectedMac != null || state.isBusy || state.pairingPrompt != null || searchHolds > 0 || state.services.isNotEmpty()) {
+        if (connectedMac != null || state.isBusy || state.pairingPrompt != null || searchHolds > 0 || repository.nearbyReceivers.visible(state.services) { it.disconnectKey }.isNotEmpty()) {
             // Connected, connecting, pairing, or computers are listed for the person to pick:
             // "not found" would be wrong, so look again later instead.
+            if (connectedMac == null && !state.isBusy) _uiState.update { it.copy(pairedSearchEnded = true) }
             scheduleSearchTimeout(searchTimeoutMillis)
             return
         }
@@ -616,7 +701,7 @@ class AndroidComposerViewModel(
             connectOtherPairedMacs()
             return
         }
-        _uiState.update { it.copy(searchTimedOut = false, connectionFailureMessage = null).withDerivedValues(repository) }
+        _uiState.update { it.copy(searchTimedOut = false, pairedSearchEnded = false, connectionFailureMessage = null).withDerivedValues(repository) }
 
         connectOtherPairedMacs()
         val trustedSelectedMac = state.selectedMac?.takeIf { repository.isPaired(it) && !isUserDisconnected(it) }
@@ -701,6 +786,43 @@ class AndroidComposerViewModel(
         val wasSelected = _uiState.value.selectedMac?.matchesReceiver(service) == true
         dropConnections(service, wasSelected)
         recordDiagnostic("connection.userDisconnect", "target=${service.name} macID=${service.macID ?: "unknown"}")
+    }
+
+    private fun updateNearbyReceivers(change: (NearbyReceivers) -> NearbyReceivers) {
+        val current = repository.nearbyReceivers
+        val next = change(current)
+        if (next == current) return
+        repository.nearbyReceivers = next
+        _uiState.update { it.copy(nearbyReceivers = next) }
+    }
+
+    /** The person saw the new computers: no longer announced, but still listed. */
+    fun acknowledgeNearbyMacs() {
+        val ids = _uiState.value.newNearbyMacs.map { it.disconnectKey }
+        updateNearbyReceivers { it.acknowledging(ids) }
+    }
+
+    /** Never list, offer or announce [service] again until [unhideNearbyMac]. */
+    fun hideNearbyMac(service: MacService) {
+        updateNearbyReceivers { it.hiding(service.disconnectKey, service.name) }
+        val state = _uiState.value
+        // It may have been picked on its own as the only computer around.
+        if (connectedMac == null && !state.isBusy && state.selectedMac?.matchesReceiver(service) == true && !repository.isPaired(service)) {
+            autoSelectedServiceID = null
+            _uiState.update {
+                it.copy(
+                    selectedMac = null,
+                    connectionStatus = AndroidConnectionStatus.Searching,
+                    headerStatusText = CarrierCopy.Sender.searchSearching,
+                    connectionFailureMessage = null,
+                    connectionFailureKind = null,
+                ).withDerivedValues(repository)
+            }
+        }
+    }
+
+    fun unhideNearbyMac(id: String) {
+        updateNearbyReceivers { it.unhiding(id) }
     }
 
     private fun isUserDisconnected(service: MacService): Boolean =
@@ -1354,7 +1476,7 @@ class AndroidComposerViewModel(
         val request = _uiState.value.targetConfirmation ?: return null
         _uiState.update { it.copy(targetConfirmation = null) }
         if (_uiState.value.connectedMacs.none { it.id == service.id }) {
-            failSend(CarrierCopy.Sender.sendNoConnection)
+            noticeNotConnected()
             return null
         }
         selectMac(service)
@@ -1369,13 +1491,12 @@ class AndroidComposerViewModel(
         val state = _uiState.value
         // Same order as iOS: empty, then too long, then the rest.
         if (!state.canSend) {
-            failSend(
-                if (CarrierPayloadPolicy.hasContent(state.text) && !CarrierPayloadPolicy.isWithinLengthLimit(state.text)) {
-                    CarrierCopy.Sender.sendTooLong
-                } else {
-                    CarrierCopy.Sender.sendEmpty
-                },
-            )
+            when {
+                !CarrierPayloadPolicy.hasContent(state.text) -> failSend(CarrierCopy.Sender.sendEmpty)
+                !CarrierPayloadPolicy.isWithinLengthLimit(state.text) -> failSend(CarrierCopy.Sender.sendTooLong)
+                state.connectionStatus != AndroidConnectionStatus.Connected -> noticeNotConnected()
+                // Otherwise a send is already running.
+            }
             return@launch
         }
 
@@ -1449,7 +1570,7 @@ class AndroidComposerViewModel(
                     connectionFailureMessage = null,
                 ).withDerivedValues(repository)
             }
-            _operationNotices.tryEmit(
+            notify(
                 when {
                     receipt == null -> AndroidOperationNotice(CarrierCopy.Sender.deliverySent)
                     target == null -> AndroidOperationNotice(CarrierCopy.Sender.deliveryReceived)
@@ -1479,6 +1600,7 @@ class AndroidComposerViewModel(
                     isBusy = false,
                     sendState = AndroidSendState.Failed(message),
                     connectionFailureMessage = message,
+                    sendFailureMessage = message,
                 ).withDerivedValues(repository)
             }
             recordDiagnostic("send.failed", message)
@@ -1518,7 +1640,7 @@ class AndroidComposerViewModel(
         _uiState.update {
             it.copy(text = nextText, sendState = AndroidSendState.Idle).withDerivedValues(repository)
         }
-        _operationNotices.tryEmit(AndroidOperationNotice(CarrierCopy.Sender.noticeDraftSaved))
+        notify(AndroidOperationNotice(CarrierCopy.Sender.noticeDraftSaved))
         syncRecords()
         recordDiagnostic("draft.saved", "Saved draft.")
     }
@@ -1572,6 +1694,7 @@ class AndroidComposerViewModel(
         redialJobs.values.forEach { it.cancel() }
         redialJobs.clear()
         servicesJob.cancel()
+        pairedReceiversJob.cancel()
         connectionsJob.cancel()
         discoveryErrorJob.cancel()
         discoveryPreconditionJob.cancel()
@@ -1579,9 +1702,24 @@ class AndroidComposerViewModel(
         repository.close()
     }
 
+    /**
+     * Nothing was sent and the capsule already shows there is no connection, so this is only a
+     * short notice; the text stays in the editor.
+     */
+    private fun noticeNotConnected() {
+        _uiState.update {
+            it.copy(
+                sendState = AndroidSendState.Idle,
+                connectionFailureMessage = if (it.showsSendFailure) null else it.connectionFailureMessage,
+            ).withDerivedValues(repository)
+        }
+        notify(AndroidOperationNotice(CarrierCopy.Sender.sendNoConnection))
+        recordDiagnostic("send.notConnected", CarrierCopy.Sender.sendNoConnection)
+    }
+
     private fun failSend(message: String) {
         _uiState.update {
-            it.copy(sendState = AndroidSendState.Failed(message), connectionFailureMessage = message).withDerivedValues(repository)
+            it.copy(sendState = AndroidSendState.Failed(message), connectionFailureMessage = message, sendFailureMessage = message).withDerivedValues(repository)
         }
         recordDiagnostic("send.failed", message)
     }
@@ -1668,8 +1806,16 @@ class AndroidComposerViewModel(
             return null
         }
 
-        return services.singleOrNull()
+        return candidateTargets(services).singleOrNull()
     }
+
+    /**
+     * Computers that may become the target on their own: never hidden ones, and on a phone that has
+     * paired computers only those, since the others are offered after its own were looked for.
+     */
+    private fun candidateTargets(services: List<MacService>): List<MacService> =
+        repository.nearbyReceivers.visible(services) { it.disconnectKey }
+            .filter { repository.trustedMacs.isEmpty() || repository.isPaired(it) }
 
     private fun connectingStatusText(service: MacService): String {
         if (service.isManualMac()) {

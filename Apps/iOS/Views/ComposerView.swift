@@ -64,12 +64,12 @@ struct ComposerView: View {
                     header
                     // The send target: a full-width capsule under the title. While typing it folds
                     // into a toolbar button so the editor keeps its height, unless the person
-                    // chose to keep it (a shorter editor for an always visible target).
-                    if !isHeaderCollapsed || targetWhileTyping == .bar {
+                    // chose to keep it (a shorter editor for an always visible target). A computer
+                    // to pair with has no other way in, so its capsule stays.
+                    if !isHeaderCollapsed || targetWhileTyping == .bar || offersNearbyMac {
                         targetCapsule
                             .padding(.top, isHeaderCollapsed ? 0 : -8)
                     }
-                    pairingPrompt
                     connectionFailureNotice
                     editor
                     footer
@@ -91,7 +91,7 @@ struct ComposerView: View {
             .navigationDestination(for: Route.self) { route in
                 switch route {
                 case .history:
-                    CarrierHistoryView(store: store)
+                    CarrierHistoryView(store: store, onSendAgain: { navigationPath = [] })
                 case .settings:
                     ComposerSettingsView(store: store)
                 case .about:
@@ -274,12 +274,63 @@ struct ComposerView: View {
             .accessibilityLabel(targetAccessibilityLabel)
             .accessibilityHint(store.showsTargetPicker ? "切换已连接的设备" : "查看完整的设备名和应用名")
             .accessibilityIdentifier("receiverTargetPicker")
+        } else if let offer = store.pairingOffer {
+            Button {
+                open(.macs)
+            } label: {
+                pairingOfferContent(offer)
+            }
+            .buttonStyle(.plain)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("pairMacPrompt")
         } else {
             targetCapsuleContent(showsChevron: false, isInteractive: false)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(targetAccessibilityLabel)
                 .accessibilityIdentifier("connectionStatusText")
         }
+    }
+
+    private var offersNearbyMac: Bool {
+        if case .nearby = store.pairingOffer { return true }
+        return false
+    }
+
+    /// The capsule while nothing is connected and there is something to pair: the computer itself
+    /// (or how many), or "未找到设备" on a phone that never paired, and the action on the trailing edge.
+    private func pairingOfferContent(_ offer: ComposerStore.PairingOffer) -> some View {
+        HStack(spacing: 6) {
+            switch offer {
+            case .nearby(let macs):
+                Image(systemName: "desktopcomputer")
+                    .font(.system(size: 13, weight: .medium))
+                    .frame(width: 16)
+                    .accessibilityHidden(true)
+                Text(macs.count == 1 ? macs[0].name : CarrierCopy.Sender.nearbyMany(count: "\(macs.count)"))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            case .connectionsPage:
+                ConnectionStatusIndicator(status: store.connectionStatus)
+                Text(store.headerStatusText)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 12)
+            HStack(spacing: 3) {
+                Text(offer == .connectionsPage ? CarrierCopy.Sender.nearbyOpenPairing : CarrierCopy.Sender.nearbyPair)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11, weight: .bold))
+                    .accessibilityHidden(true)
+            }
+            .foregroundStyle(.tint)
+            .fixedSize()
+        }
+        .font(.system(size: 15, weight: .medium))
+        .padding(.leading, 12)
+        .padding(.trailing, 14)
+        .frame(height: 36)
+        .frame(maxWidth: .infinity)
+        .contentShape(Capsule())
+        .glassEffect(.regular.interactive(), in: .capsule)
     }
 
     /// The app part of the target, or "已锁屏"; nil before the receiver reports one.
@@ -293,17 +344,44 @@ struct ComposerView: View {
     }
 
     private var targetAccessibilityLabel: String {
-        "发送目标，\(store.headerAccessibilityText)\(targetAppName.map { "，粘贴到 \($0)" } ?? "")"
+        "发送目标，\(store.headerAccessibilityText)\(targetAppName.map { "，粘贴到 \($0)" } ?? "")\(store.showsNewReceiverDot ? "，发现新设备" : "")"
     }
 
+    /// One box for the whole connection. A new computer nearby adds a line under the target rather
+    /// than a mark on it: it is news about the connection, not about the connected device.
     private func targetCapsuleContent(showsChevron: Bool, isInteractive: Bool) -> some View {
-        targetCapsuleRow(showsChevron: showsChevron)
-            .padding(.leading, 12)
-            .padding(.trailing, 14)
-            .frame(height: 36)
-            .frame(maxWidth: .infinity)
-            .contentShape(Capsule())
-            .glassEffect(isInteractive ? .regular.interactive() : .regular, in: .capsule)
+        // Half the one-line height, so one line is a capsule and two keep the same corners.
+        let shape = RoundedRectangle(cornerRadius: 18, style: .circular)
+        return VStack(spacing: 0) {
+            targetCapsuleRow(showsChevron: showsChevron)
+                .frame(height: 36)
+            if store.showsNewReceiverDot {
+                Divider()
+                newReceiverRow
+                    .frame(height: 32)
+            }
+        }
+        .padding(.leading, 12)
+        .padding(.trailing, 14)
+        .frame(maxWidth: .infinity)
+        .contentShape(shape)
+        .glassEffect(isInteractive ? .regular.interactive() : .regular, in: shape)
+        .animation(.snappy(duration: 0.25), value: store.showsNewReceiverDot)
+    }
+
+    private var newReceiverRow: some View {
+        HStack(spacing: 6) {
+            NewReceiverMark()
+            Text(nearbyPopoverTitle)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Spacer(minLength: 8)
+            // Down, like the device picker's: it opens the bubble, not a page.
+            Image(systemName: "chevron.down")
+                .font(.system(size: 11, weight: .bold))
+        }
+        .font(.system(size: 14))
+        .foregroundStyle(.secondary)
     }
 
     private func targetCapsuleRow(showsChevron: Bool) -> some View {
@@ -318,7 +396,6 @@ struct ComposerView: View {
                     .lineLimit(1)
                     // Long device names keep both ends, as everywhere else device names are shown.
                     .truncationMode(.middle)
-
                 if showsChevron {
                     Image(systemName: "chevron.down")
                         .font(.system(size: 11, weight: .bold))
@@ -366,9 +443,88 @@ struct ComposerView: View {
                     }
                 }
             }
+            nearbyPopoverRow
         }
         .padding(.vertical, 6)
         .frame(width: targetPopoverWidth(peers: peers))
+    }
+
+    /// Computers that can be paired, under the connected ones. New ones are announced until the
+    /// person says so; afterwards the row is only a quiet way to the connections page.
+    @ViewBuilder
+    private var nearbyPopoverRow: some View {
+        let nearby = store.nearbyUnpairedMacs
+        if !nearby.isEmpty {
+            Divider()
+            if store.newNearbyMacs.isEmpty {
+                Button(action: openPairingFromPopover) {
+                    HStack(spacing: 12) {
+                        Text(nearbyPopoverTitle)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Spacer(minLength: 0)
+                        Text(CarrierCopy.Sender.nearbyPair)
+                            .foregroundStyle(.tint)
+                            .fixedSize()
+                    }
+                    .font(.system(size: 15))
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            } else {
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack(alignment: .firstTextBaseline, spacing: 12) {
+                        NewReceiverMark()
+                            .frame(width: 20)
+                        Text(nearbyPopoverTitle)
+                            .lineLimit(2)
+                            .truncationMode(.middle)
+                    }
+                    HStack(spacing: 0) {
+                        Spacer(minLength: 0)
+                        Button { store.acknowledgeNearbyMacs() } label: {
+                            nearbyPopoverAction(CarrierCopy.Sender.nearbyAcknowledge)
+                        }
+                        .foregroundStyle(.secondary)
+                        Button(action: openPairingFromPopover) {
+                            nearbyPopoverAction(CarrierCopy.Sender.nearbyPair)
+                        }
+                        .foregroundStyle(.tint)
+                        .fontWeight(.semibold)
+                    }
+                    .buttonStyle(.plain)
+                    // The buttons' own padding reaches the bubble's edge inset.
+                    .padding(.trailing, -12)
+                }
+                .font(.system(size: 15))
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
+            }
+        }
+    }
+
+    /// 44pt tall, so the two actions are easy to hit side by side.
+    private func nearbyPopoverAction(_ title: String) -> some View {
+        Text(title)
+            .padding(.horizontal, 12)
+            .frame(height: 44)
+            .contentShape(Rectangle())
+    }
+
+    private var nearbyPopoverTitle: String {
+        let new = store.newNearbyMacs
+        let nearby = store.nearbyUnpairedMacs
+        if new.count == 1 { return CarrierCopy.Sender.nearbyOne(device: new[0].name) }
+        if new.count > 1 { return CarrierCopy.Sender.nearbyMany(count: "\(new.count)") }
+        return nearby.count == 1 ? nearby[0].name : CarrierCopy.Sender.nearbyKnownMany(count: "\(nearby.count)")
+    }
+
+    private func openPairingFromPopover() {
+        showsTargetPopover = false
+        open(.macs)
     }
 
     /// Just wide enough for the longest device name on one line, so names wrap only when even the
@@ -388,6 +544,10 @@ struct ComposerView: View {
                 ? 13 + 6 + width(app, size: 15, weight: .regular)
                 : width(CarrierCopy.Sender.targetPasteInto, size: 15, weight: .regular) + 6 + 20 + 6 + width(app, size: 15, weight: .regular)
             textWidth = max(textWidth, line)
+        }
+        if !store.nearbyUnpairedMacs.isEmpty {
+            // The new-device line sits in the same column; the quiet one has "配对" beside it.
+            textWidth = max(textWidth, width(nearbyPopoverTitle, size: 15, weight: .regular) + (store.newNearbyMacs.isEmpty ? 12 : 0))
         }
         // Row insets 16 + 16, the checkmark column 20 and its gap 12, plus slack: SwiftUI lays the
         // same string out a few points wider than UIKit measures it, which would wrap the last word.
@@ -465,6 +625,7 @@ struct ComposerView: View {
                         .frame(width: 13, height: 13)
                         .offset(x: 4, y: 3)
                 }
+                .newReceiverDot(isShown: store.showsNewReceiverDot)
                 .frame(width: headerActionWidth, height: headerActionHeight)
                 // On the icon rather than the bar button: a bar button's popover grows out of the
                 // toolbar glass over the button, while a view's popover sits below with an arrow.
@@ -591,60 +752,23 @@ struct ComposerView: View {
         navigationPath = [route]
     }
 
-    /// Shown until the first Mac is paired, and whenever no paired Mac is connected but an unpaired
-    /// one was seen nearby, so a new Mac can be paired without digging through the menu.
-    @ViewBuilder
-    private var pairingPrompt: some View {
-        let nearby = store.nearbyUnpairedMacs
-        let hasNoPairedMac = store.carrierService.pairedReceivers.isEmpty
-        let isDisconnected = store.connectedReceivers.isEmpty && store.connectingReceivers.isEmpty
-        if hasNoPairedMac || (isDisconnected && !nearby.isEmpty) {
-            Button {
-                open(.macs)
-            } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: "desktopcomputer")
-                        .font(.footnote.weight(.semibold))
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(Self.pairingPromptTitle(nearby: nearby))
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                        Text(nearby.isEmpty ? "首次使用需要和设备核对一次 4 位数字" : "点此配对，需要和设备核对一次 4 位数字")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer(minLength: 0)
-                    Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.tertiary)
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 9)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .glassEffect(.regular, in: .rect(cornerRadius: 18))
-            .accessibilityIdentifier("pairMacPrompt")
-        }
-    }
-
-    private static func pairingPromptTitle(nearby: [CarrierV2DiscoveredReceiver]) -> String {
-        switch nearby.count {
-        case 0: "还没有配对设备"
-        case 1: "发现未配对的设备 \(nearby[0].name)"
-        default: "发现 \(nearby.count) 台未配对的设备"
-        }
-    }
-
-    /// One short explanation under the header (a warning `StatusNote`). The header already shows
-    /// the status with its mark and the retry button, so the note repeats none of them. A send
-    /// failure is newer than the connection state, so it wins when both are present.
+    /// One short explanation under the capsule, which already shows the status with its mark. Why
+    /// there is no connection is a plain line that belongs to the capsule, so the connection never
+    /// takes a second box; a failed send is a result of its own and keeps the warning note. It is
+    /// newer than the connection state, so it wins when both are present.
     @ViewBuilder
     private var connectionFailureNotice: some View {
-        if let text = store.sendFailureMessage ?? connectionFailureNoticeText {
+        if let text = store.sendFailureMessage {
             StatusNote(text, level: .warning)
+        } else if let text = connectionFailureNoticeText {
+            Text(text)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 14)
+                .padding(.top, -8)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
@@ -1714,6 +1838,54 @@ private extension View {
     }
 }
 
+/// Marks an unpaired computer the person has not been told about yet. Soft blue, not a red badge:
+/// nothing is wrong and nothing has to be done.
+private struct NewReceiverDot: View {
+    static let size: CGFloat = 8
+
+    var body: some View {
+        Circle()
+            .fill(StatusLevel.softBlue)
+            .frame(width: Self.size, height: Self.size)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+}
+
+/// The same news with room for words beside it; the size of the status mark it sits under.
+private struct NewReceiverMark: View {
+    var body: some View {
+        Image(systemName: "plus.circle.fill")
+            .font(.system(size: 14, weight: .semibold))
+            .foregroundStyle(StatusLevel.softBlue)
+            .frame(width: 16)
+            .accessibilityHidden(true)
+    }
+}
+
+private extension View {
+    /// The dot on an icon's top-trailing corner, with the same 1pt gap cut out as other badges.
+    func newReceiverDot(isShown: Bool) -> some View {
+        mask {
+            Rectangle()
+                .padding(-12)
+                .overlay(alignment: .topTrailing) {
+                    if isShown {
+                        Circle()
+                            .frame(width: NewReceiverDot.size + 2, height: NewReceiverDot.size + 2)
+                            // Centered on the dot below, which is 2pt smaller.
+                            .offset(x: 5, y: -4)
+                            .blendMode(.destinationOut)
+                    }
+                }
+                .compositingGroup()
+        }
+        .overlay(alignment: .topTrailing) {
+            if isShown { NewReceiverDot().offset(x: 4, y: -3) }
+        }
+    }
+}
+
 /// Glyph size of icon buttons at the trailing end of every navigation bar, so the bars match
 /// from page to page. Tap areas keep their own size.
 private let navigationBarIconSize: CGFloat = 19
@@ -2243,6 +2415,7 @@ private struct CarrierHistoryView: View {
     private static let barButtonHeight: CGFloat = 44
 
     @ObservedObject var store: ComposerStore
+    let onSendAgain: () -> Void
     @State private var showsAllDrafts = false
     /// Searches drafts and history together; gone once this page is left.
     @State private var searchText = ""
@@ -2455,7 +2628,7 @@ private struct CarrierHistoryView: View {
     private func rows(_ records: [CarrierRecord], in section: String, search: RecordSearch = RecordSearch("")) -> some View {
         ForEach(records) { record in
             NavigationLink {
-                CarrierRecordDetailView(record: record, store: store)
+                CarrierRecordDetailView(record: record, store: store, onSendAgain: onSendAgain)
             } label: {
                 CarrierRecordRow(record: record, search: search)
                     .onGeometryChange(for: Bool.self, of: isAtTopBar) { if $0 { topSection = section } }
@@ -2570,12 +2743,15 @@ private struct CarrierRecordRow: View {
 private struct CarrierRecordDetailView: View {
     let record: CarrierRecord
     @ObservedObject var store: ComposerStore
+    /// Back to the home screen, as on Android: the result of the send shows there.
+    let onSendAgain: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var editedText: String
 
-    init(record: CarrierRecord, store: ComposerStore) {
+    init(record: CarrierRecord, store: ComposerStore, onSendAgain: @escaping () -> Void) {
         self.record = record
         self.store = store
+        self.onSendAgain = onSendAgain
         _editedText = State(initialValue: record.text)
     }
 
@@ -2609,7 +2785,7 @@ private struct CarrierRecordDetailView: View {
                 Button {
                     store.updateText(for: record, text: editedText)
                     store.send(record: recordWithEditedText)
-                    dismiss()
+                    onSendAgain()
                 } label: {
                     Label("再次发送", systemImage: "paperplane.fill")
                 }

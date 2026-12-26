@@ -1,11 +1,14 @@
 package org.typecarrier.android.ui
 
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
@@ -15,9 +18,12 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AddCircle
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -30,6 +36,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -43,12 +52,20 @@ import org.typecarrier.android.protocol.CarrierDeliveryTarget
 import org.typecarrier.android.transport.MacService
 import org.typecarrier.android.viewmodel.AndroidComposerUiState
 import org.typecarrier.android.viewmodel.AndroidConnectionStatus
+import org.typecarrier.android.viewmodel.AndroidPairingOffer
+import org.typecarrier.android.viewmodel.announcesNewReceivers
 import org.typecarrier.android.viewmodel.deliveryTarget
+import org.typecarrier.android.viewmodel.nearbyUnpairedMacs
+import org.typecarrier.android.viewmodel.newNearbyMacs
+import org.typecarrier.android.viewmodel.pairingOffer
 
 /**
  * The send target as one full-width capsule, like iOS: the device on the leading edge, the Mac's
  * front app (or 已锁屏) on the trailing edge. With two or more computers connected, tapping it opens
  * the device menu; the app is only information and can't be picked.
+ *
+ * One box for the whole connection: a new computer nearby adds a line under the target rather than
+ * a mark on it, and without a connection the capsule offers the computer to pair with instead.
  */
 @Composable
 internal fun TargetCapsule(
@@ -57,8 +74,14 @@ internal fun TargetCapsule(
     onOpenPicker: () -> Unit,
     onDismissPicker: () -> Unit,
     onSelectMac: (MacService) -> Unit,
+    onAcknowledgeNearby: () -> Unit,
+    onOpenPairing: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    state.pairingOffer?.let { offer ->
+        PairingOfferCapsule(state, offer, onOpenPairing, modifier)
+        return
+    }
     val showsPicker = state.connectedMacs.size >= 2
     // Tappable whenever a computer is connected, like the folded header button: the menu shows the
     // full device and app names the capsule may shorten, and switches when there are several.
@@ -66,13 +89,12 @@ internal fun TargetCapsule(
     Box(modifier = modifier.fillMaxWidth()) {
         // White on the grey page with a light shadow, like the editor card and the iOS glass capsule.
         Surface(
-            shape = CircleShape,
+            shape = CapsuleShape,
             color = MaterialTheme.colorScheme.surface,
             shadowElevation = 2.dp,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(40.dp)
-                .clip(CircleShape)
+                .clip(CapsuleShape)
                 .then(
                     if (opensMenu) {
                         Modifier.clickable(onClickLabel = if (showsPicker) "切换已连接的设备" else "查看完整的设备名和应用名") { onOpenPicker() }
@@ -81,8 +103,14 @@ internal fun TargetCapsule(
                     },
                 ),
         ) {
-            Box(contentAlignment = Alignment.CenterStart) {
-                TargetCapsuleRow(state, showsChevron = showsPicker, modifier = Modifier.padding(horizontal = 14.dp))
+            Column(modifier = Modifier.animateContentSize(tween(250)).padding(horizontal = 14.dp)) {
+                Box(modifier = Modifier.height(CapsuleHeight), contentAlignment = Alignment.CenterStart) {
+                    TargetCapsuleRow(state, showsChevron = showsPicker)
+                }
+                if (state.announcesNewReceivers) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    NewReceiverRow(state)
+                }
             }
         }
         TargetPickerMenu(
@@ -90,7 +118,107 @@ internal fun TargetCapsule(
             expanded = pickerOpen && opensMenu,
             onDismiss = onDismissPicker,
             onSelectMac = onSelectMac,
+            onAcknowledgeNearby = onAcknowledgeNearby,
+            onOpenPairing = onOpenPairing,
         )
+    }
+}
+
+private val CapsuleHeight = 40.dp
+
+/** Half the one-line height, so one line is a capsule and two keep the same corners. */
+private val CapsuleShape = RoundedCornerShape(CapsuleHeight / 2)
+
+@Composable
+private fun NewReceiverRow(state: AndroidComposerUiState) {
+    val color = MaterialTheme.colorScheme.onSurfaceVariant
+    Row(
+        modifier = Modifier.fillMaxWidth().height(36.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        NewReceiverMark()
+        Text(
+            nearbyTitle(state),
+            style = MaterialTheme.typography.bodyMedium,
+            color = color,
+            maxLines = 1,
+            overflow = TextOverflow.MiddleEllipsis,
+            modifier = Modifier.weight(1f),
+        )
+        // Down, like the device picker's: it opens the menu, not a page.
+        Icon(Icons.Default.KeyboardArrowDown, contentDescription = null, tint = color, modifier = Modifier.size(18.dp))
+    }
+}
+
+/** The size of the status mark it sits under. */
+@Composable
+private fun NewReceiverMark() {
+    Icon(Icons.Default.AddCircle, contentDescription = null, tint = StatusLevel.InProgress.color, modifier = Modifier.size(18.dp))
+}
+
+private fun nearbyTitle(state: AndroidComposerUiState): String {
+    val new = state.newNearbyMacs
+    val nearby = state.nearbyUnpairedMacs
+    return when {
+        new.size == 1 -> CarrierCopy.Sender.nearbyOne(new.single().name)
+        new.size > 1 -> CarrierCopy.Sender.nearbyMany("${new.size}")
+        nearby.size == 1 -> nearby.single().name
+        else -> CarrierCopy.Sender.nearbyKnownMany("${nearby.size}")
+    }
+}
+
+/**
+ * The capsule while nothing is connected and there is something to pair: the computer itself (or
+ * how many), or 未找到设备 on a phone that never paired, with the action on the trailing edge.
+ */
+@Composable
+private fun PairingOfferCapsule(state: AndroidComposerUiState, offer: AndroidPairingOffer, onOpen: () -> Unit, modifier: Modifier) {
+    val style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium)
+    val accent = MaterialTheme.colorScheme.primary
+    Surface(
+        shape = CapsuleShape,
+        color = MaterialTheme.colorScheme.surface,
+        shadowElevation = 2.dp,
+        modifier = modifier
+            .fillMaxWidth()
+            .height(CapsuleHeight)
+            .clip(CapsuleShape)
+            .clickable(role = Role.Button, onClick = onOpen),
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 14.dp, end = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            val title = when (offer) {
+                is AndroidPairingOffer.Nearby -> {
+                    Icon(AppIcons.Device, contentDescription = null, modifier = Modifier.size(18.dp))
+                    offer.macs.singleOrNull()?.name ?: CarrierCopy.Sender.nearbyMany("${offer.macs.size}")
+                }
+                AndroidPairingOffer.ConnectionsPage -> {
+                    ConnectionStatusMark(state.connectionStatus, isWarning = showsConnectionWarning(state))
+                    connectionDisplayText(state)
+                }
+            }
+            Text(
+                title,
+                style = style,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.MiddleEllipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    if (offer == AndroidPairingOffer.ConnectionsPage) CarrierCopy.Sender.nearbyOpenPairing else CarrierCopy.Sender.nearbyPair,
+                    style = style,
+                    color = accent,
+                    maxLines = 1,
+                )
+                Icon(Icons.Default.ChevronRight, contentDescription = null, tint = accent, modifier = Modifier.size(20.dp))
+            }
+        }
     }
 }
 
@@ -186,12 +314,26 @@ internal fun TargetHeaderButton(
                 else -> ConnectionStatusMark(state.connectionStatus, isWarning = showsConnectionWarning(state))
             }
         }
+        // No room for words here: an 8dp dot on the icon's top-end corner, ringed like the badge.
+        if (state.announcesNewReceivers) {
+            val iconTop = (HeaderButtonHeight - HeaderIconSize) / 2
+            Box(
+                modifier = Modifier
+                    .offset(x = iconEnd + 2.dp - 8.dp, y = iconTop - 1.dp)
+                    .size(10.dp)
+                    .background(ring, CircleShape)
+                    .padding(1.dp)
+                    .background(StatusLevel.InProgress.color, CircleShape)
+                    .semantics { contentDescription = nearbyTitle(state) },
+            )
+        }
     }
 }
 
 /**
  * One row per connected computer, the selected one checked and bold with 粘贴到 [badge] app under
- * it. Sized to the longest name so names rarely wrap, as on iOS.
+ * it. Sized to the longest name so names rarely wrap, as on iOS. Computers that can be paired come
+ * last.
  */
 @Composable
 internal fun TargetPickerMenu(
@@ -199,6 +341,8 @@ internal fun TargetPickerMenu(
     expanded: Boolean,
     onDismiss: () -> Unit,
     onSelectMac: (MacService) -> Unit,
+    onAcknowledgeNearby: () -> Unit,
+    onOpenPairing: () -> Unit,
     align: MenuAlign = MenuAlign.Center,
 ) {
     val peers = state.connectedMacs.ifEmpty { listOfNotNull(state.selectedMac) }
@@ -246,6 +390,77 @@ internal fun TargetPickerMenu(
                 }
             }
         }
+        if (state.nearbyUnpairedMacs.isNotEmpty()) {
+            HorizontalDivider(modifier = Modifier.padding(top = 4.dp), color = MaterialTheme.colorScheme.outlineVariant)
+            NearbyMenuRow(
+                state = state,
+                onAcknowledge = onAcknowledgeNearby,
+                onPair = {
+                    onDismiss()
+                    onOpenPairing()
+                },
+            )
+        }
+    }
+}
+
+/**
+ * New computers are announced until the person says so, which leaves the menu open; afterwards the
+ * row is only a quiet way to the connections page.
+ */
+@Composable
+private fun NearbyMenuRow(state: AndroidComposerUiState, onAcknowledge: () -> Unit, onPair: () -> Unit) {
+    val style = MaterialTheme.typography.bodyLarge
+    val secondary = MaterialTheme.colorScheme.onSurfaceVariant
+    val accent = MaterialTheme.colorScheme.primary
+    if (state.newNearbyMacs.isEmpty()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(role = Role.Button, onClick = onPair)
+                .padding(horizontal = 20.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                nearbyTitle(state),
+                style = style,
+                color = secondary,
+                maxLines = 1,
+                overflow = TextOverflow.MiddleEllipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Text(CarrierCopy.Sender.nearbyPair, style = style, color = accent)
+        }
+        return
+    }
+    Row(
+        modifier = Modifier.padding(start = 12.dp, end = 20.dp, top = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(modifier = Modifier.size(20.dp), contentAlignment = Alignment.Center) { NewReceiverMark() }
+        Text(nearbyTitle(state), style = style, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    }
+    Row(modifier = Modifier.fillMaxWidth().padding(end = 8.dp)) {
+        Spacer(modifier = Modifier.weight(1f))
+        NearbyMenuAction(CarrierCopy.Sender.nearbyAcknowledge, secondary, FontWeight.Normal, onAcknowledge)
+        NearbyMenuAction(CarrierCopy.Sender.nearbyPair, accent, FontWeight.SemiBold, onPair)
+    }
+}
+
+/** 48dp tall, so the two actions are easy to hit side by side. */
+@Composable
+private fun NearbyMenuAction(text: String, color: Color, weight: FontWeight, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(role = Role.Button, onClick = onClick)
+            .height(48.dp)
+            .padding(horizontal = 12.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(text, style = MaterialTheme.typography.bodyLarge, color = color, fontWeight = weight)
     }
 }
 

@@ -54,6 +54,60 @@ object CarrierCopy {
         fun connectReconnecting(device: String): String = "正在重新连接 ${device}"
 
         /**
+         * 没有连接、附近有多台未配对的设备时，首页胶囊的文字（只有一台时直接显示设备名）；也用于设备气泡里提醒多台还没看过的新设备。
+         * Key: sender.nearby.many
+         */
+        fun nearbyMany(count: String): String = "发现 ${count} 台新设备"
+
+        /**
+         * 已连接时，设备气泡里提醒一台还没看过的新设备。
+         * Key: sender.nearby.one
+         */
+        fun nearbyOne(device: String): String = "发现新设备 ${device}"
+
+        /**
+         * 已连接时，设备气泡里列出看过、但还没配对的多台设备（只有一台时直接显示设备名）。不再提醒，只是入口。
+         * Key: sender.nearby.knownMany
+         */
+        fun nearbyKnownMany(count: String): String = "${count} 台可配对的设备"
+
+        /**
+         * 首页胶囊和设备气泡里，进入连接页配对的动作。
+         * Key: sender.nearby.pair
+         */
+        const val nearbyPair: String = "配对"
+
+        /**
+         * 没找到设备、这台手机也从没配对过时，首页胶囊右侧进入连接页的动作。
+         * Key: sender.nearby.openPairing
+         */
+        const val nearbyOpenPairing: String = "去配对"
+
+        /**
+         * 设备气泡里消除新设备的小点提醒；设备仍然能看见、能配对。
+         * Key: sender.nearby.acknowledge
+         */
+        const val nearbyAcknowledge: String = "知道了"
+
+        /**
+         * 连接页“可配对的设备”里，每台设备“⋯”菜单的唯一一项：之后哪里都不再显示这台设备，可以在 nearby.hiddenTitle 里恢复。
+         * Key: sender.nearby.hide
+         */
+        const val nearbyHide: String = "不再显示"
+
+        /**
+         * 连接页里收起的一行，点开列出不再显示的设备。没有时整行不出现。
+         * Key: sender.nearby.hiddenTitle
+         */
+        const val nearbyHiddenTitle: String = "不再显示的设备"
+
+        /**
+         * “不再显示的设备”里每台设备的动作。
+         * Key: sender.nearby.unhide
+         */
+        const val nearbyUnhide: String = "恢复显示"
+
+        /**
          * 已配对的接收端不再认这台手机：对方移除了配对，或对方的身份密钥已重置（握手失败）。本机的配对记录随之删除。
          * Key: sender.pairing.invalid
          */
@@ -126,10 +180,10 @@ object CarrierCopy {
         const val sendTooLong: String = "文本过长，请删减后发送。"
 
         /**
-         * 点发送时没有任何已连接的接收端。
+         * 点发送时没有任何已连接的接收端（主要是在历史详情里点“再次发送”）。底部短提示，约 2 秒，不占状态行下的说明；文字留在输入框里。
          * Key: sender.send.noConnection
          */
-        const val sendNoConnection: String = "未连接接收端。"
+        const val sendNoConnection: String = "未连接接收端"
 
         /**
          * 连着多台接收端，但没有选定发送目标。

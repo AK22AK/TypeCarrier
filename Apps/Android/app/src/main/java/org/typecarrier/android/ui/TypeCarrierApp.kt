@@ -83,6 +83,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -98,6 +99,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.ui.draw.rotate
+import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardReturn
 import androidx.compose.material.icons.filled.Check
@@ -117,7 +121,6 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MenuDefaults
@@ -222,6 +225,12 @@ import org.typecarrier.android.domain.listDate
 import org.typecarrier.android.transport.MacService
 import org.typecarrier.android.transport.disconnectKey
 import org.typecarrier.android.transport.matchesReceiver
+import org.typecarrier.android.viewmodel.AndroidPairingOffer
+import org.typecarrier.android.viewmodel.hiddenNearbyMacs
+import org.typecarrier.android.viewmodel.nearbyUnpairedMacs
+import org.typecarrier.android.viewmodel.newNearbyMacs
+import org.typecarrier.android.viewmodel.pairingOffer
+import org.typecarrier.android.viewmodel.showsSendFailure
 import org.typecarrier.android.viewmodel.AndroidComposerUiState
 import org.typecarrier.android.viewmodel.AndroidConnectionSelfCheck
 import org.typecarrier.android.viewmodel.AndroidConnectionStatus
@@ -333,6 +342,7 @@ fun TypeCarrierApp(viewModel: AndroidComposerViewModel) {
                     onOpenAbout = { navController.navigate(AppRoutes.About) },
                     onOpenDebug = { navController.navigate(AppRoutes.Debug) },
                 onSelectMac = viewModel::selectMac,
+                onAcknowledgeNearby = viewModel::acknowledgeNearbyMacs,
                 onTextChange = viewModel::updateText,
                 onEditorFocusLost = viewModel::saveEditorTextNow,
                 onUndo = viewModel::undoTextChange,
@@ -393,6 +403,9 @@ fun TypeCarrierApp(viewModel: AndroidComposerViewModel) {
                     onManualPortChange = viewModel::updateManualPort,
                     onConnectManual = viewModel::connectManualAddress,
                     onSenderDisplayNameChange = viewModel::updateSenderDisplayName,
+                    onAcknowledgeNearby = viewModel::acknowledgeNearbyMacs,
+                    onHideNearby = viewModel::hideNearbyMac,
+                    onUnhideNearby = viewModel::unhideNearbyMac,
                 )
             }
 
@@ -566,6 +579,7 @@ private fun HomeScreen(
     onOpenAbout: () -> Unit,
     onOpenDebug: () -> Unit,
     onSelectMac: (MacService) -> Unit,
+    onAcknowledgeNearby: () -> Unit,
     onTextChange: (String) -> Unit,
     onEditorFocusLost: () -> Unit,
     onUndo: () -> Unit,
@@ -599,6 +613,7 @@ private fun HomeScreen(
             isCompact = isKeyboardVisible,
             onRetry = onRefresh,
             onSelectMac = onSelectMac,
+            onAcknowledgeNearby = onAcknowledgeNearby,
             onOpenHistory = {
                 leaveInputMode()
                 onOpenHistory()
@@ -621,15 +636,7 @@ private fun HomeScreen(
             },
         )
 
-        NearbyUnpairedComputerPrompt(
-            state = state,
-            onOpen = {
-                leaveInputMode()
-                onOpenDevices()
-            },
-        )
-
-        ConnectionFailureNotice(state.connectionFailureMessage)
+        ConnectionFailureNotice(state)
 
         EditorPanel(
             state = state,
@@ -664,6 +671,7 @@ private fun Header(
     isCompact: Boolean,
     onRetry: () -> Unit,
     onSelectMac: (MacService) -> Unit,
+    onAcknowledgeNearby: () -> Unit,
     onOpenHistory: () -> Unit,
     onOpenConnection: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -717,6 +725,8 @@ private fun Header(
                         expanded = pickerOpen,
                         onDismiss = dismissPicker,
                         onSelectMac = onSelectMac,
+                        onAcknowledgeNearby = onAcknowledgeNearby,
+                        onOpenPairing = onOpenConnection,
                         align = MenuAlign.End,
                     )
                 }
@@ -732,6 +742,8 @@ private fun Header(
             onOpenPicker = openPicker,
             onDismissPicker = dismissPicker,
             onSelectMac = onSelectMac,
+            onAcknowledgeNearby = onAcknowledgeNearby,
+            onOpenPairing = onOpenConnection,
         )
     }
 
@@ -770,8 +782,9 @@ private fun Header(
     }
 
     // While typing: the title alone on the leading side; the target folds into a header button
-    // (retry takes its place while nothing is connected), or stays as the whole capsule below.
-    val keepsCapsule = state.targetWhileTyping == TargetWhileTyping.Bar
+    // (retry takes its place while nothing is connected), or stays as the whole capsule below. A
+    // computer to pair with has no other way in, so its capsule stays.
+    val keepsCapsule = state.targetWhileTyping == TargetWhileTyping.Bar || state.pairingOffer is AndroidPairingOffer.Nearby
     Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1000,40 +1013,27 @@ internal fun showsConnectionWarning(state: AndroidComposerUiState): Boolean =
     state.connectionStatus == AndroidConnectionStatus.Idle &&
         (state.searchTimedOut || state.connectionFailureMessage != null)
 
-/** Offers computers seen nearby that this phone has not paired with, while nothing is connected. */
+/**
+ * One short explanation under the capsule, which already shows the status with its mark. Why there
+ * is no connection is a plain line that belongs to the capsule, so the connection never takes a
+ * second box; a failed send is a result of its own and keeps the warning note. Same as iOS.
+ */
 @Composable
-private fun NearbyUnpairedComputerPrompt(state: AndroidComposerUiState, onOpen: () -> Unit) {
-    if (state.connectionStatus == AndroidConnectionStatus.Connected || state.isBusy) {
+private fun ConnectionFailureNotice(state: AndroidComposerUiState) {
+    val message = state.connectionFailureMessage ?: return
+    if (state.showsSendFailure) {
+        StatusNote(message, StatusLevel.Warning)
         return
     }
-    val unpaired = state.services.filter { service -> state.trustedMacs.none { it.matchesReceiver(service) } }
-    if (unpaired.isEmpty()) {
-        return
-    }
-    val title = if (unpaired.size == 1) "发现未配对的设备 ${unpaired.single().name}" else "发现 ${unpaired.size} 台未配对的设备"
-    Card(
-        onClick = onOpen,
-        shape = RoundedCornerShape(16.dp),
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text("点此配对，需要和设备核对一次 4 位数字", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-    }
-}
-
-/** One short warning line under the header; the header already carries the mark and retry. */
-@Composable
-private fun ConnectionFailureNotice(message: String?) {
-    if (message == null) {
-        return
-    }
-    StatusNote(message, StatusLevel.Warning)
+    Text(
+        message,
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis,
+        // Closer to the capsule than the page's 14dp spacing.
+        modifier = Modifier.offset(y = (-6).dp).padding(horizontal = 14.dp),
+    )
 }
 
 /**
@@ -1055,6 +1055,9 @@ private fun DevicesScreen(
     onManualPortChange: (String) -> Unit,
     onConnectManual: () -> Unit,
     onSenderDisplayNameChange: (String) -> Unit,
+    onAcknowledgeNearby: () -> Unit,
+    onHideNearby: (MacService) -> Unit,
+    onUnhideNearby: (String) -> Unit,
 ) {
     // Keep searching while the list is open, and search again if the last search timed out.
     DisposableEffect(Unit) {
@@ -1064,7 +1067,14 @@ private fun DevicesScreen(
     var showsManualAdd by remember { mutableStateOf(false) }
     var editingName by remember { mutableStateOf(false) }
     val effectiveName = state.senderDisplayName.ifBlank { state.deviceName }
-    val nearby = state.services.filter { service -> state.trustedMacs.none { it.matchesReceiver(service) } }
+    val nearby = state.nearbyUnpairedMacs
+    val hidden = state.hiddenNearbyMacs
+    var showsHidden by remember { mutableStateOf(false) }
+    // Listed here, so the person has seen them.
+    val new = state.newNearbyMacs
+    LaunchedEffect(new) {
+        if (new.isNotEmpty()) onAcknowledgeNearby()
+    }
     val pairingInProgress = state.pairingPrompt != null ||
         (state.isBusy && state.selectedMac?.let { selected -> state.trustedMacs.none { it.matchesReceiver(selected) } } == true)
 
@@ -1108,7 +1118,20 @@ private fun DevicesScreen(
                             name = deviceDisplayName(service, nearby),
                             enabled = !state.isBusy && !pairingInProgress,
                             onPair = { onPair(service) },
+                            onHide = { onHideNearby(service) },
                         )
+                    }
+                }
+            }
+        }
+
+        if (hidden.isNotEmpty()) {
+            DeviceGroup {
+                HiddenDevicesHeader(expanded = showsHidden, onToggle = { showsHidden = !showsHidden })
+                if (showsHidden) {
+                    hidden.forEach { (id, name) ->
+                        HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                        HiddenDeviceRow(name = name, onUnhide = { onUnhideNearby(id) })
                     }
                 }
             }
@@ -1288,22 +1311,85 @@ private fun PairedDeviceRow(
 }
 
 @Composable
-private fun NearbyDeviceRow(name: String, enabled: Boolean, onPair: () -> Unit) {
+private fun NearbyDeviceRow(name: String, enabled: Boolean, onPair: () -> Unit, onHide: () -> Unit) {
+    var menuOpen by remember { mutableStateOf(false) }
+    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .clickable(enabled = enabled, onClick = onPair)
+                .padding(start = 16.dp, end = 8.dp, top = 14.dp, bottom = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Icon(AppIcons.Device, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(26.dp))
+            Text(name, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+            Text(
+                CarrierCopy.Sender.nearbyPair,
+                style = MaterialTheme.typography.bodyLarge,
+                color = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Box(modifier = Modifier.padding(end = 4.dp)) {
+            IconButton(onClick = { menuOpen = true }) {
+                Icon(
+                    Icons.Default.MoreHoriz,
+                    contentDescription = "更多，$name",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            TypeCarrierMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }, align = MenuAlign.End) {
+                CompactMenuItem(
+                    icon = Icons.Outlined.VisibilityOff,
+                    text = CarrierCopy.Sender.nearbyHide,
+                    onClick = {
+                        menuOpen = false
+                        onHide()
+                    },
+                )
+            }
+        }
+    }
+}
+
+/** Folded by default: only there to undo 不再显示. */
+@Composable
+private fun HiddenDevicesHeader(expanded: Boolean, onToggle: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(enabled = enabled, onClick = onPair)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+            .clickable(onClickLabel = if (expanded) "收起" else "展开", onClick = onToggle)
+            .padding(horizontal = 16.dp, vertical = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Icon(AppIcons.Device, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(26.dp))
-        Text(name, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text(
-            "配对",
-            style = MaterialTheme.typography.bodyLarge,
-            color = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+        Text(CarrierCopy.Sender.nearbyHiddenTitle, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+        Icon(
+            Icons.Filled.ChevronRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.rotate(if (expanded) 90f else 0f),
         )
+    }
+}
+
+@Composable
+private fun HiddenDeviceRow(name: String, onUnhide: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            name,
+            modifier = Modifier.weight(1f),
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.MiddleEllipsis,
+        )
+        TextButton(onClick = onUnhide) {
+            Text(CarrierCopy.Sender.nearbyUnhide, style = MaterialTheme.typography.bodyLarge)
+        }
     }
 }
 

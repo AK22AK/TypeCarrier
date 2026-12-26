@@ -1,5 +1,6 @@
 package org.typecarrier.android.transport
 
+import org.typecarrier.android.domain.NearbyReceivers
 import org.typecarrier.android.domain.DeviceNameLimit
 import android.content.Context
 import android.os.Build
@@ -95,6 +96,10 @@ interface AndroidCarrierRepository : Closeable {
     var disconnectedMacIDs: Set<String>
     /** When each receiver ([disconnectKey]) was last picked or sent to, in epoch millis. */
     var receiverLastUsedAt: Map<String, Long>
+    /** What the person decided about unpaired computers nearby ([disconnectKey]). */
+    var nearbyReceivers: NearbyReceivers
+        get() = NearbyReceivers()
+        set(_) {}
 
     fun startDiscovery()
     fun stopDiscovery()
@@ -210,6 +215,22 @@ class AndroidCarrierRepositoryImpl(
         }.toMap()
         set(value) {
             prefs.edit().putStringSet("receiver_last_used_at", value.map { "${it.key}\t${it.value}" }.toSet()).apply()
+        }
+
+    override var nearbyReceivers: NearbyReceivers
+        get() = NearbyReceivers(
+            // One string, not a set: the order says which are the oldest.
+            acknowledged = prefs.getString("nearby_receivers_acknowledged", null).orEmpty().split('\n').filter { it.isNotEmpty() },
+            hidden = prefs.getStringSet("nearby_receivers_hidden", emptySet()).orEmpty().mapNotNull { entry ->
+                val separator = entry.indexOf('\t')
+                if (separator <= 0) null else entry.substring(0, separator) to entry.substring(separator + 1)
+            }.toMap(),
+        )
+        set(value) {
+            prefs.edit()
+                .putString("nearby_receivers_acknowledged", value.acknowledged.joinToString("\n"))
+                .putStringSet("nearby_receivers_hidden", value.hidden.map { "${it.key}\t${it.value}" }.toSet())
+                .apply()
         }
 
     override var launchesIntoInputMode: Boolean

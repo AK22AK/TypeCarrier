@@ -5,6 +5,11 @@ import Network
 public struct CarrierV2DiscoveredReceiver: Identifiable, Equatable, Sendable {
     public let id: String
     public let name: String
+
+    public init(id: String, name: String) {
+        self.id = id
+        self.name = name
+    }
 }
 
 public enum CarrierV2PairingState: Equatable, Sendable {

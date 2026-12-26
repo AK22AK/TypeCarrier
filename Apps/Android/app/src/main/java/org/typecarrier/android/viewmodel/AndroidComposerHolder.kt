@@ -1,6 +1,6 @@
 package org.typecarrier.android.viewmodel
 
-import org.typecarrier.android.debug.DebugMultiDeviceRepository
+import org.typecarrier.android.debug.DebugScenarioRepository
 import android.content.Context
 import androidx.lifecycle.ViewModel
 import java.io.File
@@ -23,7 +23,7 @@ class AndroidComposerHolder(context: Context, debugScenario: String? = null) : V
 
     val composer = AndroidComposerViewModel(
         repository = AndroidCarrierRepositoryImpl(context).let { real ->
-            if (debugScenario == DebugMultiDeviceRepository.SCENARIO) DebugMultiDeviceRepository(real) else real
+            DebugScenarioRepository.Scenario.named(debugScenario)?.let { DebugScenarioRepository(real, it) } ?: real
         },
         recordStore = AndroidRecordStore(file = File(context.filesDir, "android-records.json")),
         diagnosticLogStore = AndroidDiagnosticLogStore(file = File(context.filesDir, "android-debug-events.jsonl")),
