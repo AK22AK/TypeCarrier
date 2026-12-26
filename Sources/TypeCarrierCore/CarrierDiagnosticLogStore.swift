@@ -24,7 +24,7 @@ public struct CarrierDiagnosticLogEntry: Codable, Equatable, Sendable {
         if !connectedPeers.isEmpty {
             parts.append("connected=\(connectedPeers.joined(separator: ", "))")
         }
-        return parts.joined(separator: " · ")
+        return parts.joined(separator: " | ")
     }
 }
 

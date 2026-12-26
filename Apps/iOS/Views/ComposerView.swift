@@ -651,10 +651,12 @@ struct ComposerView: View {
 
     private func receiverLabel(_ peer: CarrierPeer) -> String {
         let duplicateName = store.connectedReceivers.filter { $0.displayName == peer.displayName }.count > 1
-        let variant = peer.id.contains("appVariant=debug") ? " · Debug" : ""
-        guard duplicateName else { return peer.displayName + variant }
-        let deviceID = peer.id.split(separator: "|").first?.split(separator: "=").last.map(String.init) ?? peer.id
-        return peer.displayName + variant + " · " + String(deviceID.suffix(6))
+        var notes = peer.id.contains("appVariant=debug") ? ["Debug"] : []
+        if duplicateName {
+            let deviceID = peer.id.split(separator: "|").first?.split(separator: "=").last.map(String.init) ?? peer.id
+            notes.append(String(deviceID.suffix(6)))
+        }
+        return notes.isEmpty ? peer.displayName : "\(peer.displayName) (\(notes.joined(separator: ", ")))"
     }
 
     private var restartConnectionButton: some View {
@@ -2558,7 +2560,7 @@ private struct CarrierHistoryView: View {
     }
 
     private func countsText(_ parts: [(part: Part, records: [CarrierRecord])]) -> String {
-        parts.filter { !$0.records.isEmpty }.map { "\($0.records.count) 条\($0.part.title)" }.joined(separator: " · ")
+        parts.filter { !$0.records.isEmpty }.map { "\($0.records.count) 条\($0.part.title)" }.joined(separator: "和 ")
     }
 
     /// Looks like the system's small title and subtitle.

@@ -147,7 +147,7 @@ final class CarrierDiagnosticExportTests: XCTestCase {
 
         XCTAssertEqual(
             entry.compactDiagnosticSummary,
-            "receiver.android · peer=Pixel · state=Connected to Pixel · connected=Pixel"
+            "receiver.android | peer=Pixel | state=Connected to Pixel | connected=Pixel"
         )
     }
 

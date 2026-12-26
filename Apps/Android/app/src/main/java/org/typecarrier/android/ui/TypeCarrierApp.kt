@@ -1534,7 +1534,7 @@ private fun DeviceRowDivider() {
 private fun deviceDisplayName(service: MacService, list: List<MacService>): String {
     val duplicate = list.count { it.name == service.name } > 1
     val suffix = service.macID?.takeLast(6) ?: service.host
-    return if (duplicate) "${service.name} · $suffix" else service.name
+    return if (duplicate) "${service.name} ($suffix)" else service.name
 }
 
 @Composable
@@ -2156,11 +2156,11 @@ private fun HistoryScreen(
                 // The counts, or the section being read once the first header is out of sight.
                 subtitle = when {
                     topSection != null -> topSection?.subtitle(history.size)
-                    search.isActive -> results.joinToString(" · ") { "${it.count} 条${it.title}" }.ifEmpty { null }
+                    search.isActive -> results.joinToString("和 ") { "${it.count} 条${it.title}" }.ifEmpty { null }
                     else -> listOfNotNull(
                         "${drafts.size} 条草稿".takeIf { drafts.isNotEmpty() },
                         "${history.size} 条历史".takeIf { history.isNotEmpty() },
-                    ).joinToString(" · ").ifEmpty { null }
+                    ).joinToString("和 ").ifEmpty { null }
                 },
                 actions = {
                     Box {
