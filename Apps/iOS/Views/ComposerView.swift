@@ -2906,10 +2906,14 @@ private struct RecordDetailView: View {
     let onEdit: (CarrierRecord) -> Void
     @Environment(\.dismiss) private var dismiss
 
+    /// The live record: a receipt may arrive while it is open. The passed one stays while the
+    /// page closes after it left the list.
+    private var currentRecord: CarrierRecord {
+        store.records.first { $0.id == record.id } ?? record
+    }
+
     var body: some View {
-        // The live record: a receipt may arrive while it is open. The passed one stays while the
-        // page closes after it left the list.
-        let record = store.records.first { $0.id == record.id } ?? record
+        let record = currentRecord
         VStack(spacing: 14) {
             if record.status == .failed, let reason = record.detail {
                 StatusNote(reason.localizedDiagnosticMessageText, level: .warning)
