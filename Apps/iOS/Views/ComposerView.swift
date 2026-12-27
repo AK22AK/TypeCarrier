@@ -23,6 +23,11 @@ enum TargetWhileTyping: String, CaseIterable {
     case bar
 }
 
+private enum Route: Hashable {
+    case history, settings, about, debugFeatures, macs
+    case record(CarrierRecord)
+}
+
 struct ComposerView: View {
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage(ComposerPreferenceKeys.launchesIntoInputMode) private var launchesIntoInputMode = false
@@ -34,10 +39,6 @@ struct ComposerView: View {
     @AppStorage(ComposerPreferenceKeys.targetWhileTyping) private var targetWhileTyping = TargetWhileTyping.button
     @StateObject private var store = ComposerStore()
     @State private var isEditorFocused = false
-    private enum Route: Hashable {
-        case history, settings, about, debugFeatures, macs
-    }
-
     @State private var navigationPath: [Route] = []
     @State private var contentWidth: CGFloat = 0
     @State private var isHeaderCollapsed = false
@@ -64,12 +65,12 @@ struct ComposerView: View {
                     header
                     // The send target: a full-width capsule under the title. While typing it folds
                     // into a toolbar button so the editor keeps its height, unless the person
-                    // chose to keep it (a shorter editor for an always visible target).
-                    if !isHeaderCollapsed || targetWhileTyping == .bar {
+                    // chose to keep it (a shorter editor for an always visible target). A computer
+                    // to pair with has no other way in, so its capsule stays.
+                    if !isHeaderCollapsed || targetWhileTyping == .bar || offersNearbyMac {
                         targetCapsule
                             .padding(.top, isHeaderCollapsed ? 0 : -8)
                     }
-                    pairingPrompt
                     connectionFailureNotice
                     editor
                     footer
@@ -91,7 +92,9 @@ struct ComposerView: View {
             .navigationDestination(for: Route.self) { route in
                 switch route {
                 case .history:
-                    CarrierHistoryView(store: store)
+                    CarrierHistoryView(store: store, notice: shortNotice, onEdit: edit)
+                case .record(let record):
+                    RecordDetailView(record: record, store: store, notice: shortNotice, onEdit: edit)
                 case .settings:
                     ComposerSettingsView(store: store)
                 case .about:
@@ -115,19 +118,39 @@ struct ComposerView: View {
             await requestInitialEditorFocusIfNeeded()
         }
         .overlay {
-            if let request = store.targetConfirmationRequest {
-                SendTargetConfirmationCard(
-                    request: request,
-                    current: store.selectedTarget,
-                    others: store.connectedReceivers.filter { $0.id != store.selectedTarget?.id },
-                    label: receiverLabel,
-                    onPick: { store.confirmSend(to: $0, request: request) },
-                    onCancel: { store.targetConfirmationRequest = nil }
-                )
-                .transition(.opacity.combined(with: .scale(scale: 0.96)))
-            }
+            SendTargetConfirmationOverlay(
+                request: store.targetConfirmationRequest,
+                current: store.selectedTarget,
+                target: store.deliveryTarget,
+                wontLandReason: store.wontLandReason,
+                others: store.connectedReceivers.filter { $0.id != store.selectedTarget?.id },
+                label: receiverLabel,
+                onPick: { store.confirmSend(to: $0, request: $1) },
+                onCancel: { store.targetConfirmationRequest = nil }
+            )
         }
         .animation(.easeOut(duration: 0.18), value: store.targetConfirmationRequest)
+        .alert(
+            CarrierCopy.Sender.reuseTitle,
+            isPresented: Binding(
+                get: { store.recordToLoad != nil },
+                set: { if !$0 { store.cancelLoading() } }
+            ),
+            presenting: store.recordToLoad
+        ) { load in
+            Button(CarrierCopy.Sender.reuseSaveAndReplace) {
+                if store.saveDraftAndLoad(load.record) { showEditor() }
+            }
+            Button(CarrierCopy.Sender.reuseAppend) {
+                if store.appendToEditor(load.record) { showEditor() }
+            }
+            Button(CarrierCopy.Sender.reuseReplace, role: .destructive) {
+                if store.replaceEditorText(with: load.record) { showEditor() }
+            }
+            Button("取消", role: .cancel) {}
+        } message: { load in
+            Text(AlertPreview.text(load.editorText))
+        }
         .alert(
             "草稿箱已满",
             isPresented: Binding(
@@ -169,6 +192,20 @@ struct ComposerView: View {
         .onChange(of: keepsScreenOn) { _, _ in applyScreenStaysOn() }
         .onChange(of: store.operationNotice) { _, notice in
             if let notice { showShortNotice(notice) }
+        }
+    }
+
+    /// Puts a draft or a sent text into the editor to work on it there.
+    private func edit(_ record: CarrierRecord) {
+        if store.loadIntoEditor(record) { showEditor() }
+    }
+
+    private func showEditor() {
+        navigationPath = []
+        Task { @MainActor in
+            // The editor cannot take the focus until the pages above it are gone.
+            try? await Task.sleep(for: .milliseconds(600))
+            if navigationPath.isEmpty { focusEditor() }
         }
     }
 
@@ -274,12 +311,63 @@ struct ComposerView: View {
             .accessibilityLabel(targetAccessibilityLabel)
             .accessibilityHint(store.showsTargetPicker ? "切换已连接的设备" : "查看完整的设备名和应用名")
             .accessibilityIdentifier("receiverTargetPicker")
+        } else if let offer = store.pairingOffer {
+            Button {
+                open(.macs)
+            } label: {
+                pairingOfferContent(offer)
+            }
+            .buttonStyle(.plain)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("pairMacPrompt")
         } else {
             targetCapsuleContent(showsChevron: false, isInteractive: false)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(targetAccessibilityLabel)
                 .accessibilityIdentifier("connectionStatusText")
         }
+    }
+
+    private var offersNearbyMac: Bool {
+        if case .nearby = store.pairingOffer { return true }
+        return false
+    }
+
+    /// The capsule while nothing is connected and there is something to pair: the computer itself
+    /// (or how many), or "未找到设备" on a phone that never paired, and the action on the trailing edge.
+    private func pairingOfferContent(_ offer: ComposerStore.PairingOffer) -> some View {
+        HStack(spacing: 6) {
+            switch offer {
+            case .nearby(let macs):
+                Image(systemName: "desktopcomputer")
+                    .font(.system(size: 13, weight: .medium))
+                    .frame(width: 16)
+                    .accessibilityHidden(true)
+                Text(macs.count == 1 ? macs[0].name : CarrierCopy.Sender.nearbyMany(count: "\(macs.count)"))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            case .connectionsPage:
+                ConnectionStatusIndicator(status: store.connectionStatus)
+                Text(store.headerStatusText)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 12)
+            HStack(spacing: 3) {
+                Text(offer == .connectionsPage ? CarrierCopy.Sender.nearbyOpenPairing : CarrierCopy.Sender.nearbyPair)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11, weight: .bold))
+                    .accessibilityHidden(true)
+            }
+            .foregroundStyle(.tint)
+            .fixedSize()
+        }
+        .font(.system(size: 15, weight: .medium))
+        .padding(.leading, 12)
+        .padding(.trailing, 14)
+        .frame(height: 36)
+        .frame(maxWidth: .infinity)
+        .contentShape(Capsule())
+        .glassEffect(.regular.interactive(), in: .capsule)
     }
 
     /// The app part of the target, or "已锁屏"; nil before the receiver reports one.
@@ -293,17 +381,44 @@ struct ComposerView: View {
     }
 
     private var targetAccessibilityLabel: String {
-        "发送目标，\(store.headerAccessibilityText)\(targetAppName.map { "，粘贴到 \($0)" } ?? "")"
+        "发送目标，\(store.headerAccessibilityText)\(targetAppName.map { "，粘贴到 \($0)" } ?? "")\(store.showsNewReceiverDot ? "，发现新设备" : "")"
     }
 
+    /// One box for the whole connection. A new computer nearby adds a line under the target rather
+    /// than a mark on it: it is news about the connection, not about the connected device.
     private func targetCapsuleContent(showsChevron: Bool, isInteractive: Bool) -> some View {
-        targetCapsuleRow(showsChevron: showsChevron)
-            .padding(.leading, 12)
-            .padding(.trailing, 14)
-            .frame(height: 36)
-            .frame(maxWidth: .infinity)
-            .contentShape(Capsule())
-            .glassEffect(isInteractive ? .regular.interactive() : .regular, in: .capsule)
+        // Half the one-line height, so one line is a capsule and two keep the same corners.
+        let shape = RoundedRectangle(cornerRadius: 18, style: .circular)
+        return VStack(spacing: 0) {
+            targetCapsuleRow(showsChevron: showsChevron)
+                .frame(height: 36)
+            if store.showsNewReceiverDot {
+                Divider()
+                newReceiverRow
+                    .frame(height: 32)
+            }
+        }
+        .padding(.leading, 12)
+        .padding(.trailing, 14)
+        .frame(maxWidth: .infinity)
+        .contentShape(shape)
+        .glassEffect(isInteractive ? .regular.interactive() : .regular, in: shape)
+        .animation(.snappy(duration: 0.25), value: store.showsNewReceiverDot)
+    }
+
+    private var newReceiverRow: some View {
+        HStack(spacing: 6) {
+            NewReceiverMark()
+            Text(nearbyPopoverTitle)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Spacer(minLength: 8)
+            // Down, like the device picker's: it opens the bubble, not a page.
+            Image(systemName: "chevron.down")
+                .font(.system(size: 11, weight: .bold))
+        }
+        .font(.system(size: 14))
+        .foregroundStyle(.secondary)
     }
 
     private func targetCapsuleRow(showsChevron: Bool) -> some View {
@@ -318,7 +433,6 @@ struct ComposerView: View {
                     .lineLimit(1)
                     // Long device names keep both ends, as everywhere else device names are shown.
                     .truncationMode(.middle)
-
                 if showsChevron {
                     Image(systemName: "chevron.down")
                         .font(.system(size: 11, weight: .bold))
@@ -366,9 +480,88 @@ struct ComposerView: View {
                     }
                 }
             }
+            nearbyPopoverRow
         }
         .padding(.vertical, 6)
         .frame(width: targetPopoverWidth(peers: peers))
+    }
+
+    /// Computers that can be paired, under the connected ones. New ones are announced until the
+    /// person says so; afterwards the row is only a quiet way to the connections page.
+    @ViewBuilder
+    private var nearbyPopoverRow: some View {
+        let nearby = store.nearbyUnpairedMacs
+        if !nearby.isEmpty {
+            Divider()
+            if store.newNearbyMacs.isEmpty {
+                Button(action: openPairingFromPopover) {
+                    HStack(spacing: 12) {
+                        Text(nearbyPopoverTitle)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Spacer(minLength: 0)
+                        Text(CarrierCopy.Sender.nearbyPair)
+                            .foregroundStyle(.tint)
+                            .fixedSize()
+                    }
+                    .font(.system(size: 15))
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            } else {
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack(alignment: .firstTextBaseline, spacing: 12) {
+                        NewReceiverMark()
+                            .frame(width: 20)
+                        Text(nearbyPopoverTitle)
+                            .lineLimit(2)
+                            .truncationMode(.middle)
+                    }
+                    HStack(spacing: 0) {
+                        Spacer(minLength: 0)
+                        Button { store.acknowledgeNearbyMacs() } label: {
+                            nearbyPopoverAction(CarrierCopy.Sender.nearbyAcknowledge)
+                        }
+                        .foregroundStyle(.secondary)
+                        Button(action: openPairingFromPopover) {
+                            nearbyPopoverAction(CarrierCopy.Sender.nearbyPair)
+                        }
+                        .foregroundStyle(.tint)
+                        .fontWeight(.semibold)
+                    }
+                    .buttonStyle(.plain)
+                    // The buttons' own padding reaches the bubble's edge inset.
+                    .padding(.trailing, -12)
+                }
+                .font(.system(size: 15))
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
+            }
+        }
+    }
+
+    /// 44pt tall, so the two actions are easy to hit side by side.
+    private func nearbyPopoverAction(_ title: String) -> some View {
+        Text(title)
+            .padding(.horizontal, 12)
+            .frame(height: 44)
+            .contentShape(Rectangle())
+    }
+
+    private var nearbyPopoverTitle: String {
+        let new = store.newNearbyMacs
+        let nearby = store.nearbyUnpairedMacs
+        if new.count == 1 { return CarrierCopy.Sender.nearbyOne(device: new[0].name) }
+        if new.count > 1 { return CarrierCopy.Sender.nearbyMany(count: "\(new.count)") }
+        return nearby.count == 1 ? nearby[0].name : CarrierCopy.Sender.nearbyKnownMany(count: "\(nearby.count)")
+    }
+
+    private func openPairingFromPopover() {
+        showsTargetPopover = false
+        open(.macs)
     }
 
     /// Just wide enough for the longest device name on one line, so names wrap only when even the
@@ -388,6 +581,10 @@ struct ComposerView: View {
                 ? 13 + 6 + width(app, size: 15, weight: .regular)
                 : width(CarrierCopy.Sender.targetPasteInto, size: 15, weight: .regular) + 6 + 20 + 6 + width(app, size: 15, weight: .regular)
             textWidth = max(textWidth, line)
+        }
+        if !store.nearbyUnpairedMacs.isEmpty {
+            // The new-device line sits in the same column; the quiet one has "配对" beside it.
+            textWidth = max(textWidth, width(nearbyPopoverTitle, size: 15, weight: .regular) + (store.newNearbyMacs.isEmpty ? 12 : 0))
         }
         // Row insets 16 + 16, the checkmark column 20 and its gap 12, plus slack: SwiftUI lays the
         // same string out a few points wider than UIKit measures it, which would wrap the last word.
@@ -465,6 +662,7 @@ struct ComposerView: View {
                         .frame(width: 13, height: 13)
                         .offset(x: 4, y: 3)
                 }
+                .newReceiverDot(isShown: store.showsNewReceiverDot)
                 .frame(width: headerActionWidth, height: headerActionHeight)
                 // On the icon rather than the bar button: a bar button's popover grows out of the
                 // toolbar glass over the button, while a view's popover sits below with an arrow.
@@ -493,10 +691,12 @@ struct ComposerView: View {
 
     private func receiverLabel(_ peer: CarrierPeer) -> String {
         let duplicateName = store.connectedReceivers.filter { $0.displayName == peer.displayName }.count > 1
-        let variant = peer.id.contains("appVariant=debug") ? " · Debug" : ""
-        guard duplicateName else { return peer.displayName + variant }
-        let deviceID = peer.id.split(separator: "|").first?.split(separator: "=").last.map(String.init) ?? peer.id
-        return peer.displayName + variant + " · " + String(deviceID.suffix(6))
+        var notes = peer.id.contains("appVariant=debug") ? ["Debug"] : []
+        if duplicateName {
+            let deviceID = peer.id.split(separator: "|").first?.split(separator: "=").last.map(String.init) ?? peer.id
+            notes.append(String(deviceID.suffix(6)))
+        }
+        return notes.isEmpty ? peer.displayName : "\(peer.displayName) (\(notes.joined(separator: ", ")))"
     }
 
     private var restartConnectionButton: some View {
@@ -591,60 +791,23 @@ struct ComposerView: View {
         navigationPath = [route]
     }
 
-    /// Shown until the first Mac is paired, and whenever no paired Mac is connected but an unpaired
-    /// one was seen nearby, so a new Mac can be paired without digging through the menu.
-    @ViewBuilder
-    private var pairingPrompt: some View {
-        let nearby = store.nearbyUnpairedMacs
-        let hasNoPairedMac = store.carrierService.pairedReceivers.isEmpty
-        let isDisconnected = store.connectedReceivers.isEmpty && store.connectingReceivers.isEmpty
-        if hasNoPairedMac || (isDisconnected && !nearby.isEmpty) {
-            Button {
-                open(.macs)
-            } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: "desktopcomputer")
-                        .font(.footnote.weight(.semibold))
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(Self.pairingPromptTitle(nearby: nearby))
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                        Text(nearby.isEmpty ? "首次使用需要和设备核对一次 4 位数字" : "点此配对，需要和设备核对一次 4 位数字")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer(minLength: 0)
-                    Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.tertiary)
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 9)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .glassEffect(.regular, in: .rect(cornerRadius: 18))
-            .accessibilityIdentifier("pairMacPrompt")
-        }
-    }
-
-    private static func pairingPromptTitle(nearby: [CarrierV2DiscoveredReceiver]) -> String {
-        switch nearby.count {
-        case 0: "还没有配对设备"
-        case 1: "发现未配对的设备 \(nearby[0].name)"
-        default: "发现 \(nearby.count) 台未配对的设备"
-        }
-    }
-
-    /// One short explanation under the header (a warning `StatusNote`). The header already shows
-    /// the status with its mark and the retry button, so the note repeats none of them. A send
-    /// failure is newer than the connection state, so it wins when both are present.
+    /// One short explanation under the capsule, which already shows the status with its mark. Why
+    /// there is no connection is a plain line that belongs to the capsule, so the connection never
+    /// takes a second box; a failed send is a result of its own and keeps the warning note. It is
+    /// newer than the connection state, so it wins when both are present.
     @ViewBuilder
     private var connectionFailureNotice: some View {
-        if let text = store.sendFailureMessage ?? connectionFailureNoticeText {
+        if let text = store.sendFailureMessage {
             StatusNote(text, level: .warning)
+        } else if let text = connectionFailureNoticeText {
+            Text(text)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 14)
+                .padding(.top, -8)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
@@ -898,19 +1061,7 @@ struct ComposerView: View {
             }
             .frame(maxWidth: .infinity)
         }
-        .overlay(alignment: .top) {
-            if let shortNotice {
-                // A container of its own, or it would merge into the footer's glass.
-                GlassEffectContainer {
-                    ShortNotice(text: shortNotice.text, highlight: shortNotice.highlight)
-                }
-                // Hugs the text, but a long device name truncates within the footer's width.
-                .fixedSize(horizontal: false, vertical: true)
-                .offset(y: -(ShortNotice.height + 14))
-                .transition(.opacity.combined(with: .scale(scale: 0.9, anchor: .bottom)))
-                .allowsHitTesting(false)
-            }
-        }
+        .shortNotice(shortNotice)
     }
 
     private var footerControlHeight: CGFloat {
@@ -1058,47 +1209,59 @@ struct ComposerView: View {
 /// With the setting off this is a plain button.
 /// Which receiver a send goes to, asked when several are connected (see SendTargetConfirmation).
 /// A small card in the middle of the screen (not of the space above the keyboard), moved up only
-/// when the keyboard would cover it; sized like a system popover. Only the device name is emphasized: on a line of its own, in bold. The buttons
-/// are alike; their text decides.
-private struct SendTargetConfirmationCard: View {
-    let request: TargetConfirmationRequest
+/// when the keyboard would cover it; sized like a system popover. Only the device name is emphasized: on a line of its own, in bold. Its front app
+/// follows below. The buttons are alike; their text decides.
+///
+/// The app and the reason a send would not land follow the receiver while the card is open: the
+/// text goes to whatever is in front once it arrives.
+///
+/// Always in the view tree, showing nothing without a request. The transitions belong to the dimming
+/// and the card, never to the whole: a scale around the whole hides the safe area from it while it
+/// runs, so the card would sit in the wrong place and jump when it ends.
+private struct SendTargetConfirmationOverlay: View {
+    let request: TargetConfirmationRequest?
     let current: CarrierPeer?
+    let target: DeliveryTarget?
+    let wontLandReason: DeliveryTarget.State?
     let others: [CarrierPeer]
     let label: (CarrierPeer) -> String
-    let onPick: (CarrierPeer) -> Void
+    let onPick: (CarrierPeer, TargetConfirmationRequest) -> Void
     let onCancel: () -> Void
 
-    @State private var cardHeight: CGFloat = 0
-
     var body: some View {
-        ZStack {
-            Color.black.opacity(0.25)
+        GeometryReader { proxy in
+            ZStack {
+                ZStack {
+                    // Keeps this layer full size, so the dimming only fades.
+                    Color.clear.allowsHitTesting(false)
+                    if request != nil {
+                        Color.black.opacity(0.25)
+                            .onTapGesture(perform: onCancel)
+                            .accessibilityHidden(true)
+                            .transition(.opacity)
+                    }
+                }
                 .ignoresSafeArea()
-                .onTapGesture(perform: onCancel)
-                .accessibilityLabel("取消")
-                .accessibilityAddTraits(.isButton)
 
-            // In the middle of the screen; moved up only as far as needed to clear the keyboard.
-            GeometryReader { proxy in
-                let screenMiddle = (proxy.size.height + proxy.safeAreaInsets.top + proxy.safeAreaInsets.bottom) / 2
-                    - proxy.safeAreaInsets.top
-                let lowestMiddle = proxy.size.height - cardHeight / 2 - 12
-                // Wider than a system popover so long device names have room, with 24pt to each edge.
-                card(width: min(proxy.size.width - 48, 340))
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { cardHeight = $0 }
-                    .position(x: proxy.size.width / 2, y: min(screenMiddle, lowestMiddle))
+                ConfirmationCardPlacement(safeArea: proxy.safeAreaInsets) {
+                    if let request {
+                        // Wider than a system popover so long device names have room, with 24pt to each edge.
+                        card(request, width: min(proxy.size.width - 48, 340))
+                            .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                    }
+                }
             }
         }
     }
 
-    private func card(width: CGFloat) -> some View {
+    private func card(_ request: TargetConfirmationRequest, width: CGFloat) -> some View {
         // Text widths inside the card: its 20pt padding, and in a button also the button's 16pt.
         let titleWidth = width - 40
         let choiceWidth = titleWidth - 32
         return VStack(spacing: 16) {
             VStack(spacing: 10) {
-                title(width: titleWidth)
-                if let message = request.wontLandMessage {
+                title(request, width: titleWidth)
+                if let message = TargetConfirmationRequest.wontLandMessage(wontLandReason) {
                     Label(message, systemImage: SendReadiness.wontLandSymbol)
                         .font(.subheadline)
                         .foregroundStyle(SendReadiness.wontLand.color)
@@ -1106,11 +1269,15 @@ private struct SendTargetConfirmationCard: View {
             }
             VStack(spacing: 8) {
                 if let current {
-                    choice(request.sendTitle, width: choiceWidth) { onPick(current) }
+                    choice(
+                        wontLandReason == nil ? CarrierCopy.Sender.sendConfirmTargetSend : CarrierCopy.Sender.sendConfirmTargetSendAnyway,
+                        width: choiceWidth
+                    ) { onPick(current, request) }
                 }
                 ForEach(others) { peer in
-                    choice(CarrierCopy.Sender.sendConfirmTargetSwitch(device: label(peer)), width: choiceWidth) { onPick(peer) }
+                    choice(CarrierCopy.Sender.sendConfirmTargetSwitch(device: label(peer)), width: choiceWidth) { onPick(peer, request) }
                 }
+                choice(CarrierCopy.Sender.sendConfirmTargetCancel, width: choiceWidth, action: onCancel)
             }
         }
         .padding(.horizontal, 20)
@@ -1135,7 +1302,7 @@ private struct SendTargetConfirmationCard: View {
 
     /// The copy is one sentence with the device in it; the device goes on a line of its own, and
     /// so does what follows it (“并回车”).
-    private func title(width: CGFloat) -> some View {
+    private func title(_ request: TargetConfirmationRequest, width: CGFloat) -> some View {
         let device = current.map(label) ?? ""
         let marker = "\u{0}"
         let parts = request.title(device: marker).components(separatedBy: marker)
@@ -1145,6 +1312,7 @@ private struct SendTargetConfirmationCard: View {
             Text(lead)
             HeadAndTailText(text: device, font: Self.deviceFont, width: width)
                 .lineSpacing(3)
+            appLine
             if !tail.isEmpty {
                 Text(tail)
             }
@@ -1155,9 +1323,50 @@ private struct SendTargetConfirmationCard: View {
         .accessibilityElement(children: .combine)
     }
 
+    /// The device's front app, or that it is locked unless the reason line already says so.
+    @ViewBuilder
+    private var appLine: some View {
+        if target?.state == .locked {
+            if wontLandReason != .locked {
+                Label(CarrierCopy.Sender.targetLocked, systemImage: "lock.fill")
+                    .foregroundStyle(.secondary)
+            }
+        } else if let app = target?.appName, !app.isEmpty {
+            HStack(spacing: 6) {
+                TargetAppBadge(name: app, size: 20)
+                Text(app)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            .foregroundStyle(.secondary)
+        }
+    }
+
     /// Title 3 in bold, as UIKit draws it, so it can be measured.
     private static var deviceFont: UIFont {
         .systemFont(ofSize: UIFont.preferredFont(forTextStyle: .title3).pointSize, weight: .bold)
+    }
+}
+
+/// Puts the card in the middle of the screen, moved up only as far as needed to clear the keyboard.
+/// A layout, so the card's height is known before it is first drawn.
+private struct ConfirmationCardPlacement: Layout {
+    let safeArea: EdgeInsets
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        proposal.replacingUnspecifiedDimensions()
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let screenMiddle = (bounds.height + safeArea.top + safeArea.bottom) / 2 - safeArea.top
+        for subview in subviews {
+            let lowestMiddle = bounds.height - subview.sizeThatFits(.unspecified).height / 2 - 12
+            subview.place(
+                at: CGPoint(x: bounds.midX, y: bounds.minY + min(screenMiddle, lowestMiddle)),
+                anchor: .center,
+                proposal: .unspecified
+            )
+        }
     }
 }
 
@@ -1570,12 +1779,13 @@ private struct KeepScreenOnToggle: View {
     }
 }
 
-/// A one-line notice that floats above the footer for a moment.
+/// A short notice that floats above the footer for a moment: one line, or two when it names an app.
 private struct ShortNotice: View {
-    static let height: CGFloat = 36
     let text: String
     /// The part of `text` to stress (the receiving device): bold, in the ok level's soft green.
     var highlight: String?
+    /// The app the text went to, on a line of its own under the device, as in the confirmation.
+    var app: String?
 
     private var styledText: AttributedString {
         var styled = AttributedString(text)
@@ -1587,15 +1797,29 @@ private struct ShortNotice: View {
     }
 
     var body: some View {
-        Text(styledText)
-            .font(.subheadline.weight(.medium))
-            .foregroundStyle(.primary)
-            .lineLimit(1)
-            .truncationMode(.middle)
-            .padding(.horizontal, 16)
-            .frame(height: Self.height)
-            .glassEffect(.regular, in: .capsule)
-            .shadow(color: .black.opacity(0.12), radius: 10, y: 4)
+        VStack(spacing: 7) {
+            Text(styledText)
+                .truncationMode(.middle)
+            if let app {
+                HStack(spacing: 6) {
+                    TargetAppBadge(name: app, size: 20)
+                    Text(app)
+                        .fontWeight(.bold)
+                        .foregroundStyle(StatusLevel.ok.color)
+                        .truncationMode(.tail)
+                }
+            }
+        }
+        .font(.subheadline.weight(.medium))
+        .foregroundStyle(.primary)
+        .lineLimit(1)
+        .accessibilityElement(children: .combine)
+        .padding(.horizontal, app == nil ? 16 : 24)
+        .padding(.vertical, app == nil ? 0 : 13)
+        .frame(minHeight: 36)
+        // Half the one-line height would look tight around two lines.
+        .glassEffect(.regular, in: .rect(cornerRadius: app == nil ? 18 : 24))
+        .shadow(color: .black.opacity(0.12), radius: 10, y: 4)
     }
 }
 
@@ -1689,6 +1913,28 @@ private struct TargetSplitLayout: Layout {
 }
 
 private extension View {
+    /// Shows the notice just above this view, the buttons at the bottom of a page.
+    func shortNotice(_ notice: ComposerStore.OperationNotice?) -> some View {
+        overlay(alignment: .top) {
+            // A line at the top edge that the notice grows up from, however many lines it has,
+            // 14pt above the buttons.
+            ZStack {
+                if let notice {
+                    // A container of its own, or it would merge into the footer's glass.
+                    GlassEffectContainer {
+                        ShortNotice(text: notice.text, highlight: notice.highlight, app: notice.app)
+                    }
+                    // Hugs the text, but a long device name truncates within the footer's width.
+                    .fixedSize(horizontal: false, vertical: true)
+                    .transition(.opacity.combined(with: .scale(scale: 0.9, anchor: .bottom)))
+                }
+            }
+            .frame(height: 0, alignment: .bottom)
+            .offset(y: -14)
+            .allowsHitTesting(false)
+        }
+    }
+
     /// A bubble below the control with its arrow pointing at it, kept a bubble on iPhone too.
     func targetPopover<Content: View>(isPresented: Binding<Bool>, @ViewBuilder content: @escaping () -> Content) -> some View {
         popover(isPresented: isPresented, attachmentAnchor: .rect(.bounds), arrowEdge: .top) {
@@ -1710,6 +1956,54 @@ private extension View {
                         .blendMode(.destinationOut)
                 }
                 .compositingGroup()
+        }
+    }
+}
+
+/// Marks an unpaired computer the person has not been told about yet. Soft blue, not a red badge:
+/// nothing is wrong and nothing has to be done.
+private struct NewReceiverDot: View {
+    static let size: CGFloat = 8
+
+    var body: some View {
+        Circle()
+            .fill(StatusLevel.softBlue)
+            .frame(width: Self.size, height: Self.size)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+}
+
+/// The same news with room for words beside it; the size of the status mark it sits under.
+private struct NewReceiverMark: View {
+    var body: some View {
+        Image(systemName: "plus.circle.fill")
+            .font(.system(size: 14, weight: .semibold))
+            .foregroundStyle(StatusLevel.softBlue)
+            .frame(width: 16)
+            .accessibilityHidden(true)
+    }
+}
+
+private extension View {
+    /// The dot on an icon's top-trailing corner, with the same 1pt gap cut out as other badges.
+    func newReceiverDot(isShown: Bool) -> some View {
+        mask {
+            Rectangle()
+                .padding(-12)
+                .overlay(alignment: .topTrailing) {
+                    if isShown {
+                        Circle()
+                            .frame(width: NewReceiverDot.size + 2, height: NewReceiverDot.size + 2)
+                            // Centered on the dot below, which is 2pt smaller.
+                            .offset(x: 5, y: -4)
+                            .blendMode(.destinationOut)
+                    }
+                }
+                .compositingGroup()
+        }
+        .overlay(alignment: .topTrailing) {
+            if isShown { NewReceiverDot().offset(x: 4, y: -3) }
         }
     }
 }
@@ -2243,6 +2537,8 @@ private struct CarrierHistoryView: View {
     private static let barButtonHeight: CGFloat = 44
 
     @ObservedObject var store: ComposerStore
+    let notice: ComposerStore.OperationNotice?
+    let onEdit: (CarrierRecord) -> Void
     @State private var showsAllDrafts = false
     /// Searches drafts and history together; gone once this page is left.
     @State private var searchText = ""
@@ -2305,6 +2601,10 @@ private struct CarrierHistoryView: View {
                 .accessibilityHidden(!isShown)
                 .allowsHitTesting(false)
         }
+        .overlay(alignment: .bottom) {
+            // The bottom bar with the search button is right below.
+            Color.clear.frame(height: 0).shortNotice(notice)
+        }
         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { topBarBottom = $0 }
         .background(Color(uiColor: .systemGroupedBackground))
         .navigationTitle(title)
@@ -2358,7 +2658,7 @@ private struct CarrierHistoryView: View {
     }
 
     private func countsText(_ parts: [(part: Part, records: [CarrierRecord])]) -> String {
-        parts.filter { !$0.records.isEmpty }.map { "\($0.records.count) 条\($0.part.title)" }.joined(separator: " · ")
+        parts.filter { !$0.records.isEmpty }.map { "\($0.records.count) 条\($0.part.title)" }.joined(separator: "和 ")
     }
 
     /// Looks like the system's small title and subtitle.
@@ -2454,15 +2754,15 @@ private struct CarrierHistoryView: View {
 
     private func rows(_ records: [CarrierRecord], in section: String, search: RecordSearch = RecordSearch("")) -> some View {
         ForEach(records) { record in
-            NavigationLink {
-                CarrierRecordDetailView(record: record, store: store)
-            } label: {
+            NavigationLink(value: Route.record(record)) {
                 CarrierRecordRow(record: record, search: search)
                     .onGeometryChange(for: Bool.self, of: isAtTopBar) { if $0 { topSection = section } }
             }
-        }
-        .onDelete { offsets in
-            for index in offsets { store.delete(records[index]) }
+            .swipeActions(edge: .trailing) {
+                Button("删除", systemImage: "trash", role: .destructive) { store.delete(record) }
+                Button(record.editTitle, systemImage: "square.and.pencil") { onEdit(record) }
+                    .tint(.accentColor)
+            }
         }
     }
 
@@ -2567,77 +2867,177 @@ private struct CarrierRecordRow: View {
     }
 }
 
-private struct CarrierRecordDetailView: View {
+/// A system alert ignores `lineLimit`, so a preview in its message is cut to two lines beforehand.
+private enum AlertPreview {
+    /// The message column is 260 pt wide; a little less, so the last word cannot wrap to a third line.
+    private static let width: CGFloat = 250
+
+    static func text(_ text: String) -> String {
+        // Two lines never hold more than this, and the measuring below stays quick.
+        let start = text.prefix(300)
+        let line = start.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        if start.endIndex == text.endIndex, fits(line) { return line }
+        var low = 0, high = line.count
+        while low < high {
+            let middle = (low + high + 1) / 2
+            if fits(line.prefix(middle) + "…") { low = middle } else { high = middle - 1 }
+        }
+        return line.prefix(low).trimmingCharacters(in: .whitespaces.union(.punctuationCharacters)) + "…"
+    }
+
+    private static func fits(_ text: some StringProtocol) -> Bool {
+        let font = UIFont.preferredFont(forTextStyle: .subheadline)
+        let height = (String(text) as NSString).boundingRect(
+            with: CGSize(width: width, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: [.font: font],
+            context: nil
+        ).height
+        return height < font.lineHeight * 2.5
+    }
+}
+
+/// A draft or a sent record, read only: editing and sending happen only in the home editor, so a sent
+/// record keeps what was really sent.
+private struct RecordDetailView: View {
     let record: CarrierRecord
     @ObservedObject var store: ComposerStore
+    let notice: ComposerStore.OperationNotice?
+    let onEdit: (CarrierRecord) -> Void
     @Environment(\.dismiss) private var dismiss
-    @State private var editedText: String
 
-    init(record: CarrierRecord, store: ComposerStore) {
-        self.record = record
-        self.store = store
-        _editedText = State(initialValue: record.text)
+    /// The live record: a receipt may arrive while it is open. The passed one stays while the
+    /// page closes after it left the list.
+    private var currentRecord: CarrierRecord {
+        store.records.first { $0.id == record.id } ?? record
     }
 
     var body: some View {
-        Form {
-            Section("文本") {
-                TextEditor(text: $editedText)
-                    .font(.system(.body, design: .rounded))
-                    .frame(minHeight: 220)
+        let record = currentRecord
+        VStack(spacing: 14) {
+            if record.status == .failed, let reason = record.detail {
+                StatusNote(reason.localizedDiagnosticMessageText, level: .warning)
             }
-
-            Section("状态") {
-                LabeledContent("类型", value: record.kind.localizedDisplayText)
-                LabeledContent("状态", value: record.status.senderLabel)
-                LabeledContent("更新时间", value: record.updatedAt.formatted(date: .abbreviated, time: .shortened))
-                if let detail = record.detail {
-                    Text(detail.localizedDiagnosticMessageText)
-                        .foregroundStyle(.secondary)
-                }
+            if record.kind == .outgoing {
+                targetCard(record)
             }
-
-            Section {
-                Button {
-                    store.updateText(for: record, text: editedText)
-                    store.loadIntoEditor(recordWithEditedText)
-                    dismiss()
+            RecordText(text: record.text)
+                .background(Self.cardFill, in: .rect(cornerRadius: 30, style: .continuous))
+                .clipShape(.rect(cornerRadius: 30, style: .continuous))
+            footer(record)
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 8)
+        .padding(.bottom, 18)
+        .background(Color(uiColor: .systemGroupedBackground))
+        .navigationTitle(record.status.senderLabel)
+        .navigationSubtitle("\(RecordTimeText.full(record.listDate))，共 \(record.text.count) 字")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Button(role: .destructive) {
+                        store.delete(record)
+                        dismiss()
+                    } label: {
+                        Label("删除", systemImage: "trash")
+                    }
                 } label: {
-                    Label("载入编辑器", systemImage: "square.and.pencil")
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: navigationBarIconSize, weight: .bold))
+                        .foregroundStyle(.primary)
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel("记录操作")
+            }
+        }
+    }
 
-                Button {
-                    store.updateText(for: record, text: editedText)
-                    store.send(record: recordWithEditedText)
-                    dismiss()
-                } label: {
-                    Label("再次发送", systemImage: "paperplane.fill")
-                }
-                .disabled(!CarrierPayload.canSend(editedText))
+    private static let cardFill = Color(uiColor: .secondarySystemGroupedBackground)
 
-                Button {
-                    UIPasteboard.general.string = editedText
-                } label: {
-                    Label("复制", systemImage: "doc.on.doc")
-                }
-
-                Button(role: .destructive) {
-                    store.delete(record)
-                    dismiss()
-                } label: {
-                    Label("删除", systemImage: "trash")
+    /// Where it went: the device, and the app in front there when it was sent.
+    private func targetCard(_ record: CarrierRecord) -> some View {
+        VStack(spacing: 10) {
+            LabeledContent(CarrierCopy.Sender.recordSentTo) {
+                Text(record.targetDeviceName ?? CarrierCopy.Sender.recordTargetUnknown)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            // A text that did not arrive was not pasted anywhere.
+            if record.status != .failed, let app = record.targetAppName {
+                Divider()
+                LabeledContent(CarrierCopy.Sender.targetPasteInto) {
+                    HStack(spacing: 6) {
+                        TargetAppBadge(name: app, size: 20)
+                        Text(app).lineLimit(1)
+                    }
                 }
             }
         }
-        .softTopScrollEdge()
-        .navigationTitle(record.kind == .draft ? "草稿" : "已发送文本")
+        .font(.subheadline)
+        .padding(.horizontal, 18)
+        .padding(.vertical, 13)
+        .background(Self.cardFill, in: .rect(cornerRadius: 22, style: .continuous))
     }
 
-    private var recordWithEditedText: CarrierRecord {
-        var copy = record
-        copy.text = editedText
-        copy.updatedAt = Date()
-        return copy
+    /// Two wide buttons of the same size; the main one has the accent color.
+    private func footer(_ record: CarrierRecord) -> some View {
+        GlassEffectContainer(spacing: 12) {
+            HStack(spacing: 12) {
+                Button {
+                    store.copy(record)
+                } label: {
+                    footerLabel("复制", systemImage: "doc.on.doc")
+                        .foregroundStyle(.primary)
+                        .glassEffect(.regular.interactive(), in: .capsule)
+                }
+                Button {
+                    onEdit(record)
+                } label: {
+                    footerLabel(record.editTitle, systemImage: "square.and.pencil")
+                        .foregroundStyle(.white)
+                        .glassEffect(.regular.tint(.accentColor).interactive(), in: .capsule)
+                }
+            }
+            .buttonStyle(.plain)
+        }
+        .shortNotice(notice)
+    }
+
+    private func footerLabel(_ title: String, systemImage: String) -> some View {
+        Label(title, systemImage: systemImage)
+            .font(.body.weight(.semibold))
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+            .frame(maxWidth: .infinity, minHeight: 52)
+            .contentShape(.capsule)
+    }
+}
+
+private extension CarrierRecord {
+    var editTitle: String {
+        kind == .draft ? CarrierCopy.Sender.reuseContinueDraft : CarrierCopy.Sender.reuseEditAgain
+    }
+}
+
+/// Text to read, scroll and select from; `Text` only selects as a whole and is slow when long.
+private struct RecordText: UIViewRepresentable {
+    let text: String
+
+    func makeUIView(context: Context) -> UITextView {
+        let view = UITextView()
+        view.isEditable = false
+        view.backgroundColor = .clear
+        view.textColor = .label
+        view.textContainerInset = UIEdgeInsets(top: 18, left: 12, bottom: 18, right: 12)
+        view.adjustsFontForContentSizeCategory = true
+        let body = UIFont.preferredFont(forTextStyle: .body)
+        view.font = body.fontDescriptor.withDesign(.rounded).map { UIFont(descriptor: $0, size: 0) } ?? body
+        return view
+    }
+
+    func updateUIView(_ view: UITextView, context: Context) {
+        if view.text != text { view.text = text }
     }
 }
 
@@ -2787,19 +3187,6 @@ private struct ComposerTextView: UIViewRepresentable {
 
                 self.parent.isFocused = isFocused
             }
-        }
-    }
-}
-
-private extension CarrierRecord.Kind {
-    var localizedDisplayText: String {
-        switch self {
-        case .draft:
-            "草稿"
-        case .outgoing:
-            "已发送"
-        case .incoming:
-            "已接收"
         }
     }
 }

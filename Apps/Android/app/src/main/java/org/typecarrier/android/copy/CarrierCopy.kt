@@ -54,6 +54,60 @@ object CarrierCopy {
         fun connectReconnecting(device: String): String = "正在重新连接 ${device}"
 
         /**
+         * 没有连接、附近有多台未配对的设备时，首页胶囊的文字（只有一台时直接显示设备名）；也用于设备气泡里提醒多台还没看过的新设备。
+         * Key: sender.nearby.many
+         */
+        fun nearbyMany(count: String): String = "发现 ${count} 台新设备"
+
+        /**
+         * 已连接时，设备气泡里提醒一台还没看过的新设备。
+         * Key: sender.nearby.one
+         */
+        fun nearbyOne(device: String): String = "发现新设备 ${device}"
+
+        /**
+         * 已连接时，设备气泡里列出看过、但还没配对的多台设备（只有一台时直接显示设备名）。不再提醒，只是入口。
+         * Key: sender.nearby.knownMany
+         */
+        fun nearbyKnownMany(count: String): String = "${count} 台可配对的设备"
+
+        /**
+         * 首页胶囊和设备气泡里，进入连接页配对的动作。
+         * Key: sender.nearby.pair
+         */
+        const val nearbyPair: String = "配对"
+
+        /**
+         * 没找到设备、这台手机也从没配对过时，首页胶囊右侧进入连接页的动作。
+         * Key: sender.nearby.openPairing
+         */
+        const val nearbyOpenPairing: String = "去配对"
+
+        /**
+         * 设备气泡里消除新设备的小点提醒；设备仍然能看见、能配对。
+         * Key: sender.nearby.acknowledge
+         */
+        const val nearbyAcknowledge: String = "知道了"
+
+        /**
+         * 连接页“可配对的设备”里，每台设备“⋯”菜单的唯一一项：之后哪里都不再显示这台设备，可以在 nearby.hiddenTitle 里恢复。
+         * Key: sender.nearby.hide
+         */
+        const val nearbyHide: String = "不再显示"
+
+        /**
+         * 连接页里收起的一行，点开列出不再显示的设备。没有时整行不出现。
+         * Key: sender.nearby.hiddenTitle
+         */
+        const val nearbyHiddenTitle: String = "不再显示的设备"
+
+        /**
+         * “不再显示的设备”里每台设备的动作。
+         * Key: sender.nearby.unhide
+         */
+        const val nearbyUnhide: String = "恢复显示"
+
+        /**
          * 已配对的接收端不再认这台手机：对方移除了配对，或对方的身份密钥已重置（握手失败）。本机的配对记录随之删除。
          * Key: sender.pairing.invalid
          */
@@ -126,10 +180,10 @@ object CarrierCopy {
         const val sendTooLong: String = "文本过长，请删减后发送。"
 
         /**
-         * 点发送时没有任何已连接的接收端。
+         * 点发送时没有任何已连接的接收端（例如确认发送目标时连接刚好断开）。底部短提示，约 2 秒，不占状态行下的说明；文字留在输入框里。
          * Key: sender.send.noConnection
          */
-        const val sendNoConnection: String = "未连接接收端。"
+        const val sendNoConnection: String = "未连接接收端"
 
         /**
          * 连着多台接收端，但没有选定发送目标。
@@ -138,13 +192,13 @@ object CarrierCopy {
         const val sendTargetRequired: String = "请选择发送目标。"
 
         /**
-         * 连着多台接收端时，发送前确认目标的弹窗标题；{device} 是当前目标。界面把 {device} 单独放一行并加粗，前后的文字各占一行，所以不加问号或“吗”。下面一个按钮 send.confirmTargetSend 发给它，其余每台已连接的设备一个 send.confirmTargetSwitch。
+         * 连着多台接收端时，发送前确认目标的弹窗标题；{device} 是当前目标。界面把 {device} 单独放一行并加粗，下一行是它的前台应用（图标加名字，锁屏时是 target.locked，没上报时没有这一行），前后的文字各占一行，所以不加问号或“吗”。下面一个按钮 send.confirmTargetSend 发给它，其余每台已连接的设备一个 send.confirmTargetSwitch。
          * Key: sender.send.confirmTarget
          */
         fun sendConfirmTarget(device: String): String = "是否确认发送到 ${device}"
 
         /**
-         * 同 send.confirmTarget，用于发送并回车；“并回车”在设备名下面单独一行，回车发错设备的代价更大。
+         * 同 send.confirmTarget，用于发送并回车；“并回车”在设备名和应用下面单独一行，回车发错设备的代价更大。
          * Key: sender.send.confirmTargetWithReturn
          */
         fun sendConfirmTargetWithReturn(device: String): String = "是否确认发送到 ${device} 并回车"
@@ -166,6 +220,12 @@ object CarrierCopy {
          * Key: sender.send.confirmTargetSendAnyway
          */
         const val sendConfirmTargetSendAnyway: String = "仍然发送"
+
+        /**
+         * 发送目标确认弹窗里最后一个按钮：不发送、保留文字，和点弹窗外面一样。
+         * Key: sender.send.confirmTargetCancel
+         */
+        const val sendConfirmTargetCancel: String = "取消"
 
         /**
          * 确认弹窗标题下面一行，柔和红色，前面一个感叹号：输入状态感知打开、点发送时目标 Mac 已锁屏。标题已写出设备名，这里不再写。
@@ -222,10 +282,22 @@ object CarrierCopy {
         const val recordSending: String = "发送中"
 
         /**
-         * 记录列表和详情里的状态标签：发送失败，或等不到回执（可能已送达，也可能没有）。可以再次发送。
+         * 记录列表和详情里的状态标签：发送失败，或等不到回执（可能已送达，也可能没有）。可以重新编辑后再发。
          * Key: sender.record.failed
          */
         const val recordFailed: String = "未送达"
+
+        /**
+         * 历史详情里一行的标签，右侧是发到的设备名。下一行是 target.pasteInto 和发送时那台设备的前台应用。
+         * Key: sender.record.sentTo
+         */
+        const val recordSentTo: String = "发送到"
+
+        /**
+         * 历史详情“发送到”的内容：旧版本发出的记录没有存设备名。
+         * Key: sender.record.targetUnknown
+         */
+        const val recordTargetUnknown: String = "未记录"
 
         /**
          * 点首页发送按钮旁的屏幕常亮开关、把它打开时的短提示。只在应用停留在屏幕上时有效。
@@ -240,16 +312,64 @@ object CarrierCopy {
         const val screenKeepOnDisabled: String = "屏幕恢复自动熄灭"
 
         /**
-         * 发送成功、收到接收端回执时的短提示，带上这次发到的设备名；设备名加粗、用柔和的绿色突出，胶囊本身不加底色。发送按钮只显示“发送”和“发送中”，成功只靠这句提示，不在按钮里留状态。
+         * 发送成功、收到接收端回执时的短提示，带上这次发到的设备名；下面另起一行写应用图标和应用名（收到回执时的前台应用，不在输入框或在密码框里也写；锁屏或没上报时没有这一行）。两个名字加粗、用柔和的绿色突出，胶囊本身不加底色。发送按钮只显示“发送”和“发送中”，成功只靠这句提示，不在按钮里留状态。
          * Key: sender.notice.delivered
          */
         fun noticeDelivered(device: String): String = "已送达 ${device}"
 
         /**
-         * 保存草稿成功、输入框清空时的短提示，免得以为内容丢了。
+         * 保存草稿成功、输入框清空或换成另一条记录时的短提示，免得以为内容丢了。
          * Key: sender.notice.draftSaved
          */
         const val noticeDraftSaved: String = "已存为草稿"
+
+        /**
+         * 从草稿或历史取回文字、要先把输入框里的内容存成草稿时写入失败。输入框和草稿都保持原样。原始错误只写诊断日志。
+         * Key: sender.notice.draftSaveFailed
+         */
+        const val noticeDraftSaveFailed: String = "存草稿失败，请重试"
+
+        /**
+         * 复制输入框、草稿或历史详情的全文后的短提示。
+         * Key: sender.notice.copied
+         */
+        const val noticeCopied: String = "已复制"
+
+        /**
+         * 草稿详情的主按钮和左滑快捷操作：放进首页输入框接着写。
+         * Key: sender.reuse.continueDraft
+         */
+        const val reuseContinueDraft: String = "继续编辑"
+
+        /**
+         * 历史详情的主按钮和左滑快捷操作：把原文放进首页输入框，改不改都由用户自己点发送。不叫“再次发送”，免得以为点了就发出去。
+         * Key: sender.reuse.editAgain
+         */
+        const val reuseEditAgain: String = "重新编辑"
+
+        /**
+         * 点 reuse.continueDraft 或 reuse.editAgain 时，输入框里已经有别的内容，弹窗的标题。下面用小字显示输入框里的内容，最多两行。
+         * Key: sender.reuse.title
+         */
+        const val reuseTitle: String = "输入框里已有内容"
+
+        /**
+         * 同 reuse.title 弹窗：把输入框里的内容存成草稿，再换成选中的这条。
+         * Key: sender.reuse.saveAndReplace
+         */
+        const val reuseSaveAndReplace: String = "存为草稿并替换"
+
+        /**
+         * 同 reuse.title 弹窗：把选中的这条另起一行，接在输入框内容后面。
+         * Key: sender.reuse.append
+         */
+        const val reuseAppend: String = "追加到末尾"
+
+        /**
+         * 同 reuse.title 弹窗：不保存输入框里的内容，直接换成选中的这条。红色；可以用首页的撤销找回。
+         * Key: sender.reuse.replace
+         */
+        const val reuseReplace: String = "直接替换"
     }
 
     object Receiver {

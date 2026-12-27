@@ -1,6 +1,6 @@
 import Foundation
 
-public struct CarrierRecord: Codable, Equatable, Identifiable, Sendable {
+public struct CarrierRecord: Codable, Hashable, Identifiable, Sendable {
     public enum Kind: String, Codable, Sendable {
         case draft
         case outgoing
@@ -28,7 +28,10 @@ public struct CarrierRecord: Codable, Equatable, Identifiable, Sendable {
     public var detail: String?
     public var sourceDeviceID: String?
     public var sourceDeviceName: String?
-    /// The app that was in front when the receiver pasted this record (receiver only).
+    /// The device this record was sent to (sender only).
+    public var targetDeviceName: String?
+    /// The app that was in front on the receiver: when it pasted this record, or, on the sender, as
+    /// last reported when it was sent.
     public var targetAppName: String?
     public var targetBundleIdentifier: String?
 
@@ -43,6 +46,7 @@ public struct CarrierRecord: Codable, Equatable, Identifiable, Sendable {
         detail: String? = nil,
         sourceDeviceName: String? = nil,
         sourceDeviceID: String? = nil,
+        targetDeviceName: String? = nil,
         targetAppName: String? = nil,
         targetBundleIdentifier: String? = nil
     ) {
@@ -56,6 +60,7 @@ public struct CarrierRecord: Codable, Equatable, Identifiable, Sendable {
         self.detail = detail
         self.sourceDeviceName = sourceDeviceName
         self.sourceDeviceID = sourceDeviceID
+        self.targetDeviceName = targetDeviceName
         self.targetAppName = targetAppName
         self.targetBundleIdentifier = targetBundleIdentifier
     }

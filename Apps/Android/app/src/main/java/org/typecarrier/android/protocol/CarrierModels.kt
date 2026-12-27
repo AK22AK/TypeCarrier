@@ -121,6 +121,17 @@ data class CarrierDeliveryTarget(
     val appName: String? = null,
     val bundleIdentifier: String? = null,
 ) {
+    /**
+     * The app a sent text went to, for the delivered notice and the history. It is named even when
+     * the focus was not in a text field: the person was told before sending. Null when the receiver
+     * is locked, with nothing in front to paste into, or reports no app. Same as iOS.
+     */
+    val deliveredAppName: String?
+        get() = when (state) {
+            State.Locked -> null
+            State.Editable, State.Unknown, State.NotEditable, State.SecureField -> appName?.takeIf { it.isNotEmpty() }
+        }
+
     @Serializable
     enum class State {
         @SerialName("locked")

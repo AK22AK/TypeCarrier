@@ -52,6 +52,44 @@ text = "无法读取本机配对密钥，请重启 TypeCarrier。"
 note = "已连接的接收端断开后正在自动重连，并且超过了静默重连的宽限时间（重连很快完成时不显示，保持已连接的样子）。"
 text = "正在重新连接 {device}"
 
+# ---------------------------------------------------------------- 发送端：附近的新设备
+
+[sender.nearby.many]
+note = "没有连接、附近有多台未配对的设备时，首页胶囊的文字（只有一台时直接显示设备名）；也用于设备气泡里提醒多台还没看过的新设备。"
+text = "发现 {count} 台新设备"
+
+[sender.nearby.one]
+note = "已连接时，设备气泡里提醒一台还没看过的新设备。"
+text = "发现新设备 {device}"
+
+[sender.nearby.knownMany]
+note = "已连接时，设备气泡里列出看过、但还没配对的多台设备（只有一台时直接显示设备名）。不再提醒，只是入口。"
+text = "{count} 台可配对的设备"
+
+[sender.nearby.pair]
+note = "首页胶囊和设备气泡里，进入连接页配对的动作。"
+text = "配对"
+
+[sender.nearby.openPairing]
+note = "没找到设备、这台手机也从没配对过时，首页胶囊右侧进入连接页的动作。"
+text = "去配对"
+
+[sender.nearby.acknowledge]
+note = "设备气泡里消除新设备的小点提醒；设备仍然能看见、能配对。"
+text = "知道了"
+
+[sender.nearby.hide]
+note = "连接页“可配对的设备”里，每台设备“⋯”菜单的唯一一项：之后哪里都不再显示这台设备，可以在 nearby.hiddenTitle 里恢复。"
+text = "不再显示"
+
+[sender.nearby.hiddenTitle]
+note = "连接页里收起的一行，点开列出不再显示的设备。没有时整行不出现。"
+text = "不再显示的设备"
+
+[sender.nearby.unhide]
+note = "“不再显示的设备”里每台设备的动作。"
+text = "恢复显示"
+
 # ---------------------------------------------------------------- 发送端：配对
 
 [sender.pairing.invalid]
@@ -105,19 +143,19 @@ note = "文本超过协议允许的长度。"
 text = "文本过长，请删减后发送。"
 
 [sender.send.noConnection]
-note = "点发送时没有任何已连接的接收端。"
-text = "未连接接收端。"
+note = "点发送时没有任何已连接的接收端（例如确认发送目标时连接刚好断开）。底部短提示，约 2 秒，不占状态行下的说明；文字留在输入框里。"
+text = "未连接接收端"
 
 [sender.send.targetRequired]
 note = "连着多台接收端，但没有选定发送目标。"
 text = "请选择发送目标。"
 
 [sender.send.confirmTarget]
-note = "连着多台接收端时，发送前确认目标的弹窗标题；{device} 是当前目标。界面把 {device} 单独放一行并加粗，前后的文字各占一行，所以不加问号或“吗”。下面一个按钮 send.confirmTargetSend 发给它，其余每台已连接的设备一个 send.confirmTargetSwitch。"
+note = "连着多台接收端时，发送前确认目标的弹窗标题；{device} 是当前目标。界面把 {device} 单独放一行并加粗，下一行是它的前台应用（图标加名字，锁屏时是 target.locked，没上报时没有这一行），前后的文字各占一行，所以不加问号或“吗”。下面一个按钮 send.confirmTargetSend 发给它，其余每台已连接的设备一个 send.confirmTargetSwitch。"
 text = "是否确认发送到 {device}"
 
 [sender.send.confirmTargetWithReturn]
-note = "同 send.confirmTarget，用于发送并回车；“并回车”在设备名下面单独一行，回车发错设备的代价更大。"
+note = "同 send.confirmTarget，用于发送并回车；“并回车”在设备名和应用下面单独一行，回车发错设备的代价更大。"
 text = "是否确认发送到 {device} 并回车"
 
 [sender.send.confirmTargetSend]
@@ -131,6 +169,10 @@ text = "改为 {device}"
 [sender.send.confirmTargetSendAnyway]
 note = "输入状态感知打开、发送目标确定接不住文本（红色感叹号）时，确认弹窗里代替 send.confirmTargetSend 的按钮：照样发给当前目标。远程桌面这类应用会被判为不在输入框，实际能收，所以总要留这个按钮。"
 text = "仍然发送"
+
+[sender.send.confirmTargetCancel]
+note = "发送目标确认弹窗里最后一个按钮：不发送、保留文字，和点弹窗外面一样。"
+text = "取消"
 
 [sender.send.holdLocked]
 note = "确认弹窗标题下面一行，柔和红色，前面一个感叹号：输入状态感知打开、点发送时目标 Mac 已锁屏。标题已写出设备名，这里不再写。"
@@ -173,8 +215,16 @@ note = "记录列表和详情里的状态标签：已保存正在发出，或已
 text = "发送中"
 
 [sender.record.failed]
-note = "记录列表和详情里的状态标签：发送失败，或等不到回执（可能已送达，也可能没有）。可以再次发送。"
+note = "记录列表和详情里的状态标签：发送失败，或等不到回执（可能已送达，也可能没有）。可以重新编辑后再发。"
 text = "未送达"
+
+[sender.record.sentTo]
+note = "历史详情里一行的标签，右侧是发到的设备名。下一行是 target.pasteInto 和发送时那台设备的前台应用。"
+text = "发送到"
+
+[sender.record.targetUnknown]
+note = "历史详情“发送到”的内容：旧版本发出的记录没有存设备名。"
+text = "未记录"
 
 # ---------------------------------------------------------------- 发送端：屏幕常亮
 
@@ -189,12 +239,46 @@ text = "屏幕恢复自动熄灭"
 # ---------------------------------------------------------------- 发送端：操作完成
 
 [sender.notice.delivered]
-note = "发送成功、收到接收端回执时的短提示，带上这次发到的设备名；设备名加粗、用柔和的绿色突出，胶囊本身不加底色。发送按钮只显示“发送”和“发送中”，成功只靠这句提示，不在按钮里留状态。"
+note = "发送成功、收到接收端回执时的短提示，带上这次发到的设备名；下面另起一行写应用图标和应用名（收到回执时的前台应用，不在输入框或在密码框里也写；锁屏或没上报时没有这一行）。两个名字加粗、用柔和的绿色突出，胶囊本身不加底色。发送按钮只显示“发送”和“发送中”，成功只靠这句提示，不在按钮里留状态。"
 text = "已送达 {device}"
 
 [sender.notice.draftSaved]
-note = "保存草稿成功、输入框清空时的短提示，免得以为内容丢了。"
+note = "保存草稿成功、输入框清空或换成另一条记录时的短提示，免得以为内容丢了。"
 text = "已存为草稿"
+
+[sender.notice.draftSaveFailed]
+note = "从草稿或历史取回文字、要先把输入框里的内容存成草稿时写入失败。输入框和草稿都保持原样。原始错误只写诊断日志。"
+text = "存草稿失败，请重试"
+
+[sender.notice.copied]
+note = "复制输入框、草稿或历史详情的全文后的短提示。"
+text = "已复制"
+
+# ---------------------------------------------------------------- 发送端：从草稿或历史取回文字
+
+[sender.reuse.continueDraft]
+note = "草稿详情的主按钮和左滑快捷操作：放进首页输入框接着写。"
+text = "继续编辑"
+
+[sender.reuse.editAgain]
+note = "历史详情的主按钮和左滑快捷操作：把原文放进首页输入框，改不改都由用户自己点发送。不叫“再次发送”，免得以为点了就发出去。"
+text = "重新编辑"
+
+[sender.reuse.title]
+note = "点 reuse.continueDraft 或 reuse.editAgain 时，输入框里已经有别的内容，弹窗的标题。下面用小字显示输入框里的内容，最多两行。"
+text = "输入框里已有内容"
+
+[sender.reuse.saveAndReplace]
+note = "同 reuse.title 弹窗：把输入框里的内容存成草稿，再换成选中的这条。"
+text = "存为草稿并替换"
+
+[sender.reuse.append]
+note = "同 reuse.title 弹窗：把选中的这条另起一行，接在输入框内容后面。"
+text = "追加到末尾"
+
+[sender.reuse.replace]
+note = "同 reuse.title 弹窗：不保存输入框里的内容，直接换成选中的这条。红色；可以用首页的撤销找回。"
+text = "直接替换"
 
 # ---------------------------------------------------------------- 接收端：自动粘贴
 

@@ -39,32 +39,40 @@ struct MacPairingView: View {
             }
 
             // New computers only matter when there are some, or when nothing is paired yet.
-            if !client.availableReceivers.isEmpty || client.pairedReceivers.isEmpty {
+            if !store.nearbyUnpairedMacs.isEmpty || client.pairedReceivers.isEmpty {
                 Section {
-                    if client.availableReceivers.isEmpty {
+                    if store.nearbyUnpairedMacs.isEmpty {
                         HStack(spacing: 10) {
                             ProgressView()
                             Text("正在查找附近的设备…").foregroundStyle(.secondary)
                         }
                     } else {
-                        ForEach(client.availableReceivers) { receiver in
-                            Button {
-                                client.pair(with: receiver)
-                            } label: {
-                                HStack {
-                                    Label(receiver.name, systemImage: "desktopcomputer")
-                                        .foregroundStyle(.primary)
-                                    Spacer()
-                                    Text("配对").foregroundStyle(.tint)
-                                }
-                            }
-                            .disabled(client.pairing.map(Self.isInProgress) ?? false)
+                        ForEach(store.nearbyUnpairedMacs) { receiver in
+                            nearbyRow(receiver)
                         }
                     }
                 } header: {
                     Text("可配对的设备")
                 } footer: {
                     Text("确保设备上的 TypeCarrier 已打开。点“配对”后，设备上会弹出请求，核对数字后点“允许”。")
+                }
+            }
+
+            if !store.hiddenNearbyMacs.isEmpty {
+                Section {
+                    DisclosureGroup(CarrierCopy.Sender.nearbyHiddenTitle) {
+                        ForEach(store.hiddenNearbyMacs) { hidden in
+                            HStack {
+                                Text(hidden.name)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                Spacer()
+                                Button(CarrierCopy.Sender.nearbyUnhide) { store.unhideNearbyMac(id: hidden.id) }
+                                    .buttonStyle(.borderless)
+                            }
+                        }
+                    }
                 }
             }
 
@@ -141,6 +149,8 @@ struct MacPairingView: View {
         }
         // Keep searching while the list is open, and search again if the last search timed out.
         .onAppear { client.beginSearchHold() }
+        // Listed here is seen: no dot for these on the home screen.
+        .onChange(of: store.newNearbyMacs, initial: true) { store.acknowledgeNearbyMacs() }
         .onDisappear {
             client.endSearchHold()
             if case .failed = client.pairing { client.dismissPairingResult() }
@@ -152,6 +162,41 @@ struct MacPairingView: View {
         if store.systemDeviceNameIsTruncated { return CarrierCopy.Shared.deviceNameSystemNameTruncated }
         if store.systemDeviceNameIsGeneric { return CarrierCopy.Shared.deviceNameGenericSystemName }
         return CarrierCopy.Shared.deviceNameFooter
+    }
+
+    /// A computer that can be paired. Tapping the row pairs; "⋯" stops showing it anywhere.
+    private func nearbyRow(_ receiver: CarrierV2DiscoveredReceiver) -> some View {
+        HStack(spacing: 14) {
+            Button {
+                client.pair(with: receiver)
+            } label: {
+                HStack {
+                    // A plain color: `.primary` inside a borderless button is the tint.
+                    Label {
+                        Text(receiver.name).foregroundStyle(Color.primary)
+                    } icon: {
+                        Image(systemName: "desktopcomputer").foregroundStyle(.tint)
+                    }
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer()
+                    Text(CarrierCopy.Sender.nearbyPair).foregroundStyle(.tint)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .disabled(client.pairing.map(Self.isInProgress) ?? false)
+
+            Menu {
+                Button(CarrierCopy.Sender.nearbyHide, systemImage: "eye.slash") { store.hideNearbyMac(receiver) }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .foregroundStyle(Color.secondary)
+                    .frame(width: 28, height: 28)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("更多，\(receiver.name)")
+        }
     }
 
     /// A paired computer. Its status mark is the header's; tap or swipe to manage it.

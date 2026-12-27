@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import Network
 
@@ -5,6 +6,11 @@ import Network
 public struct CarrierV2DiscoveredReceiver: Identifiable, Equatable, Sendable {
     public let id: String
     public let name: String
+
+    public init(id: String, name: String) {
+        self.id = id
+        self.name = name
+    }
 }
 
 public enum CarrierV2PairingState: Equatable, Sendable {
@@ -30,12 +36,12 @@ public final class CarrierV2Client: ObservableObject {
     public static let serviceType = "_typecarrier-v2._tcp"
     public static let deviceIDTXTKey = "id"
     /// A cached address that does not answer this fast is probably stale; fall back to Bonjour.
-    static let cachedEndpointTimeout: Duration = CarrierTiming.cachedAddressConnectTimeout
+    public static let cachedEndpointTimeout: Duration = CarrierTiming.cachedAddressConnectTimeout
     /// Wait before each redial of a receiver; the last value repeats (Configs/timing.toml).
     static let retryDelays: [Duration] = CarrierTiming.reconnectBackoff
     public nonisolated static let defaultSearchTimeout: Duration = CarrierTiming.searchTimeout
     public nonisolated static let searchTimedOutMessage = CarrierCopy.Sender.searchTimedOutTitle
-    private static let endpointCacheKey = "CarrierV2LastEndpoints"
+    static let endpointCacheKey = "CarrierV2LastEndpoints"
     private static let disconnectedKey = "CarrierV2DisconnectedReceivers"
 
     @Published public private(set) var connectionState: ConnectionState = .idle
@@ -52,6 +58,9 @@ public final class CarrierV2Client: ObservableObject {
     @Published public private(set) var searchTimedOut = false
 
     public var diagnosticLogFileURL: URL? { diagnosticLogStore?.fileURL }
+
+    /// Device IDs of receivers whose pairing was just removed, by the person or by the receiver.
+    public let unpairedReceiverIDs = PassthroughSubject<String, Never>()
 
     private let displayName: String
     private let deviceID: String
@@ -79,6 +88,7 @@ public final class CarrierV2Client: ObservableObject {
     private var pairingLink: CarrierV2Link?
     private var events: [CarrierDiagnosticEvent] = []
     private let searchTimeout: Duration
+    private let cachedEndpointTimeout: Duration
     private var searchTimeoutTask: Task<Void, Never>?
     private var searchHolds = 0
     /// The app is in the background: keep established sessions, but do not browse or dial.
@@ -91,8 +101,10 @@ public final class CarrierV2Client: ObservableObject {
         trustStore: CarrierV2TrustStore = CarrierV2TrustStore(),
         defaults: UserDefaults = .standard,
         diagnosticLogFileURL: URL? = nil,
-        searchTimeout: Duration = CarrierV2Client.defaultSearchTimeout
+        searchTimeout: Duration = CarrierV2Client.defaultSearchTimeout,
+        cachedEndpointTimeout: Duration = CarrierV2Client.cachedEndpointTimeout
     ) {
+        self.cachedEndpointTimeout = cachedEndpointTimeout
         self.searchTimeout = searchTimeout
         self.displayName = displayName
         self.deviceID = deviceID
@@ -363,6 +375,7 @@ public final class CarrierV2Client: ObservableObject {
         removeCachedEndpoint(for: deviceID)
         refreshAvailableReceivers()
         refreshState()
+        unpairedReceiverIDs.send(deviceID)
     }
 
     private func handlePairing(_ event: CarrierV2Link.Event, link: CarrierV2Link, receiverName: String, isManual: Bool) {
@@ -440,7 +453,7 @@ public final class CarrierV2Client: ObservableObject {
         guard isRunning, !isSearchSuspended, links[receiver.deviceID] == nil else { return }
         // Fast path: the last address that worked. Only Bonjour can tell us about a new one.
         if let cached = cachedEndpoint(for: receiver.deviceID) {
-            if await attempt(receiver, endpoint: cached, source: "cache", tcpTimeout: Self.cachedEndpointTimeout) {
+            if await attempt(receiver, endpoint: cached, source: "cache", tcpTimeout: cachedEndpointTimeout) {
                 return
             }
         }
@@ -485,6 +498,8 @@ public final class CarrierV2Client: ObservableObject {
                     try? await Task.sleep(for: tcpTimeout)
                     guard !once.hasResumed, let self, let link else { return }
                     self.recordDiagnosticMarker("v2.connect.cacheStale", message: "No TCP answer from \(endpoint) within \(tcpTimeout).", peerName: receiver.deviceName)
+                    // Forget it: a session over IPv6 would never replace it, and every connect would wait again.
+                    self.removeCachedEndpoint(for: receiver.deviceID)
                     if self.links[receiver.deviceID] === link {
                         self.links[receiver.deviceID] = nil
                     }

@@ -1,5 +1,6 @@
 package org.typecarrier.android.viewmodel
 
+import org.typecarrier.android.domain.NearbyReceivers
 import org.typecarrier.android.domain.AppAppearance
 import org.typecarrier.android.domain.TargetWhileTyping
 import org.typecarrier.android.protocol.CarrierDeliveryTarget
@@ -18,6 +19,11 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
+import org.junit.Assert.assertNotNull
+import org.typecarrier.android.transport.CarrierUserFacingException
+import org.typecarrier.android.domain.AndroidCarrierRecord
+import org.typecarrier.android.domain.AndroidRecordKind
+import org.typecarrier.android.domain.AndroidRecordStatus
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.typecarrier.android.copy.CarrierCopy
@@ -126,6 +132,35 @@ class AndroidComposerViewModelTest {
             notices,
         )
         assertEquals(AndroidSendState.Idle, viewModel.uiState.value.sendState)
+    }
+
+    @Test
+    fun deliveredNoticeAndRecordNameTheAppUnlessLocked() = runBlocking {
+        val states = listOf(
+            CarrierDeliveryTarget.State.Editable to "微信",
+            CarrierDeliveryTarget.State.Unknown to "微信",
+            CarrierDeliveryTarget.State.NotEditable to "微信",
+            CarrierDeliveryTarget.State.SecureField to "微信",
+            CarrierDeliveryTarget.State.Locked to null,
+        )
+        val repository = FakeAndroidCarrierRepository().apply { hasTrustToken = true }
+        val viewModel = makeViewModel(repository = repository)
+        viewModel.selectMac(repository.mac)
+        viewModel.connect().join()
+        val notices = mutableListOf<AndroidOperationNotice>()
+        val collecting = launch(Dispatchers.Unconfined) { viewModel.operationNotices.collect { notices += it } }
+
+        for ((state, _) in states) {
+            repository.mutableReceiverTargets.value = mapOf(repository.mac.id to CarrierDeliveryTarget(state, "微信"))
+            viewModel.updateText(state.name)
+            // Confirmed, as the person does when told that the text may not land.
+            viewModel.send(targetConfirmed = true).join()
+        }
+        collecting.cancel()
+
+        assertEquals(states.map { it.second }, notices.map { it.app })
+        val records = viewModel.uiState.value.outgoingHistory.associate { it.text to it.targetAppName }
+        assertEquals(states.associate { it.first.name to it.second }, records)
     }
 
     @Test
@@ -892,12 +927,12 @@ class AndroidComposerViewModelTest {
     }
 
     @Test
-    fun mostRecentlyUsedConnectedMacBecomesTheTargetAfterRestart() {
+    fun firstConnectedMacInTheOrderBecomesTheTargetAfterRestart() {
         val firstMac = MacService(name = "First Mac", host = "127.0.0.3", port = 17641, macID = "mac-1")
         val secondMac = MacService(name = "Other Mac", host = "127.0.0.2", port = 17641, macID = "mac-2")
         val repository = FakeAndroidCarrierRepository(emptyList()).apply {
             hasTrustToken = true
-            receiverLastUsedAt = mapOf("mac-1" to 100L, "mac-2" to 200L)
+            receiverOrder = listOf("mac-2", "mac-1")
         }
         val viewModel = makeViewModel(repository = repository)
 
@@ -908,23 +943,46 @@ class AndroidComposerViewModelTest {
     }
 
     @Test
-    fun pickedTargetIsNotTakenOverByAMoreRecentlyUsedMac() {
+    fun pickedMacIsTheTargetAgainAfterReconnectingLast() = runBlocking {
         val firstMac = MacService(name = "First Mac", host = "127.0.0.3", port = 17641, macID = "mac-1")
         val secondMac = MacService(name = "Other Mac", host = "127.0.0.2", port = 17641, macID = "mac-2")
-        val repository = FakeAndroidCarrierRepository(emptyList()).apply {
-            hasTrustToken = true
-            receiverLastUsedAt = mapOf("mac-2" to 200L)
-        }
+        val repository = FakeAndroidCarrierRepository(emptyList()).apply { hasTrustToken = true }
         val viewModel = makeViewModel(repository = repository)
-        repository.publishServices(listOf(firstMac))
-        assertEquals(firstMac.id, viewModel.uiState.value.selectedMac?.id)
-
-        viewModel.selectMac(firstMac)
         repository.publishServices(listOf(firstMac, secondMac))
+        viewModel.selectMac(secondMac)
+        assertEquals(listOf("mac-2", "mac-1"), repository.receiverOrder)
+        viewModel.updateText("hello")
+        viewModel.send().join()
+        assertEquals(1, repository.sendAttempts)
 
-        assertEquals(2, viewModel.uiState.value.connectedMacs.size)
+        repository.publishConnectedServices(emptyList())
+        repository.publishConnectedServices(listOf(firstMac))
+        repository.publishConnectedServices(listOf(firstMac, secondMac))
+
+        assertEquals(secondMac.id, viewModel.uiState.value.selectedMac?.id)
+        viewModel.updateText("again")
+        viewModel.send().join()
+        assertNull(viewModel.uiState.value.targetConfirmation)
+        assertEquals(secondMac.id, repository.lastSendTarget?.id)
+    }
+
+    @Test
+    fun onlyConnectedMacStandingInForTheConfirmedOneAsks() = runBlocking {
+        val firstMac = MacService(name = "First Mac", host = "127.0.0.3", port = 17641, macID = "mac-1")
+        val secondMac = MacService(name = "Other Mac", host = "127.0.0.2", port = 17641, macID = "mac-2")
+        val repository = FakeAndroidCarrierRepository(emptyList()).apply { hasTrustToken = true }
+        val viewModel = makeViewModel(repository = repository)
+        repository.publishServices(listOf(firstMac, secondMac))
+        viewModel.selectMac(secondMac)
+        viewModel.disconnect(secondMac)
         assertEquals(firstMac.id, viewModel.uiState.value.selectedMac?.id)
-        assertTrue(repository.receiverLastUsedAt.getValue("mac-1") > 200L)
+
+        viewModel.updateText("hello")
+        viewModel.send().join()
+
+        assertEquals(0, repository.sendAttempts)
+        assertEquals(AndroidTargetConfirmation(pressesReturn = false), viewModel.uiState.value.targetConfirmation)
+        assertEquals(listOf("mac-2", "mac-1"), repository.receiverOrder)
     }
 
     @Test
@@ -966,19 +1024,6 @@ class AndroidComposerViewModelTest {
 
         assertEquals(liveMac.id, viewModel.uiState.value.selectedMac?.id)
         assertEquals(AndroidConnectionStatus.Connected, viewModel.uiState.value.connectionStatus)
-    }
-
-    @Test
-    fun sendingRecordsTheTargetAsMostRecentlyUsed() = runBlocking {
-        val repository = FakeAndroidCarrierRepository(emptyList()).apply { hasTrustToken = true }
-        val viewModel = makeViewModel(repository = repository)
-        repository.publishServices(listOf(repository.mac))
-        repository.receiverLastUsedAt = emptyMap()
-
-        viewModel.updateText("hello")
-        viewModel.send().join()
-
-        assertTrue(repository.mac.disconnectKey in repository.receiverLastUsedAt)
     }
 
     @Test
@@ -1489,6 +1534,235 @@ class AndroidComposerViewModelTest {
         assertEquals(listOf(repository.mac.id), repository.connectedServices.value.map { it.id })
     }
 
+    private val newMac = MacService(name = "New Mac", host = "127.0.0.9", port = 17641, macID = "new-mac")
+
+    @Test
+    fun phoneWithPairedMacsOffersOthersOnlyAfterItsOwnSearchEnded() = runBlocking {
+        val repository = FakeAndroidCarrierRepository(emptyList()).apply { trustedServices = listOf(mac); hasTrustToken = true }
+        val viewModel = makeViewModel(repository = repository, searchTimeoutMillis = 100)
+        viewModel.start()
+
+        repository.publishServices(listOf(newMac))
+        assertEquals(AndroidConnectionStatus.Searching, viewModel.uiState.value.connectionStatus)
+        assertEquals(CarrierCopy.Sender.searchSearching, connectionDisplayText(viewModel.uiState.value))
+        assertNull(viewModel.uiState.value.selectedMac)
+        assertNull(viewModel.uiState.value.pairingOffer)
+
+        delay(200)
+        assertEquals(AndroidPairingOffer.Nearby(listOf(newMac)), viewModel.uiState.value.pairingOffer)
+        assertFalse(viewModel.uiState.value.searchTimedOut)
+
+        viewModel.refreshDiscovery()
+        assertNull(viewModel.uiState.value.pairingOffer)
+        viewModel.close()
+    }
+
+    @Test
+    fun phoneThatNeverPairedOffersNearbyAtOnceAndTheConnectionsPageWhenNothingIsFound() = runBlocking {
+        val repository = FakeAndroidCarrierRepository(emptyList())
+        val viewModel = makeViewModel(repository = repository, searchTimeoutMillis = 100)
+        viewModel.start()
+
+        repository.publishServices(listOf(newMac))
+        assertEquals(AndroidPairingOffer.Nearby(listOf(newMac)), viewModel.uiState.value.pairingOffer)
+
+        repository.publishServices(emptyList())
+        delay(300)
+        assertTrue(viewModel.uiState.value.searchTimedOut)
+        assertEquals(AndroidPairingOffer.ConnectionsPage, viewModel.uiState.value.pairingOffer)
+        viewModel.close()
+    }
+
+    @Test
+    fun newMacIsAnnouncedWhileConnectedUntilAcknowledged() = runBlocking {
+        val repository = FakeAndroidCarrierRepository().apply { hasTrustToken = true }
+        val viewModel = makeViewModel(repository = repository)
+        viewModel.selectMac(repository.mac)
+        viewModel.connect().join()
+        assertFalse(viewModel.uiState.value.announcesNewReceivers)
+
+        repository.publishServices(listOf(repository.mac, newMac))
+        assertTrue(viewModel.uiState.value.announcesNewReceivers)
+        assertNull(viewModel.uiState.value.pairingOffer)
+
+        viewModel.acknowledgeNearbyMacs()
+        assertFalse(viewModel.uiState.value.announcesNewReceivers)
+        assertEquals(listOf(newMac), viewModel.uiState.value.nearbyUnpairedMacs)
+        assertTrue("new-mac" in repository.nearbyReceivers.acknowledged)
+    }
+
+    @Test
+    fun hiddenMacIsNeitherOfferedNorKeepsTheSearchFromEnding() = runBlocking {
+        val repository = FakeAndroidCarrierRepository(emptyList())
+        val viewModel = makeViewModel(repository = repository, searchTimeoutMillis = 100)
+        viewModel.start()
+        repository.publishServices(listOf(newMac))
+        assertEquals(newMac, viewModel.uiState.value.selectedMac)
+
+        viewModel.hideNearbyMac(newMac)
+        assertNull(viewModel.uiState.value.selectedMac)
+        assertNull(viewModel.uiState.value.pairingOffer)
+        assertEquals(listOf("new-mac" to "New Mac"), viewModel.uiState.value.hiddenNearbyMacs)
+
+        delay(300)
+        assertTrue(viewModel.uiState.value.searchTimedOut)
+
+        viewModel.unhideNearbyMac("new-mac")
+        assertEquals(listOf(newMac), viewModel.uiState.value.nearbyUnpairedMacs)
+        assertTrue(viewModel.uiState.value.newNearbyMacs.isEmpty())
+        viewModel.close()
+    }
+
+    @Test
+    fun sendingWithoutAConnectionKeepsTheTextAndShowsANoticeOnceHomeIsBack() = runBlocking {
+        var now = 0L
+        val viewModel = makeViewModel(repository = FakeAndroidCarrierRepository(emptyList()), nowMillis = { now })
+        viewModel.updateText("hello")
+        viewModel.send().join()
+
+        val state = viewModel.uiState.value
+        assertEquals("hello", state.text)
+        assertEquals(AndroidSendState.Idle, state.sendState)
+        assertNull(state.connectionFailureMessage)
+        assertTrue(state.outgoingHistory.isEmpty())
+
+        // The home screen starts collecting only after the notice was made.
+        val notices = mutableListOf<AndroidOperationNotice>()
+        val collecting = launch(Dispatchers.Unconfined) { viewModel.operationNotices.collect { notices += it } }
+        assertEquals(listOf(AndroidOperationNotice(CarrierCopy.Sender.sendNoConnection)), notices)
+        collecting.cancel()
+
+        // Much later it would be about something the person has moved on from.
+        viewModel.send().join()
+        now = 10_000
+        val late = launch(Dispatchers.Unconfined) { viewModel.operationNotices.collect { notices += it } }
+        assertEquals(1, notices.size)
+        late.cancel()
+    }
+
+    @Test
+    fun failedSendKeepsItsWarningAfterTyping() = runBlocking {
+        val repository = FakeAndroidCarrierRepository().apply { hasTrustToken = true }
+        val viewModel = makeViewModel(repository = repository)
+        viewModel.selectMac(repository.mac)
+        viewModel.connect().join()
+        repository.sendFailure = CarrierUserFacingException("failed")
+        viewModel.updateText("hello")
+        viewModel.send().join()
+        viewModel.updateText("hello again")
+        assertTrue(viewModel.uiState.value.showsSendFailure)
+    }
+
+    @Test
+    fun connectionFailureIsNotShownAsAFailedSend() = runBlocking {
+        val offline = FakeAndroidCarrierRepository(emptyList()).apply {
+            hasTrustToken = true
+            unreachableAttempts = Int.MAX_VALUE
+            servicesAfterRefresh = emptyList()
+        }
+        val disconnected = makeViewModel(repository = offline)
+        disconnected.selectMac(offline.mac)
+        disconnected.connect().join()
+        assertNotNull(disconnected.uiState.value.connectionFailureMessage)
+        assertFalse(disconnected.uiState.value.showsSendFailure)
+    }
+
+    private fun record(text: String, kind: AndroidRecordKind = AndroidRecordKind.Outgoing) = AndroidCarrierRecord(
+        id = text, kind = kind,
+        status = if (kind == AndroidRecordKind.Draft) AndroidRecordStatus.Draft else AndroidRecordStatus.Received,
+        text = text, createdAt = "2026-06-01T01:00:00Z", updatedAt = "2026-06-01T01:00:00Z",
+    )
+
+    @Test
+    fun loadingARecordAsksWheneverTheEditorHasOtherText() = runBlocking {
+        val viewModel = makeViewModel()
+        assertTrue(viewModel.loadIntoEditor(record("sent")))
+        assertEquals("sent", viewModel.uiState.value.text)
+
+        // Also when that text was only loaded and not changed.
+        assertFalse(viewModel.loadIntoEditor(record("other")))
+        assertEquals("sent", viewModel.uiState.value.text)
+        assertEquals("sent", viewModel.uiState.value.recordToLoad?.editorText)
+
+        viewModel.cancelLoading()
+        assertNull(viewModel.uiState.value.recordToLoad)
+        assertTrue(viewModel.loadIntoEditor(record("sent")))
+    }
+
+    @Test
+    fun aDraftLeavesTheListWhenLoadedAndGoesBackUntouched() = runBlocking {
+        val viewModel = makeViewModel()
+        viewModel.updateText("one")
+        viewModel.saveDraft().join()
+        viewModel.updateText("two")
+        viewModel.saveDraft().join()
+        val (two, one) = viewModel.uiState.value.drafts
+
+        assertTrue(viewModel.loadIntoEditor(one))
+        assertEquals(listOf(two), viewModel.uiState.value.drafts)
+
+        assertFalse(viewModel.loadIntoEditor(two))
+        assertTrue(viewModel.saveDraftAndLoad(two))
+        assertEquals("two", viewModel.uiState.value.text)
+        assertEquals(listOf(one), viewModel.uiState.value.drafts)
+    }
+
+    @Test
+    fun appendingAndReplacingCanBeUndone() = runBlocking {
+        val viewModel = makeViewModel()
+        viewModel.updateText("mine")
+        assertTrue(viewModel.appendToEditor(record("sent")))
+        assertEquals("mine\nsent", viewModel.uiState.value.text)
+        viewModel.undoTextChange()
+        assertEquals("mine", viewModel.uiState.value.text)
+
+        assertTrue(viewModel.replaceEditorText(record("sent")))
+        assertEquals("sent", viewModel.uiState.value.text)
+        assertEquals(0, viewModel.uiState.value.draftCount)
+        viewModel.undoTextChange()
+        assertEquals("mine", viewModel.uiState.value.text)
+    }
+
+    @Test
+    fun fullDraftsKeepTheEditorButStillAllowASwap() = runBlocking {
+        val viewModel = makeViewModel()
+        repeat(99) {
+            viewModel.updateText("draft $it")
+            viewModel.saveDraft().join()
+        }
+        viewModel.updateText("mine")
+        assertFalse(viewModel.saveDraftAndLoad(record("sent")))
+        assertEquals("mine", viewModel.uiState.value.text)
+        assertTrue(viewModel.uiState.value.showsDraftsFull)
+
+        assertTrue(viewModel.saveDraftAndLoad(viewModel.uiState.value.drafts.last()))
+        assertEquals("draft 0", viewModel.uiState.value.text)
+        assertEquals(99, viewModel.uiState.value.draftCount)
+    }
+
+    @Test
+    fun aReceiptDoesNotClearTextLoadedDuringTheSendAndTheRecordKnowsItsTarget() = runBlocking {
+        val repository = FakeAndroidCarrierRepository().apply { hasTrustToken = true }
+        val viewModel = makeViewModel(repository = repository)
+        viewModel.selectMac(repository.mac)
+        viewModel.connect().join()
+        repository.mutableReceiverTargets.value =
+            mapOf(repository.mac.id to CarrierDeliveryTarget(CarrierDeliveryTarget.State.Editable, "Notes", "notes"))
+        repository.sendGate = CompletableDeferred()
+        viewModel.updateText("first")
+        val sending = viewModel.send(targetConfirmed = true)
+        while (viewModel.uiState.value.sendState != AndroidSendState.Sending) delay(1)
+
+        assertTrue(viewModel.loadIntoEditor(record("second")))
+        repository.sendGate?.complete(Unit)
+        sending.join()
+
+        assertEquals("second", viewModel.uiState.value.text)
+        val sent = viewModel.uiState.value.outgoingHistory.first { it.text == "first" }
+        assertEquals(repository.mac.name, sent.targetDeviceName)
+        assertEquals("Notes", sent.targetAppName)
+    }
+
     private fun makeViewModel(
         repository: FakeAndroidCarrierRepository = FakeAndroidCarrierRepository(),
         searchTimeoutMillis: Long = AndroidComposerViewModel.SEARCH_TIMEOUT_MILLIS,
@@ -1555,10 +1829,13 @@ private class FakeAndroidCarrierRepository(
     override var showsKeepScreenOnToggle: Boolean = false
     override var keepsScreenOn: Boolean = false
     override var disconnectedMacIDs: Set<String> = emptySet()
-    override var receiverLastUsedAt: Map<String, Long> = emptyMap()
+    override var receiverOrder: List<String> = emptyList()
+    override var nearbyReceivers: NearbyReceivers = NearbyReceivers()
     var hasTrustToken = false
     var trustedServices: List<MacService>? = null
     var sendFailure: Throwable? = null
+    /** Holds a send until completed. */
+    var sendGate: CompletableDeferred<Unit>? = null
     var connectFailure: Throwable? = null
     /** The first this-many sends find the connection already closed, before writing anything. */
     var closedSendsBeforeSuccess = 0
@@ -1648,6 +1925,7 @@ private class FakeAndroidCarrierRepository(
         if (sendAttempts <= closedSendsBeforeSuccess) {
             throw CarrierConnectionClosedException()
         }
+        sendGate?.await()
         sendFailure?.let { throw it }
         return CarrierDeliveryReceipt(
             payloadID = "payload",

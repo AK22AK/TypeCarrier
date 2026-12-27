@@ -124,9 +124,8 @@ private struct ReceivedRecordRow: View, Equatable {
                         StatusMark(.warning, size: 10)
                             .accessibilityLabel(CarrierCopy.Receiver.recordPasteFailed)
                     }
-                    Text(metadata)
+                    SpacedTexts([ReceivedTimeText.row(record.createdAt), record.sourceText(showsIdentity: showsSourceIdentity)])
                         .monospacedDigit()
-                        .lineLimit(1)
                 }
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
@@ -148,12 +147,6 @@ private struct ReceivedRecordRow: View, Equatable {
 
     private static func joinedLines(_ text: Substring) -> String {
         text.split(whereSeparator: \.isNewline).joined(separator: " ")
-    }
-
-    private var metadata: String {
-        let time = ReceivedTimeText.row(record.createdAt)
-        guard let source = record.sourceText(showsIdentity: showsSourceIdentity) else { return time }
-        return "\(time) · \(source)"
     }
 }
 
@@ -361,13 +354,13 @@ private struct RecordTitle: View {
     var body: some View {
         HStack(spacing: 8) {
             AppIconView(bundleIdentifier: record.targetBundleIdentifier, size: 28)
-            VStack(alignment: .leading, spacing: 1) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.headline)
                 // In a narrow window the device gives way to the time of the edit.
                 ViewThatFits(in: .horizontal) {
-                    Text(subtitle())
-                    if editedText != nil { Text(subtitle(includesSource: false)) }
-                    Text(subtitle(includesSource: editedText == nil)).truncationMode(.tail).frame(maxWidth: .infinity, alignment: .leading)
+                    TextCapsules(details())
+                    if editedText != nil { TextCapsules(details(includesSource: false)) }
+                    TextCapsules(details(includesSource: editedText == nil)).frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .font(.subheadline)
                 .monospacedDigit()
@@ -377,7 +370,7 @@ private struct RecordTitle: View {
         }
         // Lines the icon's visible edge up with the text below.
         .padding(.leading, 20)
-        .help("\(title)\n\(subtitle())")
+        .help(([title] + details()).joined(separator: "\n"))
         .accessibilityElement(children: .combine)
     }
 
@@ -386,11 +379,11 @@ private struct RecordTitle: View {
         return "粘贴到 \(app)"
     }
 
-    private func subtitle(includesSource: Bool = true) -> String {
+    private func details(includesSource: Bool = true) -> [String] {
         var parts = [ReceivedTimeText.full(record.createdAt)]
         if includesSource, let source = record.sourceText(showsIdentity: showsSourceIdentity) { parts.append("来自 \(source)") }
         if let editedText { parts.append(editedText) }
-        return parts.joined(separator: " · ")
+        return parts
     }
 
     /// Not `updatedAt` alone: a paste result changes it too.

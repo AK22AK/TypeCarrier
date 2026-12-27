@@ -29,7 +29,7 @@ import org.typecarrier.android.viewmodel.AndroidComposerHolder
 class MainActivity : ComponentActivity() {
     private val holder: AndroidComposerHolder by viewModels {
         viewModelFactory {
-            // Debug builds can start in a fake scenario (see DebugMultiDeviceRepository).
+            // Debug builds can start in a fake scenario (see DebugScenarioRepository).
             initializer {
                 AndroidComposerHolder(applicationContext, intent.getStringExtra("debugScenario").takeIf { BuildConfig.DEBUG })
             }
